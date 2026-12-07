@@ -45,6 +45,7 @@ const files = report[0].files.map((entry) => String(entry.path || '').replaceAll
 const fileSet = new Set(files);
 
 for (const required of [
+  'LICENSE',
   'bin/bridge.js',
   'src/index.js',
   'tools/chrome-bridge-extension/manifest.json',

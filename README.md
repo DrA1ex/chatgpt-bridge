@@ -94,4 +94,6 @@ Bridge and the WebUI bind to loopback by default. Keep the extension's `BRIDGE_T
 - [Documentation index](docs/README.md)
 - [Developer guide and test commands](docs/developer/README.md)
 
-Bridge is available under the [MIT License](LICENSE).
+## License
+
+This version of ChatGPT Bridge is licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`). If you distribute a covered build, you must give recipients access to its corresponding source under the license. If you modify Bridge and allow users to interact with it remotely, section 13 requires you to offer those users the corresponding source of the running version.
