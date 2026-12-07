@@ -28,6 +28,19 @@ curl -N -X POST 'http://127.0.0.1:8080/chat?stream=1' \
 
 The stream emits normalized `event: event` frames. `request.result` is the authoritative successful terminal frame and `request.error` is the terminal failure frame.
 
+## Steer a running request
+
+Use the `requestId` from a pending chat's stream events to send a text correction while ChatGPT is still generating. Keep the stream open and make this request separately:
+
+```bash
+curl -X POST "http://127.0.0.1:8080/requests/$REQUEST_ID/steer" \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Keep the table and use metric units."}'
+```
+
+The original stream carries the revised response for the same request. The steering endpoint confirms when ChatGPT accepts the correction.
+
 ## Sessions
 
 List sessions:
@@ -109,7 +122,7 @@ List them:
 GET /artifacts
 ```
 
-Download one through its source browser tab:
+Download an artifact:
 
 ```text
 GET /artifacts/:id/download

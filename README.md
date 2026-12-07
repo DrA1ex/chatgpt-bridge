@@ -1,206 +1,48 @@
 # ChatGPT Browser Bridge
 
-ChatGPT Bridge exposes a logged-in ChatGPT browser session through a local API, Codex-like protocol, and terminal UI.
+ChatGPT Bridge lets you use your signed-in ChatGPT tab from a local browser UI, terminal, or API client. A Chrome or Chromium extension sends prompts and attachments through the ChatGPT web interface and relays the visible reply, progress, and generated files back to your client.
 
-It uses a Chrome/Chromium extension to drive the real ChatGPT web UI:
+## Get started
 
-```text
-CLI / IDE / local client
-        |
-        v
-ChatGPT Bridge
-  HTTP / SSE / JSON-RPC
-        |
-        v
-browser extension
-        |
-        v
-logged-in ChatGPT tab
-```
-
-Bridge is useful when you want local tools to work through an existing ChatGPT browser session without treating the browser automation details as part of every client.
-
-## Quick start
-
-Requirements:
-
-- Node.js 20+
-- npm
-- Chrome or Chromium
-- a logged-in ChatGPT session at `https://chatgpt.com`
-
-Install:
+You need Node.js 22.9 or newer (or Node.js 20.17+ on the 20.x line), npm, and Chrome or Chromium signed in to [ChatGPT](https://chatgpt.com/). From a checkout of this repository, run:
 
 ```bash
-npm install
-npm link
-```
-
-Install the browser extension:
-
-```bash
+npm ci
 npm run extension:install
-```
-
-Then open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select:
-
-```text
-~/.local/share/chatgpt-bridge/extension
-```
-
-Start Bridge:
-
-```bash
-bridge
-```
-
-Open:
-
-```text
-http://127.0.0.1:8080/setup
-```
-
-Paste the displayed `BRIDGE_TOKEN` into the Bridge panel on `https://chatgpt.com/` and connect.
-
-For the complete setup flow, see [Getting started](docs/user/GETTING_STARTED.md).
-
-## Ways to use Bridge
-
-### Interactive terminal
-
-```bash
-bridge
-```
-
-The default mode starts the terminal UI together with the local Bridge server.
-
-### Server/API mode
-
-```bash
-bridge --server
-# or
 npm start
 ```
 
-Use this when another application is the UI.
+1. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `~/.local/share/chatgpt-bridge/extension`.
+2. Open [Bridge setup](http://127.0.0.1:8080/setup). Copy the Bridge token, open or reload your ChatGPT tab, and paste it into the extension's Bridge panel. Choose **Save & connect**.
+3. In a separate terminal, launch the bundled browser UI with `npm run ui:codex`. It opens at [127.0.0.1:8090](http://127.0.0.1:8090/). Select your ChatGPT tab and send a message.
 
-The default server is:
+See the [installation guide](docs/user/GETTING_STARTED.md) for all steps and [troubleshooting](docs/user/TROUBLESHOOTING.md) if the tab does not connect.
 
-```text
-http://127.0.0.1:8080
-```
+![Development preview of Codex WebUI showing a table, a downloadable CSV, and Loop status](docs/assets/codex-webui.png)
 
-Bridge exposes:
+## Choose how to use Bridge
 
-- a simple local chat API;
-- streaming SSE;
-- session and browser-tab control;
-- bounded concurrency across explicitly bound tabs, with per-tab request serialization;
-- files and generated artifacts;
-- an OpenAI-compatible `/v1/chat/completions` endpoint.
+| Tool | Start or connect | Use it to |
+| --- | --- | --- |
+| [Codex WebUI](docs/user/CODEX_CHAT_UI.md) | `npm run ui:codex` with Bridge running | Open or connect chats, watch answers stream, choose model and effort, attach files, and download generated artifacts. |
+| [Interactive terminal](docs/user/USAGE.md#interactive-cli) | `npm run interact` | Chat from a terminal, switch ChatGPT tabs, recover turns, or attach a local project. The terminal starts its own Bridge server. |
+| [HTTP and SSE](docs/user/API.md) | `npm start` | Send a message through `POST /chat`, stream events, fetch files and artifacts, or use `POST /v1/chat/completions` with an OpenAI-compatible client. |
+| [Codex-like JSON-RPC](docs/developer/APP_SERVER.md) | `/codex/ws` or `npm run interact -- --codex-stdio` | Build a local client around threads, turns, streamed items, and artifacts. |
+| [Project workflows](docs/WORKFLOWS.md) | `npm run interact -- --project /path/to/project`, then `/workflow` | Package local project context, recover generated changes, and review or apply them through the local Zipflow service. |
 
-See [HTTP API](docs/user/API.md).
+See [Usage and run modes](docs/user/USAGE.md) for examples and the optional [Full-Power adapter](docs/user/FULL_POWER.md) for owner-approved local execution.
 
-### Codex-like clients
+## Continue a task with Loop
 
-A Codex-inspired JSON-RPC endpoint is available at:
+In Codex WebUI, open or connect the chat you want to use, enable **Loop**, set **Max turns**, and send your task. Bridge sends your task once and then asks ChatGPT to continue in that same conversation after each successful turn. The loop ends when ChatGPT signals completion, the turn limit is reached, a turn fails, or you click **Stop**. It keeps running while the WebUI is closed as long as the Bridge server is up. See the [Loop guide](docs/user/CODEX_CHAT_UI.md#continue-a-task-with-loop) for an example and stop conditions.
 
-```text
-ws://127.0.0.1:8080/codex/ws?token=$API_TOKEN
-```
+## More documentation
 
-For subprocess-style clients:
-
-```bash
-npm run interact -- --codex-stdio
-```
-
-This compatibility layer exposes thread/turn/item concepts over the same browser-backed execution core. It is intentionally not a complete Codex app-server implementation.
-
-See [Usage and run modes](docs/user/USAGE.md) and [Codex-like app-server protocol](docs/developer/APP_SERVER.md).
-
-For manual protocol and historical-turn testing, start the bundled browser client:
-
-```bash
-npm run ui:codex
-```
-
-See [Codex chat test UI](docs/user/CODEX_CHAT_UI.md).
-
-### Project-aware mode
-
-Open a local project:
-
-```bash
-bridge --project /path/to/project
-```
-
-Bridge can package project context, attach it to ChatGPT turns, recover generated project artifacts, and pass approved project updates through the workflow layer.
-
-See [Usage and run modes](docs/user/USAGE.md) and [Workflows](docs/WORKFLOWS.md).
-
-### Full-Power integration
-
-Bridge can optionally connect to a separate Full-Power owner-PC adapter for privileged local execution.
-
-This execution plane is disabled by default and has its own capability and owner-confirmation security boundary.
-
-See [Full-Power adapter](docs/user/FULL_POWER.md).
-
-## Documentation
-
-### User documentation
-
-- [Getting started](docs/user/GETTING_STARTED.md)
-- [Usage and run modes](docs/user/USAGE.md)
-- [HTTP API](docs/user/API.md)
-- [Browser extension](docs/user/BROWSER_EXTENSION.md)
-- [Codex chat test UI](docs/user/CODEX_CHAT_UI.md)
-- [Full-Power adapter](docs/user/FULL_POWER.md)
+- [Browser extension and multiple tabs](docs/user/BROWSER_EXTENSION.md)
 - [Troubleshooting](docs/user/TROUBLESHOOTING.md)
+- [Documentation index](docs/README.md)
+- [Developer guide and test commands](docs/developer/README.md)
 
-See the [documentation index](docs/README.md) for the full user-facing map.
+Bridge and the WebUI use loopback by default. Keep the extension's `BRIDGE_TOKEN` and the client's `API_TOKEN` private. See [local setup and tokens](docs/user/GETTING_STARTED.md#4-connect-chatgpt).
 
-### Developer documentation
-
-- [Developer guide](docs/developer/README.md)
-- [Canonical architecture](ARCHITECTURE.md)
-- [Codex-like app-server protocol](docs/developer/APP_SERVER.md)
-- [Workflows](docs/WORKFLOWS.md)
-- [Zipflow integration](docs/ZIPFLOW_SERVER.md)
-- [ChatGPT DOM parser](docs/CHATGPT_DOM_PARSER.md)
-- [Files/artifacts DOM specification](docs/CHATGPT_FILES_CODE_DOM.md)
-- [Deterministic local E2E runtime](docs/LOCAL_E2E.md)
-
-Implementation details belong in these documents rather than in the root README.
-
-## Development
-
-Install dependencies and run the normal test suite:
-
-```bash
-npm install
-npm test
-```
-
-Run the authenticated real-browser E2E suite only when needed:
-
-```bash
-npm run test:e2e
-```
-
-For architecture, protocol ownership, browser-effect recovery, DOM contracts, and E2E invariants, start with the [developer guide](docs/developer/README.md).
-
-## Security
-
-Bridge defaults to loopback:
-
-```env
-HOST=127.0.0.1
-```
-
-Keep it that way unless you intentionally expose the service to a trusted network.
-
-HTTP clients use `API_TOKEN`. The browser extension uses the separate `BRIDGE_TOKEN`.
-
-See [Getting started](docs/user/GETTING_STARTED.md) and [Browser extension](docs/user/BROWSER_EXTENSION.md) for setup details.
+Bridge is available under the [MIT License](LICENSE).

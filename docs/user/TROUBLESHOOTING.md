@@ -19,6 +19,10 @@ http://127.0.0.1:8080/setup
 http://127.0.0.1:8080/diagnostics
 ```
 
+## Codex WebUI is disconnected
+
+Start Bridge with `npm start`, then run `npm run ui:codex` in a separate terminal and open [127.0.0.1:8090](http://127.0.0.1:8090/). The launcher connects to port 8080 by default. If Bridge uses a different port, pass `--bridge-port` to the launcher. If the WebUI says **Connected** but there is no ChatGPT tab to select, check the extension connection on the setup page. See [Start the WebUI](CODEX_CHAT_UI.md#start-the-webui).
+
 ## Extension update required
 
 Bridge and the extension exchange explicit protocol/version metadata. An outdated extension can remain visible in diagnostics while being excluded from normal prompt routing.
@@ -74,6 +78,10 @@ Recovery reads the latest visible assistant result from the source tab, re-regis
 Artifact downloads are tied to the original assistant turn and browser tab. Keep the source tab available until the artifact has been captured.
 
 Check `/artifacts`, the diagnostics page, and recent debug events. Avoid manually switching the source tab while Bridge is resolving a generated file.
+
+## A Loop stopped before the task was complete
+
+Read the status under the WebUI composer. **Iteration limit reached** means every allowed turn was used. Reopen the same conversation and start a new Loop to continue the remaining work. If a turn failed, inspect the conversation before retrying an unconfirmed prompt. Closing the WebUI leaves the loop running, and restarting Bridge ends it. See [Loop stop conditions](CODEX_CHAT_UI.md#continue-a-task-with-loop).
 
 ## Multiple tabs behave unexpectedly
 

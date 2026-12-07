@@ -4,19 +4,19 @@ This guide gets a local ChatGPT Bridge instance connected to a logged-in ChatGPT
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 22.9 or newer, or Node.js 20.17+ on the 20.x line
 - npm
 - Chrome or Chromium
 - a logged-in ChatGPT session at `https://chatgpt.com`
 
-Bridge automates the ChatGPT web UI. It is not the official OpenAI API.
+Bridge uses the ChatGPT web interface in the browser you connect.
 
 ## 1. Install
 
 From a checkout of the repository:
 
 ```bash
-npm install
+npm ci
 ```
 
 For development, link the CLI so the `bridge` command points at your checkout:
@@ -97,7 +97,19 @@ The extension uses `BRIDGE_TOKEN`. HTTP and Codex-like clients use the separate 
 
 ## 5. Verify the connection
 
-Load the API token from `~/.bridge-data/.env` or export it manually, then check health:
+On the setup page, look for **Connected and ready** or **Multiple tabs connected**. If you have more than one ChatGPT tab, choose the one you want to use in your client.
+
+For a browser interface, run this in a separate terminal:
+
+```bash
+npm run ui:codex
+```
+
+The launcher opens [127.0.0.1:8090](http://127.0.0.1:8090/). Select your ChatGPT tab in the header and send a message. See [Codex WebUI](CODEX_CHAT_UI.md) for existing chats, files, and Loop.
+
+### Verify with HTTP
+
+Export the API token from `~/.bridge-data/.env` into your shell, then check health:
 
 ```bash
 curl -H "Authorization: Bearer $API_TOKEN" \
@@ -117,6 +129,4 @@ curl -X POST http://127.0.0.1:8080/chat \
 
 ## What next?
 
-See [Usage and run modes](USAGE.md) to choose between the interactive CLI, server/API mode, Codex-compatible clients, project-aware mode, and workflows.
-
-For extension setup details and multi-tab behavior, see [Browser extension](BROWSER_EXTENSION.md).
+See [Usage and run modes](USAGE.md) for the other clients, [Browser extension](BROWSER_EXTENSION.md) for multi-tab use, or [Troubleshooting](TROUBLESHOOTING.md) if the connection did not come up.

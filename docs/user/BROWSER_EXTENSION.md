@@ -82,6 +82,8 @@ curl -H "Authorization: Bearer $API_TOKEN" \
 
 Usually `ACTIVE_CLIENT_ID` should remain empty so Bridge can choose the correct session-bound tab.
 
+In [Codex WebUI](CODEX_CHAT_UI.md#send-a-message), the tab selector shows connected clients. Open a blank ChatGPT tab in Chrome and choose it in the selector to start a fresh conversation.
+
 ## Extension updates
 
 Interactive mode can verify and reload the unpacked extension before starting. The main policies are:

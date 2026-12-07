@@ -7,10 +7,11 @@ ChatGPT Bridge documentation is split by audience.
 Start here if you want to install Bridge, connect a browser, or use it from a CLI, IDE, or another local client.
 
 - [Getting started](user/GETTING_STARTED.md) — install, connect the browser extension, and send the first request.
-- [Usage and run modes](user/USAGE.md) — interactive CLI, server mode, Codex-compatible clients, projects, and workflows.
+- [Codex WebUI](user/CODEX_CHAT_UI.md) — send messages, connect existing chats, attach files, and continue a task with [Loop](user/CODEX_CHAT_UI.md#continue-a-task-with-loop).
+- [Usage and run modes](user/USAGE.md) — terminal UI, HTTP server, JSON-RPC clients, and local projects.
 - [HTTP API](user/API.md) — chat, sessions, files, artifacts, streaming, and the OpenAI-compatible endpoint.
 - [Browser extension](user/BROWSER_EXTENSION.md) — setup, tab selection, automatic tab opening, and extension updates.
-- [Codex chat test UI](user/CODEX_CHAT_UI.md) — bundled browser client for JSON-RPC, historical turns, and artifact checks.
+- [Project workflows](WORKFLOWS.md) — package project context, review results, and apply changes through Zipflow.
 - [Full-Power adapter](user/FULL_POWER.md) — optional owner-PC execution integration and its security boundary.
 - [Troubleshooting](user/TROUBLESHOOTING.md) — common connection, browser, streaming, and recovery problems.
 
@@ -25,4 +26,4 @@ Start here if you are changing Bridge itself.
 - [ChatGPT DOM parser](CHATGPT_DOM_PARSER.md) and [files/artifacts DOM](CHATGPT_FILES_CODE_DOM.md).
 - [Deterministic local E2E runtime](LOCAL_E2E.md).
 
-The root [README](../README.md) intentionally stays short. It should help a new user understand what Bridge is, get it running, and choose the right documentation path without exposing implementation details first.
+The [README](../README.md) has the quick start and a comparison of the available clients.

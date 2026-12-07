@@ -1,6 +1,16 @@
 # Usage and run modes
 
-Bridge has one browser automation core but several ways to use it. Pick the surface that fits the client you want to connect.
+Once the [browser extension is connected](GETTING_STARTED.md), use the bundled browser interface, terminal UI, or an API client.
+
+## Codex WebUI
+
+With `npm start` running, launch the browser interface from another terminal:
+
+```bash
+npm run ui:codex
+```
+
+Select a signed-in ChatGPT tab, open a local thread or connect an existing ChatGPT conversation, and send a message. Use **Loop** to continue a task across several turns in the same conversation. See [Codex WebUI](CODEX_CHAT_UI.md) for setup, history, file attachments, and Loop.
 
 ## Interactive CLI
 
@@ -28,7 +38,7 @@ npm start
 
 This starts only the local HTTP/WebSocket server.
 
-Use server mode when another application is the UI: an IDE, a custom script, an OpenAI-compatible client, or a Codex-like client.
+Use server mode with Codex WebUI, an IDE, or a custom API client.
 
 The default address is `http://127.0.0.1:8080`.
 
@@ -50,7 +60,7 @@ Both require `Authorization: Bearer <API_TOKEN>` when `API_TOKEN` is configured.
 
 See [HTTP API](API.md) for examples, streaming, sessions, files, and artifacts.
 
-## Codex-compatible clients
+## Codex-like JSON-RPC clients
 
 Server mode also exposes a Codex-like JSON-RPC WebSocket:
 
@@ -74,7 +84,7 @@ npm run interact -- --codex-stdio
 
 This still starts the local HTTP/WebSocket server for the browser extension, while JSON-RPC requests and responses use stdin/stdout.
 
-The compatibility layer is intentionally partial; it is not a full Codex app-server implementation. See [Codex-like app-server protocol](../developer/APP_SERVER.md) for supported methods and capabilities.
+See [Codex-like app-server protocol](../developer/APP_SERVER.md) for supported methods and capabilities.
 
 ## Project-aware interactive mode
 
