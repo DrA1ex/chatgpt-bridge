@@ -9,9 +9,9 @@ export const EXTENSION_COMPATIBILITY = Object.freeze({
   protocolVersion: 5,
   minProtocolVersion: 5,
   maxProtocolVersion: 5,
-  minExtensionVersion: '2.9.4',
-  recommendedExtensionVersion: '2.9.4',
-  minContentVersion: '4.9.4',
+  minExtensionVersion: '2.9.5',
+  recommendedExtensionVersion: '2.9.5',
+  minContentVersion: '4.9.5',
 });
 
 export function parseVersion(value = '') {

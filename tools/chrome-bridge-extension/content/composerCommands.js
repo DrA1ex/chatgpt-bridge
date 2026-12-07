@@ -268,33 +268,37 @@ async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitR
   return await promise;
 }
 
-async function waitForPromptSendButton(request, timeoutMs = 2_000) {
+async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesComposer = () => true) {
   const started = Date.now();
   const limit = Math.max(250, Number(timeoutMs) || 2_000);
-  let lastDiagnosticAt = 0;
-  while (Date.now() - started < limit) {
-    const button = findSendButton([findComposerRootStrict()].filter(Boolean));
-    if (button) {
-      diagnostic('prompt.submit.ready', {
-        requestId: request?.requestId || '',
-        waitedMs: Date.now() - started,
-        label: button.getAttribute?.('aria-label') || button.getAttribute?.('title') || button.getAttribute?.('data-testid') || '',
+  const ready = () => matchesComposer() && findSendButton([findComposerRootStrict()].filter(Boolean));
+  let button = ready();
+  const root = findChatMain() || document.body;
+  if (!button && root && typeof MutationObserver === 'function') {
+    button = await new Promise(resolve => {
+      const finish = (value) => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const observer = new MutationObserver(() => {
+        const found = ready();
+        if (found) finish(found);
       });
-      return button;
+      observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
+        attributeFilter: ['aria-disabled', 'aria-label', 'data-testid', 'disabled', 'value'] });
+      const timer = setTimeout(() => finish(ready() || null), limit);
+    });
+  } else {
+    while (!button && Date.now() - started < limit) {
+      await delay(100);
+      button = ready();
     }
-    const now = Date.now();
-    if (!lastDiagnosticAt || now - lastDiagnosticAt >= 1_000) {
-      lastDiagnosticAt = now;
-      diagnostic('prompt.submit.waiting', {
-        requestId: request?.requestId || '',
-        waitedMs: now - started,
-        timeoutMs: limit,
-        sendButtonVisible: false,
-      });
-    }
-    await delay(Math.min(100, Math.max(1, limit - (Date.now() - started))));
   }
-  return null;
+  diagnostic(button ? 'prompt.submit.ready' : 'prompt.submit.waiting', {
+    requestId: request?.requestId || '', waitedMs: Date.now() - started, sendButtonVisible: Boolean(button),
+  });
+  return button || null;
 }
 
 async function enterPrompt(message, request, options = {}) {
@@ -317,15 +321,13 @@ async function enterPrompt(message, request, options = {}) {
   if (!findChatMain()) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
-  let preparedSubmitButton = null;
   if (message.trim()) {
-    preparedSubmitButton = (await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer' }))?.button || null;
+    await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer' });
     diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
   } else {
     composer.focus();
   }
 
-  await delay(160);
   let method = '';
   let evidenceWaiter = null;
   try {
@@ -336,7 +338,7 @@ async function enterPrompt(message, request, options = {}) {
     } else {
       evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, message, composer, ackTimeoutMs, evidenceOptions);
       // Read the live send control again after React settles the composer.
-      const readyButton = await waitForPromptSendButton(request, 1_000) || preparedSubmitButton;
+      const readyButton = await waitForPromptSendButton(request, 1_000);
       method = submitComposer(composer, request, {
         kind,
         attempt: 1,
@@ -534,15 +536,18 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
       });
       continue;
     }
+    // Let the editor commit its paste transaction before accepting the visible
+    // text. A synchronously available button can precede React's final draft.
     await delay(80);
-    if (composerMatchesText(element, text)) {
-      const button = await waitForPromptSendButton(request, options.requireSendReady === false ? 250 : 900);
-      if (button || options.requireSendReady === false) {
-        diagnostic('composer.text_verified', {
-          requestId: request.requestId, method: attempt.name, length: text.length, sendReady: Boolean(button),
-        });
-        return { button: button || null, method: attempt.name };
-      }
+    const matchesText = () => findComposer() === element && composerMatchesText(element, text);
+    const button = options.requireSendReady === false ? null : await waitForPromptSendButton(request, 900, matchesText);
+    if (matchesText() && (button || options.requireSendReady === false)) {
+      diagnostic('composer.text_verified', {
+        requestId: request.requestId, method: attempt.name, length: text.length, sendReady: Boolean(button),
+      });
+      return;
+    }
+    if (matchesText()) {
       diagnostic('composer.text_not_submit_ready', {
         requestId: request.requestId, method: attempt.name, length: text.length, sendReady: false,
       });

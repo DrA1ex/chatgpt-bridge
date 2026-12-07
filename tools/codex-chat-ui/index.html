@@ -2179,26 +2179,16 @@ import katex from './vendor/katex.mjs';
       if (loop && (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 500)) {
         throw new Error('Max turns must be between 1 and 500');
       }
-      await uploadSelectedFiles();
-
-      await loadBrowserClients({ quiet: true });
       const selectedThreadId = $('threadId').value.trim();
-      if (selectedThreadId && !sessionExplicitlyEdited) {
-        try {
-          const info = await rpc('thread/get', {
-            threadId: selectedThreadId,
-            includeTurns: false,
-            includeItems: false
-          });
-          $('sessionId').value = info?.thread?.sessionId || '';
-          if (!browserClientSelectionManual) {
-            const suggested = chooseSuggestedBrowserClient(browserClients, null);
-            $('browserClientSelect').value = suggested;
-          }
-        } catch (err) {
-          logLine('!', `thread/get before turn/start: ${err.message}`, 'log-err');
-          throw err;
-        }
+      const threadLookup = selectedThreadId && !sessionExplicitlyEdited
+        ? rpc('thread/get', { threadId: selectedThreadId, includeTurns: false, includeItems: false }) : null;
+      const preparation = await Promise.allSettled([uploadSelectedFiles(), loadBrowserClients({ quiet: true }), threadLookup]);
+      const failure = preparation.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+      const info = preparation[2].value;
+      if (info) {
+        $('sessionId').value = info.thread?.sessionId || '';
+        if (!browserClientSelectionManual) $('browserClientSelect').value = chooseSuggestedBrowserClient(browserClients, null);
       }
 
       const sessionId = $('sessionId').value.trim();
@@ -2278,8 +2268,8 @@ import katex from './vendor/katex.mjs';
 
       updateInterruptButton();
       startPolling();
-      await refreshCurrentTurn();
-      await loadThreads();
+      void refreshCurrentTurn();
+      debounceLoadThreads();
     } catch (err) {
       if (err.code != null) pendingSubmission = null;
       toast(err.message, true);
@@ -2292,7 +2282,7 @@ import katex from './vendor/katex.mjs';
   }
 
   async function steerCurrentTurn() {
-    if (!currentTurnId || currentTurn?.status !== 'running') return;
+    if (!currentTurnId || currentTurn?.status !== 'running' || currentTurn.activity?.submitted === false) return;
     const turnId = currentTurnId;
     const draft = $('prompt').value;
     if (!draft.trim()) return;
@@ -3619,7 +3609,7 @@ import katex from './vendor/katex.mjs';
     const active = currentTurnIsActive();
     const looping = loopIsRunning();
     const branchBusy = branchChangeBusy();
-    const canSteer = active && !looping && currentTurn?.status === 'running';
+    const canSteer = active && !looping && currentTurn?.status === 'running' && currentTurn.activity?.submitted !== false;
     const pickerBusy = Boolean(intelligenceTab?.applying);
     $('sendBtn').textContent = canSteer ? 'Steer' : 'Send';
     $('sendBtn').disabled = !isOpen() || submittingTurn || steeringTurn || looping || branchBusy || pickerBusy || (active && !canSteer);

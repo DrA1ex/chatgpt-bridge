@@ -13,6 +13,8 @@
       emitChatEvent,
       findChatMain,
       findComposer,
+      getCurrentSession,
+      getTurnNodes,
       isVisible,
       openNewSession,
       readIntelligenceState,
@@ -21,6 +23,7 @@
       send,
       trySelectIntelligenceOption,
     } = deps;
+    let stablePage = null;
 
     function waitForDocumentReady(timeoutMs = 0) {
       if (document.readyState !== 'loading') return Promise.resolve();
@@ -43,6 +46,7 @@
       const chatMainReady = Boolean(chatMain && chatMain.isConnected && isVisible(chatMain));
       return {
         ready: document.readyState !== 'loading' && chatMainReady && composerReady,
+        chatMain,
         chatMainReady,
         composerReady,
         composer,
@@ -55,9 +59,11 @@
       const settleMs = Math.max(150, Number(options.settleMs ?? request?.options?.pageReadySettleMs ?? CONFIG.pageReadySettleMs) || CONFIG.pageReadySettleMs);
       const stage = String(options.stage || 'prompt');
       const started = Date.now();
-      let readySince = 0;
-      let readyUrl = '';
+      const requestId = request?.requestId || '';
+      let candidate = null;
       let lastState = '';
+      const sameSurface = (previous, current) => previous?.url === current.url
+        && previous.composer === current.composer && previous.chatMain === current.chatMain;
   
       emitChatEvent(request, 'page.ready.wait', { stage, timeoutMs, settleMs });
       while (Date.now() - started < timeoutMs) {
@@ -75,19 +81,18 @@
           });
         }
         if (state.ready) {
-          if (!readySince || readyUrl !== state.url) {
-            readySince = Date.now();
-            readyUrl = state.url;
-          }
-          if (Date.now() - readySince >= settleMs) {
+          if (!sameSurface(candidate, state)) candidate = { ...state, since: Date.now() };
+          if ((requestId && stablePage?.requestId === requestId && sameSurface(stablePage, state))
+            || Date.now() - candidate.since >= settleMs) {
+            stablePage = { ...state, requestId };
             diagnostic('page.ready', { requestId: request?.requestId, stage, waitedMs: Date.now() - started, settleMs, url: state.url });
             emitChatEvent(request, 'page.ready', { stage, waitedMs: Date.now() - started, settleMs, url: state.url });
             schedulePageStatus('page.changed', 0);
             return state;
           }
         } else {
-          readySince = 0;
-          readyUrl = '';
+          candidate = null;
+          stablePage = null;
         }
         await delay(200);
       }
@@ -107,6 +112,10 @@
   
     async function applySessionOptions(options, request) {
       if (options.newSession) {
+        const page = chatPageReadiness();
+        if (page.ready && location.pathname === '/' && getTurnNodes?.().length === 0
+          && !String(page.composer.value ?? page.composer.textContent ?? '').trim()) return;
+        stablePage = null;
         emitChatEvent(request, 'session.new.started');
         const session = await openNewSession();
         emitChatEvent(request, 'session.new.done', { session });
@@ -114,6 +123,8 @@
       }
   
       if (options.sessionId) {
+        if (getCurrentSession?.()?.id === options.sessionId && chatPageReadiness().ready) return;
+        stablePage = null;
         emitChatEvent(request, 'session.select.started', { sessionId: options.sessionId });
         const session = await selectSessionById(options.sessionId);
         emitChatEvent(request, 'session.select.done', { session });
@@ -124,6 +135,7 @@
       const model = String(options.model || '').trim();
       const effort = String(options.effort || '').trim();
       if (!model && !effort) return;
+      stablePage = null;
   
       if (emitEvents) emitChatEvent(request, 'model.apply.started', { model, effort });
       diagnostic('model.apply.started', { requestId: request.requestId, model, effort });

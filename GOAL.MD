@@ -48,7 +48,7 @@ The workflow v3 and Protocol 5 atomic-publication hard cut is implemented. Core 
 
 ## Verified in the current source tree
 
-- Source versions are Bridge `6.5.0`, extension manifest `2.9.4`, and content runtime `4.9.4`.
+- Source versions are Bridge `6.5.0`, extension manifest `2.9.5`, and content runtime `4.9.5`.
 - The extension protocol is `5` and workflow schema is `3`.
 - Protocol 5 has one shared manifest/validator and no payload-kind inference or Protocol 4 compatibility routing.
 - Effect-backed commands have one physical terminal lifecycle, and terminal state plus exact outbox envelope commit atomically.

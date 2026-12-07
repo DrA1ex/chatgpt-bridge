@@ -32,6 +32,69 @@ function composerDependencies(overrides = {}) {
   };
 }
 
+test('ordinary send becomes ready on a DOM mutation while hidden-tab timers are stalled', async () => {
+  const { sandbox } = await bootstrapExtensionContentRuntime();
+  let observeMutation;
+  let sendVisible = false;
+  let textMatches = false;
+  sandbox.MutationObserver = class {
+    constructor(callback) { observeMutation = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  sandbox.setTimeout = () => 1;
+  sandbox.clearTimeout = () => {};
+  const send = { isConnected: true, getAttribute: () => null };
+  const form = {
+    nodeType: 1, tagName: 'FORM', isConnected: true,
+    matches: () => false, closest: () => null,
+    querySelectorAll: selector => sendVisible && selector === '[data-testid="send-button"]' ? [send] : [],
+  };
+  const editor = {
+    nodeType: 1, tagName: 'DIV', isConnected: true, parentElement: form,
+    getAttribute: name => name === 'contenteditable' ? 'plaintext-only' : null,
+    closest: selector => selector === 'form' ? form : null,
+  };
+  sandbox.document.querySelectorAll = selector => selector.includes('#prompt-textarea[contenteditable]') ? [editor] : [];
+  const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
+    delay: () => assert.fail('Ordinary Send should use the current DOM and its mutations'),
+  }));
+  const result = commands.waitForPromptSendButton({ requestId: 'message' }, 1000, () => textMatches);
+  assert.equal(typeof observeMutation, 'function');
+  sendVisible = true;
+  observeMutation();
+  textMatches = true;
+  observeMutation();
+  assert.equal(await result, send);
+});
+
+test('reuses verified readiness only for the same request and mounted chat surface', async () => {
+  const { sandbox } = await bootstrapExtensionContentRuntime();
+  let elapsed = 1_000;
+  let waits = 0;
+  let switches = 0;
+  let composer = { isConnected: true };
+  const main = { isConnected: true };
+  sandbox.Date = { now: () => elapsed };
+  sandbox.document.readyState = 'complete';
+  const preparation = sandbox.ChatGptRequestPreparation.createRequestPreparation({
+    CONFIG: { pageReadySettleMs: 200, pageReadyTimeoutMs: 5000 },
+    delay: async () => { elapsed += 200; waits += 1; },
+    findChatMain: () => main, findComposer: () => composer, isVisible: () => true,
+    getCurrentSession: () => ({ id: 'existing' }), selectSessionById: () => { switches += 1; },
+    emitChatEvent() {}, diagnostic() {}, schedulePageStatus() {},
+  });
+  const request = { requestId: 'request' };
+  await preparation.waitForChatPageReady(request);
+  await preparation.applySessionOptions({ sessionId: 'existing' }, request);
+  await preparation.waitForChatPageReady(request, { stage: 'session' });
+  assert.equal(switches, 0);
+  assert.equal(waits, 1);
+  composer = { isConnected: true };
+  await preparation.waitForChatPageReady(request, { stage: 'prompt.submit' });
+  assert.equal(waits, 2);
+});
+
 test('composer steering refuses to synthesize Enter while ChatGPT exposes only the stop control', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();
   let submitCount = 0;
