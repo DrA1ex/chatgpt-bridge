@@ -4,45 +4,94 @@ ChatGPT Bridge lets you use your signed-in ChatGPT tab from a local browser UI, 
 
 ## Get started
 
-You need Node.js 22.9 or newer (or Node.js 20.17+ on the 20.x line), npm, and Chrome or Chromium signed in to [ChatGPT](https://chatgpt.com/). From a checkout of this repository, run:
+You need Node.js 22.9 or newer (or Node.js 20.17+ on the 20.x line), npm, and Chrome or Chromium signed in to [ChatGPT](https://chatgpt.com/). From a checkout of this repository, install the dependencies and copy the extension to its local install directory:
 
 ```bash
 npm ci
 npm run extension:install
-npm start
 ```
 
 1. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `~/.local/share/chatgpt-bridge/extension`.
-2. Open [Bridge setup](http://127.0.0.1:8080/setup). Copy the Bridge token, open or reload your ChatGPT tab, and paste it into the extension's Bridge panel. Choose **Save & connect**.
-3. In a separate terminal, launch the bundled browser UI with `npm run ui:codex`. It opens at [127.0.0.1:8090](http://127.0.0.1:8090/). Select your ChatGPT tab and send a message.
+2. Run `npm start` and leave it running. Open [Bridge setup](http://127.0.0.1:8080/setup) and copy the Bridge token.
+3. Open or reload your signed-in ChatGPT tab. Paste the token into the extension's Bridge panel and choose **Save & connect**. Return to the setup page to verify the connection.
 
-See the [installation guide](docs/user/GETTING_STARTED.md) for all steps and [troubleshooting](docs/user/TROUBLESHOOTING.md) if the tab does not connect.
+See the [installation guide](docs/user/GETTING_STARTED.md) for the full setup and token details.
+
+## Use Codex WebUI
+
+With Bridge running, start the WebUI in a separate terminal:
+
+```bash
+npm run ui:codex
+```
+
+Open [127.0.0.1:8090](http://127.0.0.1:8090/) and select your ChatGPT tab in the header. If you have only one connected tab, **Auto** can use it.
+
+- To resume a chat you started in ChatGPT, choose **Connect chat**, pick a conversation, and confirm. Use **Refresh history** to update the imported transcript.
+- To start a fresh conversation, choose **New chat** and target a blank ChatGPT tab. On a tab with an existing chat, enable **New ChatGPT session** under **Advanced / diagnostics** for the first message and clear it before sending a follow-up.
+- To choose a model or reasoning effort for a turn, use **Model** and **Effort** under **Advanced / diagnostics → Turn routing**.
+- To send local files, select them with the file picker next to the composer and send your prompt. Use **Shift+Enter** for a line break. The answer streams into the transcript, and generated files appear as download cards.
+
+See [Connect an existing ChatGPT chat](docs/user/CODEX_CHAT_UI.md#connect-an-existing-chatgpt-chat) for details on imported history.
 
 ![Development preview of Codex WebUI showing a table, a downloadable CSV, and Loop status](docs/assets/codex-webui.png)
 
-## Choose how to use Bridge
+### Continue a task with Loop
 
-| Tool | Start or connect | Use it to |
-| --- | --- | --- |
-| [Codex WebUI](docs/user/CODEX_CHAT_UI.md) | `npm run ui:codex` with Bridge running | Open or connect chats, watch answers stream, choose model and effort, attach files, and download generated artifacts. |
-| [Interactive terminal](docs/user/USAGE.md#interactive-cli) | `npm run interact` | Chat from a terminal, switch ChatGPT tabs, recover turns, or attach a local project. The terminal starts its own Bridge server. |
-| [HTTP and SSE](docs/user/API.md) | `npm start` | Send a message through `POST /chat`, stream events, fetch files and artifacts, or use `POST /v1/chat/completions` with an OpenAI-compatible client. |
-| [Codex-like JSON-RPC](docs/developer/APP_SERVER.md) | `/codex/ws` or `npm run interact -- --codex-stdio` | Build a local client around threads, turns, streamed items, and artifacts. |
-| [Project workflows](docs/WORKFLOWS.md) | `npm run interact -- --project /path/to/project`, then `/workflow` | Package local project context, recover generated changes, and review or apply them through the local Zipflow service. |
+Open or connect a chat, check **Loop**, and set **Max turns**. The default is 50, and the limit includes the first turn. Give ChatGPT a clear finish condition, such as “Draft a three-section guide for a fictional weather app. Write one section per turn and finish after the third section has an example.”
 
-See [Usage and run modes](docs/user/USAGE.md) for examples and the optional [Full-Power adapter](docs/user/FULL_POWER.md) for owner-approved local execution.
+Bridge sends your original task once. After each successful turn it asks ChatGPT to continue in the same conversation. It uploads any attachments on the first turn. Loop stops when ChatGPT returns the completion marker, the turn limit is reached, a turn fails, or you click **Stop**. Check the final answer or files to verify the result.
 
-## Continue a task with Loop
+Closing or reloading WebUI leaves Loop running on the Bridge server. Restarting Bridge ends it. See the [Loop guide](docs/user/CODEX_CHAT_UI.md#continue-a-task-with-loop) for the full stop conditions and retry behavior.
 
-In Codex WebUI, open or connect the chat you want to use, enable **Loop**, set **Max turns**, and send your task. Bridge sends your task once and then asks ChatGPT to continue in that same conversation after each successful turn. The loop ends when ChatGPT signals completion, the turn limit is reached, a turn fails, or you click **Stop**. It keeps running while the WebUI is closed as long as the Bridge server is up. See the [Loop guide](docs/user/CODEX_CHAT_UI.md#continue-a-task-with-loop) for an example and stop conditions.
+## Chat from a terminal
+
+Run the interactive client in place of `npm start` on the default port. It starts the local server and uses the same extension connection.
+
+```bash
+npm run interact
+```
+
+Type a prompt to send it, or use these slash commands inside the terminal UI:
+
+| To | Enter |
+| --- | --- |
+| See your connected tabs | `/tab list` |
+| See your ChatGPT sessions | `/session list` |
+| List available models and reasoning levels | `/model list` or `/effort list` |
+| Attach a file to the next prompt | `/file add /path/to/file.txt` |
+| Find downloads from recent replies | `/artifact list` |
+| See the full command list | `/help` |
+
+## Use the local API
+
+With Bridge running, set `API_TOKEN` in your shell to the value from `~/.bridge-data/.env`. Send a streaming prompt in a fresh ChatGPT conversation:
+
+```bash
+curl -N 'http://127.0.0.1:8080/chat?stream=1' \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Explain how a rainbow forms in two sentences.","newSession":true}'
+```
+
+Omit `?stream=1` for a single JSON response. If multiple tabs are connected, use `GET /browser/clients` and pass the chosen client's ID as `sourceClientId`. The [HTTP guide](docs/user/API.md) covers the OpenAI-compatible `/v1/chat/completions` endpoint, file uploads, and artifact downloads.
+
+For clients that use threads, turns, and streamed items, connect to the Codex-like JSON-RPC endpoint at `ws://127.0.0.1:8080/codex/ws` or use `npm run interact -- --codex-stdio`. See the [JSON-RPC reference](docs/developer/APP_SERVER.md) for supported methods and authentication.
+
+## Troubleshooting
+
+- **The WebUI has no ChatGPT tabs.** Check [Bridge setup](http://127.0.0.1:8080/setup), then verify the extension is enabled and reload your signed-in ChatGPT tab.
+- **The extension needs an update.** Run `npm run extension:install`, click **Reload** in `chrome://extensions`, then reload the ChatGPT tab.
+- **The WebUI cannot reach Bridge.** Make sure the server is running first. If Bridge uses a different port, run `npm run ui:codex -- --bridge-port 8081`, replacing `8081` with the server port.
+
+Bridge and the WebUI bind to loopback by default. Keep the extension's `BRIDGE_TOKEN` and the API client's `API_TOKEN` private.
 
 ## More documentation
 
+- [Usage and run modes](docs/user/USAGE.md)
 - [Browser extension and multiple tabs](docs/user/BROWSER_EXTENSION.md)
-- [Troubleshooting](docs/user/TROUBLESHOOTING.md)
+- [Troubleshooting guide](docs/user/TROUBLESHOOTING.md)
 - [Documentation index](docs/README.md)
 - [Developer guide and test commands](docs/developer/README.md)
-
-Bridge and the WebUI use loopback by default. Keep the extension's `BRIDGE_TOKEN` and the client's `API_TOKEN` private. See [local setup and tokens](docs/user/GETTING_STARTED.md#4-connect-chatgpt).
 
 Bridge is available under the [MIT License](LICENSE).
