@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createAssistantFixtureParser } from './helpers/offlineChatDom.js';
 
@@ -266,4 +267,61 @@ test('TALVT sibling activity and hidden final placeholder represent one assistan
   assert.equal(complete.messageId, 'final-id');
   assert.ok(complete.progressItems.some(item => item.text === 'Found a regression'));
   assert.ok(!complete.progressItems.some(item => /ChatGPT сказал|ChatGPT said/.test(item.text)));
+});
+
+test('live grouped disclosure labels reach the request before the final answer and remain in its progress history', async () => {
+  const parser = await createAssistantFixtureParser();
+  const live = await readFile(new URL('./fixtures/chat-dom/grouped-live-thinking.html', import.meta.url), 'utf8');
+  const request = { submittedUserTurnKey: 'fixture-prompt' };
+  const working = parser.parseRequestWithoutAssistant(live, request);
+  assert.equal(working.turnKey, 'activity-test::assistant');
+  assert.equal(working.userTurnKey, 'fixture-prompt');
+  assert.equal(working.answer, '');
+  assert.equal(working.thinking, 'Вычисление числа допустимых последовательностей');
+  assert.equal(working.progress, 'Выполняется анализ');
+  assert.deepEqual(Array.from(working.progressItems, ({ text, kind }) => [text, kind]), [
+    ['Вычисление числа допустимых последовательностей', 'thinking'],
+    ['Выполняется анализ', 'progress'],
+  ]);
+
+  const next = parser.parseRequestWithoutAssistant(live.replaceAll('Вычисление числа допустимых последовательностей', 'Сверка результата'), request);
+  assert.equal(next.thinking, 'Сверка результата');
+  assert.equal(next.progressItems[0].visible, false);
+
+  const done = parser.parseRequestWithoutAssistant(`<main><div data-turn-key="activity-test"><div data-talvt-turn-state="complete">
+    <div data-chatgpt-search-unit-key="fixture:0:user" data-chatgpt-search-message-ids="fixture-prompt"><div data-user-message-bubble>Cross-check the count.</div></div>
+    <div><span hidden data-chatgpt-agent-turn-start></span>
+      <div data-chatgpt-search-unit-key="fixture:1:assistant" data-chatgpt-search-message-ids="fixture-answer">
+        <h4 class="sr-only" data-conversation-role="assistant">ChatGPT сказал:</h4>
+        <div data-response-body="fixture-answer"><div class="MarkdownRoot-test"><p>The count is 153.</p></div></div>
+      </div>
+    </div>
+  </div></div></main>`, request);
+  assert.equal(done.answer, 'The count is 153.');
+  assert.deepEqual(Array.from(done.reasoningHistory, ({ text, active }) => [text, active]), [
+    ['Вычисление числа допустимых последовательностей', false],
+    ['Сверка результата', false],
+  ]);
+  assert.equal(done.progressItems.find(item => item.kind === 'progress')?.state, 'completed');
+});
+
+test('grouped public commentary streams before its response body and retains its identity when committed', async () => {
+  const parser = await createAssistantFixtureParser();
+  const html = await readFile(new URL('./fixtures/chat-dom/grouped-streaming-commentary.html', import.meta.url), 'utf8');
+  const request = { submittedUserTurnKey: 'commentary-prompt' };
+  const partial = 'I’ll count valid strings using a memoized prefix recurrence, then independently';
+  const full = `${partial} verify the count by enumeration.`;
+  const streamed = parser.parseRequestWithoutAssistant(html, request);
+  assert.equal(streamed.turnKey, 'commentary-turn::assistant');
+  assert.equal(streamed.answer, '');
+  assert.deepEqual(Array.from(streamed.progressItems, ({ text, kind }) => [text, kind]), [[partial, 'action_status']]);
+
+  const committed = parser.parseRequestWithoutAssistant(html
+    .replace('class="group flex min-w-0 flex-col"', 'class="group flex min-w-0 flex-col" data-response-body="commentary-id"')
+    .replace(partial, full), request);
+  assert.equal(committed.answer, '');
+  assert.equal(committed.progressItems.length, 1);
+  assert.equal(committed.progressItems[0].id, streamed.progressItems[0].id);
+  assert.equal(committed.progressItems[0].text, full);
+  assert.ok(committed.progressItems[0].revision > streamed.progressItems[0].revision);
 });

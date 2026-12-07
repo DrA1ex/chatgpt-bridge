@@ -688,6 +688,7 @@
     .chat-feed .reasoning-text { color:#aeb8c4; font-size:12px; }
     .chat-feed .reasoning-step.active .reasoning-text { color:#d7dee7; }
     .composer-wrap { flex:0 0 auto; padding:8px 22px max(16px,env(safe-area-inset-bottom)); background:var(--bg); }
+    .turn-activity { width:min(800px,100%); margin:0 auto 8px; padding:2px 6px; color:var(--muted); font-size:12px; }
     .composer { width:min(800px,100%); margin:0 auto; border:1px solid var(--border); background:var(--panel); border-radius:17px; box-shadow:0 6px 24px rgba(0,0,0,.18); padding:10px 11px 8px; }
     .composer:focus-within { border-color:#6a948b; }
     .composer textarea { width:100%; min-height:54px; max-height:220px; resize:none; border:0; background:transparent; padding:7px 8px; font:inherit; line-height:1.45; outline:none; box-shadow:none; }
@@ -859,6 +860,7 @@
       </div>
 
       <div class="composer-wrap">
+        <div id="turnActivity" class="turn-activity" role="status" hidden></div>
         <div id="attachments" class="attachments"></div>
         <div class="composer">
           <textarea id="prompt" aria-label="Message ChatGPT" placeholder="Message ChatGPT…" rows="1"></textarea>
@@ -938,6 +940,7 @@ import {
   artifactDownloadLinks,
   artifactsFromItem,
   historicalReasoningSteps,
+  isTurnProgressItem,
   isUiActionText,
   keepManualBrowserTab,
   mergeItemsById,
@@ -974,6 +977,17 @@ import katex from './vendor/katex.mjs';
 
   function currentTurnIsActive() {
     return Boolean(currentTurn && ['running', 'queued'].includes(currentTurn.status) && currentTurn.active !== false);
+  }
+
+  function renderTurnActivity() {
+    const progress = $('turnActivity');
+    const text = currentTurnIsActive()
+      ? currentTurn.activity?.generating ? 'ChatGPT is working…'
+        : currentTurn.activity?.submitted ? 'Waiting for ChatGPT…'
+          : currentTurn.status === 'queued' ? 'Queued…' : 'Sending to ChatGPT…'
+      : submittingTurn ? 'Sending to ChatGPT…' : '';
+    if (progress.textContent !== text) progress.textContent = text;
+    progress.hidden = !text;
   }
 
   function showLoop(loop) {
@@ -1288,6 +1302,12 @@ import katex from './vendor/katex.mjs';
     const notifiedTurnId = params.turnId || params.turn?.id || params.item?.turnId || params.item?.turn_id || '';
 
     const currentNotification = Boolean(notifiedTurnId && notifiedTurnId === currentTurnId);
+    if (currentNotification && currentTurnIsActive() && ['prompt.sent', 'request.retry.accepted'].includes(method)) {
+      currentTurn.activity = { ...currentTurn.activity, submitted: true };
+      renderTurnActivity();
+      scheduleRefreshTurn(0);
+      return;
+    }
     if (method === 'item/agentMessage/sources' && params.threadId === currentThreadId) {
       if (currentNotification) scheduleRefreshTurn(0);
       else void loadThreadConversation({ id: currentThreadId }, { quiet: true });
@@ -1742,7 +1762,7 @@ import katex from './vendor/katex.mjs';
   function hydrateHistoricalReasoning(items) {
     const byTurn = new Map();
     for (const item of items) {
-      if (item.type !== 'reasoning' || !item.turnId) continue;
+      if (!isTurnProgressItem(item) || !item.turnId) continue;
       if (!byTurn.has(item.turnId)) byTurn.set(item.turnId, []);
       byTurn.get(item.turnId).push(item);
     }
@@ -2326,6 +2346,7 @@ import katex from './vendor/katex.mjs';
         if (currentTurnId !== requestedTurn) return;
       } else {
         mergeCurrentItemsIntoHistory();
+        historicalStepsByTurn.set(requestedTurn, historicalReasoningSteps(currentItems, requestedTurn));
       }
 
       if (terminal) {
@@ -2614,7 +2635,7 @@ import katex from './vendor/katex.mjs';
           }
         }
 
-        const rawActive = Boolean(raw.active || raw.state === 'active');
+        const rawActive = Boolean(raw.visible !== false && (raw.active ?? raw.state === 'active'));
         const isLastBlock = blockIndex === blocks.length - 1;
         const touch = {
           step,
@@ -2679,12 +2700,12 @@ import katex from './vendor/katex.mjs';
       source: 'item/reasoning/completed'
     });
 
-    const timeline = reasoningTimelineByTurn.get(turnId);
-    if (timeline) {
-      for (const step of timeline.steps) {
-        step.active = false;
-        step.state = 'completed';
-      }
+    const steps = reasoningTimelineByTurn.get(turnId)?.steps || [];
+    for (const block of splitReasoningBlocks(params.text)) {
+      const step = findLogicalReasoningStep(steps, block);
+      if (!step) continue;
+      step.active = false;
+      step.state = 'completed';
     }
   }
 
@@ -3075,7 +3096,7 @@ import katex from './vendor/katex.mjs';
 
   function itemDomKey(item, index) {
     const turnId = String(item?.turnId || currentTurnId || 'turn');
-    if (item?.type === 'reasoning') return `${turnId}:reasoning`;
+    if (isTurnProgressItem(item)) return `${turnId}:reasoning`;
     return String(item?.id || `${turnId}:${item?.type || 'item'}:${index}`);
   }
 
@@ -3482,12 +3503,16 @@ import katex from './vendor/katex.mjs';
     let items = mergeItemsById(threadItems, currentItems);
     items = mergeItemsById(items, supplementalArtifactItems(items));
     items = reconcileArtifactItems(recoveredCandidates, items);
-    const hasCurrentReasoningItem = items.some(item =>
-      item.type === 'reasoning' && item.turnId === currentTurnId
-    );
+    const progressTurns = new Set();
+    items = items.filter(item => {
+      if (!isTurnProgressItem(item)) return true;
+      if (progressTurns.has(item.turnId)) return false;
+      progressTurns.add(item.turnId);
+      return true;
+    });
     const liveTimeline = reasoningTimelineByTurn.get(currentTurnId);
 
-    if (currentTurnId && !hasCurrentReasoningItem && liveTimeline?.steps?.length
+    if (currentTurnId && !progressTurns.has(currentTurnId) && liveTimeline?.steps?.length
       && (!importedHistoryActive || items.some(item => item.turnId === currentTurnId && item.type === 'user_message'))) {
       items = [...items, {
         id: `${currentTurnId}:reasoning-live`,
@@ -3533,7 +3558,8 @@ import katex from './vendor/katex.mjs';
       desired.add(key);
 
       const box = ensureItemBox(key, item);
-      const itemTypeClass = String(item.type || 'item').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const isProgress = isTurnProgressItem(item);
+      const itemTypeClass = String(isProgress ? 'reasoning' : item.type || 'item').replace(/[^a-zA-Z0-9_-]/g, '_');
       const deliveryFailed = item.type === 'user_message' && ['not_sent', 'unconfirmed'].includes(item.delivery?.state);
       box.className = `item item-${itemTypeClass}${deliveryFailed ? ' delivery-failed' : ''}`;
       const typeText = item.type || 'item';
@@ -3541,7 +3567,7 @@ import katex from './vendor/katex.mjs';
       if (box._type.textContent !== typeText) box._type.textContent = typeText;
       if (box._status.textContent !== statusText) box._status.textContent = statusText;
 
-      if (item.type === 'reasoning') {
+      if (isProgress) {
         box._renderSignature = '';
         renderReasoningItem(box._content, item);
       } else {
@@ -3589,6 +3615,7 @@ import katex from './vendor/katex.mjs';
   }
 
   function updateInterruptButton() {
+    renderTurnActivity();
     const active = currentTurnIsActive();
     const looping = loopIsRunning();
     const branchBusy = branchChangeBusy();
@@ -3645,6 +3672,7 @@ import katex from './vendor/katex.mjs';
     $('copyAnswerBtn').disabled = true;
     $('refreshTurnBtn').disabled = true;
     $('interruptBtn').disabled = true;
+    renderTurnActivity();
     if (clearThread) {
       currentThreadId = '';
       $('threadId').value = '';

@@ -150,6 +150,10 @@ A completed non-empty item must never be overwritten by a later empty snapshot. 
 
 Each request-scoped observation forwards its structured `progressItems` to the turn manager immediately. The turn manager persists those items and publishes them on the public turn event stream while generation is still running. The terminal response only reconciles and completes that history.
 
+Grouped ChatGPT turns can show a live activity header outside a `data-spacing="activity"` stack. Read the label referenced by the disclosure button within its own header. Ignore hidden animation copies and keep the adjacent tool body separate from the label. An updated header can announce a new step in the same slot.
+
+Public commentary can stream inside a grouped assistant message record before ChatGPT assigns its `data-response-body`. Read the visible assistant Markdown of that record as progress. Keep its native record identity when the committed response body appears. The final assistant search unit remains the boundary for answer text.
+
 Animated shimmer labels can remain in an ancestor's `innerText` after CSS makes the individual labels invisible. Broad reasoning wrappers remove their nested shimmer labels before becoming progress candidates, so transition copies do not create duplicate reasoning entries.
 
 Author labels such as “ChatGPT said:” are structural labels, not progress items.

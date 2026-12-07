@@ -1,0 +1,42 @@
+<main>
+  <div data-turn-key="activity-test">
+    <div data-talvt-turn-state="in_progress">
+      <div>
+        <div data-chatgpt-search-unit-key="fixture:0:user" data-chatgpt-search-message-ids="fixture-prompt">
+          <div data-user-message-bubble>Cross-check the count.</div>
+        </div>
+        <div class="assistant-branch">
+          <span hidden data-chatgpt-agent-turn-start></span>
+          <div class="flex min-w-0 items-start gap-3">
+            <div class="group/activity-header relative inline-flex">
+              <button aria-labelledby="activity-main" aria-expanded="true"></button>
+              <span id="activity-main"><span class="text-tertiary"><span role="status" aria-live="off">
+                <span>Вычисление числа допустимых последовательностей<span aria-hidden="true">Вычисление числа допустимых последовательностей</span></span>
+              </span></span></span>
+            </div>
+          </div>
+          <div>
+            <div>
+              <div class="group/activity-header relative inline-flex">
+                <button aria-labelledby="activity-tool" aria-expanded="true"></button>
+                <span id="activity-tool"><span aria-live="polite">Выполняется анализ</span></span>
+              </div>
+              <div><button aria-label="Копировать код">Copy</button><code data-language="python">print(153)</code></div>
+            </div>
+            <div hidden class="group/activity-header">
+              <button aria-labelledby="activity-hidden" aria-expanded="false"></button>
+              <span id="activity-hidden"><span role="status">Hidden old step</span></span>
+            </div>
+            <div class="group/activity-header">
+              <button aria-labelledby="outside-label" aria-expanded="false"></button>
+            </div>
+          </div>
+          <div hidden inert data-chatgpt-search-unit-key="fixture:1:assistant" data-chatgpt-search-message-ids="fallback-turn-0">
+            <h4 class="sr-only" data-conversation-role="assistant">ChatGPT сказал:</h4>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside id="outside-label">Unrelated sidebar status</aside>
+</main>

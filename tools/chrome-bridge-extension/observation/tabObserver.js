@@ -23,7 +23,7 @@
       'data-message-id', 'data-message-author-role', 'data-message-model-slug',
       'data-turn-key', 'data-talvt-turn-state', 'data-chatgpt-search-unit-key',
       'data-chatgpt-search-message-ids', 'data-response-body', 'data-streaming-response-status',
-      'data-state', 'aria-expanded', 'aria-checked', 'aria-busy', 'aria-label',
+      'data-state', 'role', 'aria-expanded', 'aria-checked', 'aria-busy', 'aria-label', 'aria-labelledby',
       'aria-disabled', 'disabled', 'href', 'download', 'src',
       'class', 'style', 'hidden', 'aria-hidden',
     ];

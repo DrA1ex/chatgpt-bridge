@@ -66,13 +66,18 @@ test('historical reasoning keeps canonical sequence and filters ChatGPT action l
       createdAt: '2026-09-20T12:00:00.000Z',
       content: { sequence: 1, text: 'Plan the composition', firstSeenAt: '2026-09-20T12:00:01.000Z' },
     },
+    {
+      id: 'progress-fourth', turnId: 'turn-history', type: 'progress', status: 'in_progress',
+      content: { sequence: 4, text: 'Checking the output', active: true, visible: false },
+    },
   ];
 
   assert.equal(isUiActionText('Edit message'), true);
   assert.equal(isUiActionText('Редактировать'), true);
-  assert.deepEqual(historicalReasoningSteps(items, 'turn-history').map((step) => step.text), [
-    'Plan the composition',
-    'Render the final image',
+  assert.deepEqual(historicalReasoningSteps(items, 'turn-history').map(({ text, active }) => [text, active]), [
+    ['Plan the composition', false],
+    ['Render the final image', false],
+    ['Checking the output', false],
   ]);
 });
 

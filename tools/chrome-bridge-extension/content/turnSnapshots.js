@@ -607,7 +607,7 @@ function thinkingLabelText(element) {
   if (!element) return '';
   const clone = element.cloneNode?.(true);
   if (!clone) return visibleText(element);
-  for (const excluded of Array.from(clone.querySelectorAll?.('[data-testid^="cot-v5-"], svg, [aria-hidden="true"], .sr-only') || [])) excluded.remove();
+  for (const excluded of Array.from(clone.querySelectorAll?.('[data-testid^="cot-v5-"], svg, [aria-hidden="true"], [hidden], [inert], .sr-only') || [])) excluded.remove();
   return normalizeText(clone.innerText || clone.textContent || '');
 }
 
@@ -722,38 +722,99 @@ function readVisibleBlock(element, index, finalNode = null) {
   return { ...block, kind: DOM_PARSER.classifyVisibleBlock(block) };
 }
 
+function readGroupedActivityHeaders(turn, active, finalNode) {
+  const blocks = [];
+  // The current activity header's disclosure button targets a sibling label.
+  // The enclosing row also contains the tool body and animated copies.
+  for (const header of turn.querySelectorAll('[class~="group/activity-header"]')) {
+    if (!isVisible(header) || header.closest('[inert], [data-response-body]') || finalNode?.contains(header)) continue;
+    const children = Array.from(header.children);
+    const control = children.find(child => child.matches('button[aria-expanded][aria-labelledby]'));
+    const labelId = control?.getAttribute('aria-labelledby');
+    if (!labelId) continue;
+    const label = children.find(child => child.getAttribute('id') === labelId);
+    if (!isVisible(label)) continue;
+    const text = thinkingLabelText(label);
+    if (!text || DOM_PARSER.isAssistantAuthorLabel(text)) continue;
+    const reasoning = label.matches('[role="status"]') || Boolean(label.querySelector('[role="status"]'));
+    const block = readVisibleBlock(label, blocks.length);
+    const identity = simpleHash(text);
+    blocks.push({
+      ...block,
+      text,
+      active,
+      kind: reasoning ? 'reasoning-summary' : 'status',
+      source: 'grouped-activity-header',
+      nodeToken: `${block.nodeToken}:${identity}`,
+      structuralHint: `${block.structuralHint}:${identity}`,
+    });
+  }
+  return blocks;
+}
+
+function readGroupedCommentary(turn, finalNode) {
+  const commentary = new Map();
+  const recordSelector = '[data-chatgpt-search-message-ids]';
+  const finalUnitSelector = '[data-chatgpt-search-unit-key]';
+  for (const unit of turn.querySelectorAll(recordSelector)) {
+    if (!isVisible(unit) || unit.closest(`${finalUnitSelector}, [inert]`) || finalNode?.contains(unit)) continue;
+    if (!Array.from(unit.children).some(child => child.matches('h4[data-conversation-role="assistant"]'))) continue;
+    const ids = String(unit.getAttribute('data-chatgpt-search-message-ids') || '').trim().split(/\s+/);
+    const owns = body => body.closest(recordSelector) === unit && isVisible(body) && !body.closest('[inert]');
+    const committed = Array.from(unit.querySelectorAll('[data-response-body]'))
+      .filter(body => owns(body) && ids.includes(body.getAttribute('data-response-body')));
+    // The stream renders public commentary before mounting its response body.
+    // Its assistant record has no search-unit key, unlike the final answer.
+    const bodies = committed.length ? committed : Array.from(unit.querySelectorAll('[data-markdown-text-style="assistant-message"]')).filter(owns);
+    for (const [index, body] of bodies.entries()) {
+      if (body === finalNode || body.contains(finalNode)) continue;
+      commentary.set(body, `grouped-commentary:${ids[0]}:${index}`);
+    }
+  }
+  return commentary;
+}
+
 function readAssistantVisibleBlocks(turn, finalNode) {
   if (!turn) return [];
-  if (turnDom.groupedTurnState(turn)) {
+  const groupedState = turnDom.groupedTurnState(turn);
+  if (groupedState) {
     // TALVT puts commentary and compact tool summaries in the activity
     // stack, outside the final search unit. Read each owned row, not
     // its wrapper containing accessibility labels and collapsed content.
     const stacks = Array.from(turn.querySelectorAll?.('[data-spacing="activity"]') || [])
       .filter(stack => !Array.from(stack.querySelectorAll?.('[data-user-message-bubble]') || []).length);
-    if (stacks.length || !finalNode) {
-      const blocks = [];
+    const blocks = readGroupedActivityHeaders(turn, groupedState === 'in_progress' && !finalNode, finalNode);
+    const commentary = readGroupedCommentary(turn, finalNode);
+    if (stacks.length || blocks.length || commentary.size || !finalNode) {
       for (const stack of stacks) {
         for (const row of Array.from(stack.children || [])) {
           if (!isVisible(row)) continue;
           const bodies = Array.from(row.querySelectorAll?.('[data-response-body]') || [])
             .filter(body => isVisible(body) && body !== finalNode);
           if (bodies.length) {
-            for (const body of bodies) {
-              const block = readVisibleBlock(body, blocks.length);
-              // Inline code or the word "thinking" does not make a public
-              // commentary message a tool result or a reasoning summary.
-              blocks.push({ ...block, kind: 'unknown', active: false });
-            }
+            for (const body of bodies) if (!commentary.has(body)) commentary.set(body, '');
           } else {
             const summary = row.querySelector?.('[data-markdown-text-tone="tertiary"]');
-            if (summary && isVisible(summary)) {
+            if (summary && isVisible(summary) && !blocks.some(block => block._element.contains?.(summary))) {
               blocks.push({ ...readVisibleBlock(summary, blocks.length), kind: 'status' });
             }
           }
         }
       }
+      for (const [body, identity] of commentary) {
+        const block = readVisibleBlock(body, blocks.length);
+        // Inline code or the word "thinking" does not make public commentary
+        // a tool result or a reasoning summary.
+        blocks.push({ ...block, kind: 'unknown', active: false, source: 'grouped-commentary',
+          nodeToken: identity || block.nodeToken, structuralHint: identity || block.structuralHint });
+      }
       if (finalNode) blocks.push(readVisibleBlock(finalNode, blocks.length, finalNode));
-      return blocks.filter(block => block.final || block.text);
+      blocks.sort((left, right) => {
+        const order = left._element.compareDocumentPosition(right._element);
+        if (order & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+        return order & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 0;
+      });
+      return blocks.filter(block => block.final || block.text).map((block, index) => ({ ...block, index }));
     }
   }
   const { stack, finalBranch } = finalNode
@@ -933,7 +994,7 @@ function readAssistantNodeSnapshot(node, meta = {}) {
       state: active ? 'active' : 'completed',
       nodeToken: block.nodeToken || thinkingNodeToken(block._element),
       structuralHint: block.structuralHint || thinkingStructuralHint(block._element, parseRoot, explicitThinking.length + index),
-      source: block.testIds?.join(' ') || block.kind,
+      source: block.source || block.testIds?.join(' ') || block.kind,
       testIds: block.testIds || [],
     };
   }).filter((candidate) => candidate?.text && !DOM_PARSER.isAssistantAuthorLabel(candidate.text));

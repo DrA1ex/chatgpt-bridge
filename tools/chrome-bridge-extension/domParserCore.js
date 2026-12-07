@@ -755,6 +755,10 @@ ${expectedVisible}
         .sort((a, b) => Number(b.sequence || 0) - Number(a.sequence || 0))[0];
       if (transientPrefix) return transientPrefix;
 
+      // A disclosed activity header is a whole label, and the same slot can
+      // announce several steps in succession. Keep each distinct label.
+      if (candidate.source === 'grouped-activity-header') return null;
+
       const similarActive = available
         .filter((record) => record.kind === candidate.kind && record.state === 'active')
         .map((record) => ({ record, score: textSimilarity(record.text, candidate.text) }))

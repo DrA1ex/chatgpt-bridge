@@ -9,7 +9,7 @@ import {
   compactRequestState,
   makeEvent,
 } from './bridge/requestState.js';
-import { RequestEffectType } from './bridge/state/requestEvents.js';
+import { GenerationState, RequestEffectType, SubmissionState } from './bridge/state/requestEvents.js';
 import { BridgeOperations } from './bridge/coordinator/bridgeOperations.js';
 import { RequestLifecycleCoordinator } from './bridge/coordinator/requestLifecycleCoordinator.js';
 import { BridgeClientEventRouter } from './bridge/coordinator/bridgeClientEventRouter.js';
@@ -261,6 +261,14 @@ export class BrowserBridge {
 
   requestStateDiagnostics(requestId = '') {
     return this.#lifecycle.diagnostics(requestId);
+  }
+
+  turnActivity(requestId) {
+    const state = this.#lifecycle.getState(requestId);
+    return {
+      submitted: state?.submission === SubmissionState.SUBMITTED,
+      generating: state?.generation === GenerationState.ACTIVE,
+    };
   }
 
   async requestForcedSnapshot(requestId, options = {}) {

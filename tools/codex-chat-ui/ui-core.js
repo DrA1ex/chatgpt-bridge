@@ -92,10 +92,14 @@ function reasoningSortValue(entry) {
   };
 }
 
+export function isTurnProgressItem(item) {
+  return item?.type === 'reasoning' || item?.type === 'progress';
+}
+
 export function historicalReasoningSteps(items = [], turnId = '') {
   const candidates = items
     .map((item, index) => ({ item, index, sort: null }))
-    .filter(({ item }) => item?.type === 'reasoning' && (!turnId || item.turnId === turnId));
+    .filter(({ item }) => isTurnProgressItem(item) && (!turnId || item.turnId === turnId));
 
   for (const entry of candidates) entry.sort = reasoningSortValue(entry);
   candidates.sort((left, right) => {
@@ -120,12 +124,13 @@ export function historicalReasoningSteps(items = [], turnId = '') {
         if (text.length > existing.text.length) existing.text = text;
         continue;
       }
+      const active = item.status !== 'completed' && content.state !== 'completed' && content.active !== false && content.visible !== false;
       const step = {
         _uiId: `history:${item.id || content.logicalId || sort.index}:${index}`,
         sequence: sort.hasSequence ? sort.sequence + index : result.length + 1,
         text,
-        state: item.status === 'completed' || content.active === false ? 'completed' : content.state || 'active',
-        active: item.status !== 'completed' && content.active !== false,
+        state: active ? 'active' : 'completed',
+        active,
         firstSeenAt: sort.firstSeenAt || sort.createdAt || sort.index,
         revision: Number(content.revision || 0),
         source: content.source || 'history',

@@ -23,6 +23,7 @@ function rpcResult(id, result) { return { id, result }; }
 function wantsAuth() { return Boolean(config.apiToken); }
 const CHAT_REFRESH_NOTIFICATIONS = new Set([
   'item/started', 'item/agentMessage/completed', 'item/steering/created',
+  'prompt.sent', 'request.retry.accepted',
   'turn/queued', 'turn/started', 'turn/completed', 'turn/completed_without_artifact',
   'turn/failed', 'turn/interrupted', 'turn/cancelled',
 ]);
@@ -239,7 +240,8 @@ export class CodexRpcServer extends EventEmitter {
 
   #withTurnActivity(turn) {
     if (!['queued', 'running'].includes(turn.status) || !this.turnManager.isTurnActive) return turn;
-    return { ...turn, active: this.turnManager.isTurnActive(turn.id) };
+    const active = this.turnManager.isTurnActive(turn.id);
+    return { ...turn, active, activity: active ? this.bridge?.turnActivity?.(turn.id) : undefined };
   }
 
   async #chatItems(items) {

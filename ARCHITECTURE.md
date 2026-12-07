@@ -7,8 +7,8 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 Candidate source versions for this checkout (not a deployment claim):
 
 - bridge package: `6.5.0`;
-- extension package: `2.9.1`;
-- content runtime: `4.9.1`;
+- extension package: `2.9.4`;
+- content runtime: `4.9.4`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
