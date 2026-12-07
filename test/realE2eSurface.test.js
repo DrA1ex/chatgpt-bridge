@@ -98,16 +98,21 @@ class BrowserCommandHub extends EventEmitter {
       } else if (payload.type === 'browser.tab.reload') {
         this.emit('client.message', { clientId, payload: commandResult(payload.commandId, 'browser.tab.reloading', { requestId: payload.requestId }) });
       } else if (payload.type === 'prompt.steer') {
+        const outcome = this.steerCancellationCode ? {
+          type: 'request.effect.cancelled',
+          code: this.steerCancellationCode,
+          message: 'ChatGPT did not submit the correction',
+          provenNotExecuted: true,
+        } : { type: 'request.effect.succeeded', result: { submittedUserTurnKey: 'user-steered' } };
         this.emit('client.message', {
           clientId,
           payload: {
-            type: 'request.effect.succeeded',
+            ...outcome,
             commandId: payload.commandId,
             requestId: payload.requestId,
             effectId: payload.effect.effectId,
             effectType: 'prompt.steer',
             responseEpoch: Number(payload.effect.responseEpoch) || 0,
-            result: { submittedUserTurnKey: 'user-steered' },
           },
         });
       } else if (payload.type === 'passive.prompt.submit') {
@@ -402,6 +407,32 @@ test('bridge sends steer to the source tab of a tracked active request', async (
   emitTabObservation(hub, { requestId: 'steer-request', clientId: 'bootstrap', responseEpoch: 1, conversationId: 's1', userTurnKey: 'user-steered', assistantTurnKey: 'assistant-steered', answer: 'done', session: { id: 's1' } });
   await request;
   await bridge.close();
+});
+
+test('a proved-unsent correction leaves the original browser response running', async (t) => {
+  const hub = new BrowserCommandHub();
+  hub.steerCancellationCode = 'STEER_SUBMIT_NOT_READY';
+  const bridge = new BrowserBridge(hub);
+  t.after(() => bridge.close());
+  const requestId = 'original-after-steer';
+  const clientId = 'bootstrap';
+  const answers = [];
+  const request = bridge.sendRequest({ requestId, message: 'Start', sourceClientId: clientId }, {
+    onAnswerUpdate(text) { answers.push(text); },
+  }, { fullResponse: true });
+  void request.catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  emitPromptSubmitted(hub, { requestId, clientId });
+  emitTabObservation(hub, {
+    requestId, clientId, conversationId: 'original-chat', generation: 'active',
+    outputState: 'streaming', answer: 'First part', finalMessage: false, stableForMs: 0,
+  });
+
+  await assert.rejects(bridge.steerRequest(requestId, 'Change direction'), { code: 'STEER_SUBMIT_NOT_READY' });
+  emitTabObservation(hub, { requestId, clientId, conversationId: 'original-chat', answer: 'First part and final result' });
+
+  assert.equal((await request).answer, 'First part and final result');
+  assert.deepEqual(answers, ['First part', 'First part and final result']);
 });
 
 

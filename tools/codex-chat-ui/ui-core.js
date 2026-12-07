@@ -21,6 +21,10 @@ export function itemTimestamp(item = {}) {
   return parsedTime(item.createdAt || item.updatedAt);
 }
 
+export function keepManualBrowserTab(clientId, connectedClients, turnActive) {
+  return Boolean(clientId) && (turnActive || !Array.isArray(connectedClients) || connectedClients.length > 0);
+}
+
 export function mergeItemsById(baseItems = [], updates = []) {
   const ordered = [];
   const byId = new Map();
@@ -165,6 +169,47 @@ export function artifactsFromItem(item = {}) {
   return [...byId.values()];
 }
 
+function artifactLinkKey(value) {
+  const source = String(value || '').trim();
+  if (!source) return '';
+  try {
+    if (/^(?:blob|sandbox|filesystem):/.test(source)) return source;
+    if (source.startsWith('//')) return '';
+    const url = new URL(source, 'https://chatgpt.com');
+    if (url.protocol !== 'https:' || !['chatgpt.com', 'chat.openai.com'].includes(url.hostname)) return '';
+    if (/^\/(?:library|space)(?:\/|$)/.test(url.pathname)) return '';
+    if (url.pathname === '/backend-api/estuary/content') {
+      const id = url.searchParams.get('id') || url.searchParams.get('file_id');
+      if (id) return `estuary:${id}`;
+    }
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
+export function artifactDownloadLinks(artifacts, toHref = artifact => `/artifact/${artifact.id}?download=1`) {
+  const byLink = new Map();
+  for (const artifact of artifacts) {
+    const id = artifact.id;
+    if (!/^[a-zA-Z0-9_-]+$/.test(id || '') || (artifact.phase && artifact.phase !== 'READY')) continue;
+    for (const value of [artifact.url, artifact.src, artifact.downloadUrl, artifact.historyUrl]) {
+      const key = artifactLinkKey(value);
+      if (!key) continue;
+      if (!byLink.has(key)) byLink.set(key, artifact);
+      else if (byLink.get(key)?.id !== id) byLink.set(key, null);
+    }
+  }
+  return value => {
+    const artifact = byLink.get(artifactLinkKey(value));
+    return artifact ? toHref(artifact) : '';
+  };
+}
+
+export function artifactDownloadId(href) {
+  return /^\/artifact\/([a-zA-Z0-9_-]+)\?download=1(?:&sourceClientId=(?:[a-zA-Z0-9._~-]|%[0-9a-fA-F]{2})+)?$/.exec(href || '')?.[1] || '';
+}
+
 export function artifactIdentity(artifact = {}) {
   const source = String(artifact.downloadUrl || artifact.url || artifact.src || '').trim();
   for (const alias of [artifact.url, artifact.src, artifact.downloadUrl]) {
@@ -222,9 +267,20 @@ export function recoveredArtifactItems(candidates = [], existingItems = []) {
 export function reconcileArtifactItems(candidates = [], existingItems = []) {
   const items = existingItems.map((item) => ({ ...item }));
   const anchors = new Map();
+  const historyNames = new Map();
   for (const item of items) {
-    for (const artifact of artifactsFromItem(item)) anchors.set(artifactIdentity(artifact), item);
+    for (const artifact of artifactsFromItem(item)) {
+      anchors.set(artifactIdentity(artifact), item);
+      const messageId = item.content?.sourceMessageId;
+      if (messageId && (artifact.historyUrl || (item.content.imported && artifact.url?.startsWith('sandbox:')))) {
+        if (!historyNames.has(messageId)) historyNames.set(messageId, new Set());
+        historyNames.get(messageId).add(artifact.name);
+      }
+    }
   }
+  candidates = candidates.map(candidate => ({ ...candidate,
+    artifacts: candidate.artifacts?.filter(artifact => !historyNames.get(candidate.messageId)?.has(artifact.name)) || [],
+  }));
   const recovered = recoveredArtifactItems(candidates, items);
   const missing = new Map(recovered.map((item) => [artifactIdentity(artifactsFromItem(item)[0]), item]));
   const ordered = [];

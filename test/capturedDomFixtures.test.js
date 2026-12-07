@@ -73,6 +73,9 @@ test('captured ChatGPT DOM fixtures reproduce parser semantics without a live br
         assert.deepEqual(visibleActual, visibleExpected);
       }
       const expectedCoverage = expected.parserAudit?.coverage || null;
+      if (expected.parserAudit?.hasCitationControls !== undefined) {
+        assert.equal(Boolean(actual.parserAudit?.hasCitationControls), expected.parserAudit.hasCitationControls);
+      }
       if (expectedCoverage) {
         for (const key of ['unknownLeaves', 'unknownVisualElements', 'duplicateLeaves', 'coveragePercent']) {
           if (Object.prototype.hasOwnProperty.call(expectedCoverage, key)) assert.equal(actual.parserAudit?.coverage?.[key], expectedCoverage[key], `coverage.${key}`);

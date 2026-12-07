@@ -21,6 +21,33 @@ test('explicit send control can prove steer readiness before text projection arr
   assert.equal(ready.steerReadiness.explicitControl, true);
 });
 
+test('a scoped Stop control allows staging a draft only after the prompt was submitted', async () => {
+  const state = { progress: { stopButtonVisible: true } };
+  let submission = 'pending';
+  const lifecycle = { getState() { return { submission, generation: 'active' }; } };
+  setTimeout(() => { submission = 'submitted'; }, 40);
+  const ready = await waitForSteerReadiness({ requestId: 'steer-draft', state, lifecycle, pollMs: 5 });
+
+  assert.equal(ready.submission, 'submitted');
+  assert.deepEqual(ready.steerReadiness, { semanticProgress: false, explicitControl: false, stopControl: true });
+});
+
+test('a configured steering window can extend past the default readiness timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const state = { progress: {} };
+  const lifecycle = { getState() { return { submission: 'submitted', generation: 'active' }; } };
+  const ready = waitForSteerReadiness({ requestId: 'steer-slow', state, lifecycle, steerReadyTimeoutMs: 45_000 });
+  const capped = assert.rejects(waitForSteerReadiness({
+    requestId: 'steer-capped', state, lifecycle, steerReadyTimeoutMs: 45_000, timeoutMs: 30_000,
+  }), (error) => error.code === 'STEER_UI_NOT_READY');
+
+  t.mock.timers.tick(35_000);
+  await capped;
+  state.progress.stopButtonVisible = true;
+  t.mock.timers.tick(50);
+  assert.equal((await ready).steerReadiness.stopControl, true);
+});
+
 test('steer readiness reports completion before a steer window opens', async () => {
   const state = { runtime: { finished: true }, answer: '', thinking: '', progressText: '', progress: {} };
   const lifecycle = { getState() { return { submission: 'submitted', generation: 'stopped' }; } };

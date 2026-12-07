@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "source": { "html": "01-final.html" },
+  "expected": {
+    "answer": "**bridge-generic-card-qa.csv**\n\nCSV file",
+    "format": "structured",
+    "artifacts": [
+      { "kind": "action", "name": "bridge-generic-card-qa.csv", "phase": "READY", "downloadable": true }
+    ]
+  }
+}

@@ -1,4 +1,5 @@
 import { config } from '../../config.js';
+import { isChatGptLibraryUrl } from '../../browserLaunch.js';
 import { makeRequestId } from '../../protocol.js';
 import {
   busyClientLabel,
@@ -63,6 +64,7 @@ pendingUsesClient(clientId = '', excludeRequestId = '') {
 isPromptClientIdle(client = {}, excludeRequestId = '') {
   if (!client?.ready && client.ready !== undefined) return false;
   if (client.compatible === false || client.compatibility?.compatible === false) return false;
+  if (isChatGptLibraryUrl(client.url)) return false;
   if (client.quarantined) return false;
   if (client.activeRequest?.requestId) return false;
   if (this.releaseCoordinator?.isReleasePending?.(client.id)) return false;
@@ -194,7 +196,8 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
     }
     return { ...target, reason: 'explicit_fresh_tab', sessionSwitch: false };
   }
-  const allClients = Array.from(this.hub.clients || []).filter((client) => client?.ready || client?.id);
+  const allClients = Array.from(this.hub.clients || []).filter((client) =>
+    (client?.ready || client?.id) && !isChatGptLibraryUrl(client.url));
   const incompatibleClients = allClients.filter((client) => client.compatible === false || client.compatibility?.compatible === false);
   const clients = allClients.filter((client) => client.compatible !== false && client.compatibility?.compatible !== false);
   const idleClients = clients.filter((client) => this.isPromptClientIdle(client, state.requestId));

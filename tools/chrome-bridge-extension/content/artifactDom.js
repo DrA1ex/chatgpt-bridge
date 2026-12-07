@@ -50,6 +50,25 @@ function looksLikeThinkingProgressText(text = '') {
   return /thinking|think|reasoning|thought|думаю|размыш|inspect|list|read|scan|upload|prepare|analyz|смотрю|читаю|провер|анализ/i.test(value);
 }
 
+const ARTIFACT_ACTION_SELECTOR = 'button, [role="button"], a[href], [role="link"][aria-label]';
+const FILE_PREVIEW_LABEL = /^(?:(?:open (?:the )?)?file preview(?: (?:for|of))?|открыть предпросмотр файла)\s+/i;
+const FILE_DOWNLOAD_LABEL = /^(?:download|скачать)\s+/i;
+const RESOURCE_ROW_SELECTOR = '[class~="group/resource-row"]';
+
+function resourceRowDownloadName(element, scope, preview = null) {
+  if (!element.matches?.('button[aria-label]')
+    || !/^(?:download file|скачать файл)$/i.test((element.getAttribute('aria-label') || '').trim())) return '';
+  const row = element.closest?.(RESOURCE_ROW_SELECTOR);
+  if (!row || !scope.contains?.(row) || !isVisible(row)) return '';
+  const name = row.querySelector?.('[title]')?.getAttribute('title')?.trim() || '';
+  const hasMatchingPreview = Array.from(row.querySelectorAll('button[aria-label]')).some((button) => {
+    const label = button.getAttribute('aria-label') || '';
+    return (!preview || button === preview) && isVisible(button)
+      && FILE_PREVIEW_LABEL.test(label) && label.replace(FILE_PREVIEW_LABEL, '').trim() === name;
+  });
+  return hasMatchingPreview ? name : '';
+}
+
 function collectArtifactsForAssistantNode(node, meta = {}) {
   const scopes = [];
   const addScope = (scope) => {
@@ -66,7 +85,13 @@ function collectArtifactsForAssistantNode(node, meta = {}) {
   };
   // Output files can be children of the final Markdown node or sibling tool
   // result blocks, but the scan must remain inside the owning assistant turn.
-  return mergeArtifacts(...scopes.map((scope) => collectArtifactsFromNode(scope, effectiveMeta)));
+  const artifacts = mergeArtifacts(...scopes.map((scope) => collectArtifactsFromNode(scope, effectiveMeta)));
+  const inlineDownloads = new Set(artifacts.filter(artifact => artifact.actionRole === 'link' && artifact.phase === 'READY')
+    .map(artifact => artifact.name));
+  // The download link inside the answer and its companion preview card
+  // expose the same file. Keep preview-only files when there is no link.
+  return artifacts.filter(artifact => !(artifact.nativeResourceRow || FILE_PREVIEW_LABEL.test(artifact.actionAriaLabel))
+    || !inlineDownloads.has(artifact.name));
 }
 
 function artifactPhaseRank(phase = '') {
@@ -189,7 +214,21 @@ function hasIntrinsicArtifactEvidence(element) {
 
 function isExcludedArtifactAction(element) {
   if (!element) return true;
+  if (element.tagName?.toLowerCase() === 'a') {
+    const href = element.getAttribute?.('href') || '';
+    if (href && isChatGptLibraryPage(href)) return true;
+  }
   const signal = artifactActionSignal(element);
+  const role = element.getAttribute?.('role');
+  const label = element.getAttribute?.('aria-label') || '';
+  if (role === 'link' && element.tagName?.toLowerCase() !== 'a') {
+    const fileLabel = label.replace(FILE_DOWNLOAD_LABEL, '');
+    if (fileLabel === label || !DOM_PARSER.extractFileLikeName(fileLabel)) return true;
+  }
+  // Input-file reference pills in assistant text open a tooltip and have
+  // only the file label. They cannot provide an output download.
+  if (role === 'button' && element.tagName?.toLowerCase() === 'span' && !hasStrictArtifactIntent(signal)
+    && !element.closest?.('[data-testid*="artifact" i], [data-testid*="file" i]')) return true;
   if (/copy|копировать|citation|цитирование кода|share|поделиться|regenerate|повторить ответ/i.test(signal)) return true;
   if (element.closest?.('[data-testid="webpage-citation-pill"], [data-testid="copy-turn-action-button"], [data-testid*="turn-action" i], [role="group"][aria-label*="action" i]')) return true;
   // Reasoning rows can mention filenames and archives in prose while exposing
@@ -200,9 +239,19 @@ function isExcludedArtifactAction(element) {
   return false;
 }
 
+function isChatGptLibraryPage(href) {
+  try {
+    const url = new URL(href, 'https://chatgpt.com');
+    return url.protocol === 'https:' && ['chatgpt.com', 'chat.openai.com'].includes(url.hostname)
+      && /^\/(?:library|space)(?:\/|$)/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function artifactBlockElement(element, root) {
   if (!element) return null;
-  const stable = element.closest?.('[data-start][data-end], [data-testid*="artifact" i], [data-testid*="file" i]');
+  const stable = element.closest?.(`[data-start][data-end], [data-testid*="artifact" i], [data-testid*="file" i], ${RESOURCE_ROW_SELECTOR}`);
   if (stable && (!root?.contains || root.contains(stable))) return stable;
   const semantic = element.closest?.('p, li, figure');
   if (semantic && (!root?.contains || root.contains(semantic))) return semantic;
@@ -211,7 +260,7 @@ function artifactBlockElement(element, root) {
 
 function artifactLocatorMeta(element, root) {
   const block = artifactBlockElement(element, root);
-  const actions = block ? queryAllWithSelf(block, 'button, [role="button"], a[href]') : [];
+  const actions = block ? queryAllWithSelf(block, ARTIFACT_ACTION_SELECTOR) : [];
   return {
     blockStart: block?.getAttribute?.('data-start') || '',
     blockEnd: block?.getAttribute?.('data-end') || '',
@@ -238,9 +287,10 @@ function artifactFileName(element, root, url = '') {
     element?.getAttribute?.('title'),
     visibleText(element),
     guessNameFromUrl(url),
+    element?.closest?.(RESOURCE_ROW_SELECTOR)?.querySelector?.('[title]')?.getAttribute('title'),
   ].filter(Boolean);
   for (const signal of directSignals) {
-    const direct = namesFrom(signal);
+    const direct = namesFrom(signal.replace(FILE_PREVIEW_LABEL, ''));
     if (direct.length === 1) return direct[0];
     const directZip = direct.find((name) => /\.zip$/i.test(name));
     if (directZip) return directZip;
@@ -375,6 +425,7 @@ function artifactState(element, root, extra = {}) {
 function collectArtifactsFromNode(node, meta = {}) {
   const artifacts = [];
   if (!node?.querySelectorAll) return artifacts;
+  const fileAnchors = new Set();
 
   const push = (artifact) => {
     const url = artifact.downloadUrl || artifact.url || artifact.src || '';
@@ -390,9 +441,11 @@ function collectArtifactsFromNode(node, meta = {}) {
     });
     const sourceTurnKey = artifact.sourceTurnKey || meta.turnKey || '';
     const structuralOrdinal = artifact.stableKey ? '' : (artifact.groupOrdinal ?? locator.actionOrdinal);
+    const roleIdentity = locator.actionRole === 'link' ? 'link' : '';
     const identity = artifact.stableKey
       ? [sourceTurnKey, artifact.stableKey].join('|')
-      : [sourceTurnKey, name, locator.blockStart, locator.blockEnd, locator.blockTestId, structuralOrdinal, url && !name ? url : ''].join('|');
+      : [sourceTurnKey, name, locator.blockStart, locator.blockEnd, locator.blockTestId, structuralOrdinal, url && !name ? url : '']
+        .concat(roleIdentity ? [roleIdentity] : []).join('|');
     const id = artifact.id || `artifact_${simpleHash(identity)}`;
     const { element, locator: ignoredLocator, stateInfo: ignoredState, ...publicArtifact } = artifact;
     const record = {
@@ -465,6 +518,7 @@ function collectArtifactsFromNode(node, meta = {}) {
       || (inFileCard && fileName)
     );
     if (!looksDownload) continue;
+    fileAnchors.add(anchor);
     push({
       kind: isBrowserOnlyArtifactUrl(href) ? 'action' : 'file',
       url: href,
@@ -551,28 +605,21 @@ function collectArtifactsFromNode(node, meta = {}) {
     generatedImageOrdinal += 1;
   }
 
-  const actionElements = queryAllWithSelf(node, 'button, [role="button"], a[href]');
+  const actionElements = queryAllWithSelf(node, ARTIFACT_ACTION_SELECTOR);
   for (const action of actionElements) {
     if (!isVisible(action) || isExcludedArtifactAction(action)) continue;
     const label = artifactActionSignal(action);
     const actionHref = action.href || action.getAttribute?.('href') || '';
-    const rawHref = action.getAttribute?.('href') || '';
     const actionTag = action.tagName?.toLowerCase?.() || '';
-    const stableArtifactContainer = action.closest?.('[data-testid*="artifact" i], [data-testid*="file" i], [download]');
-    // While Markdown is streaming, ChatGPT briefly mounts an inline <a href="">
-    // whose label grows token by token before replacing it with the real file button.
-    // That placeholder resolves to the current conversation URL and cannot be
-    // materialized. Treating it as READY creates a chain of stale artifact IDs.
-    if (actionTag === 'a'
-      && (!rawHref || isCurrentPageNavigationUrl(actionHref))
-      && !action.getAttribute?.('download')
-      && !stableArtifactContainer
-      && !isBrowserOnlyArtifactUrl(rawHref)) continue;
+    // Both streaming placeholders and ordinary navigation links lack the
+    // download evidence required by the anchor scan above.
+    if (actionTag === 'a' && !fileAnchors.has(action)) continue;
     const fileName = artifactFileName(action, node, isCurrentPageNavigationUrl(actionHref) ? '' : actionHref);
     const strictIntent = hasStrictArtifactIntent(label);
     if (!strictIntent && !fileName) continue;
     if (!fileName && looksLikeThinkingProgressText(label)) continue;
     const stateInfo = artifactState(action, node, { downloadActionPresent: true, downloadable: isUsableButton(action) });
+    const nativeResourceRow = Boolean(action.closest?.(RESOURCE_ROW_SELECTOR));
     push({
       kind: /canvas/i.test(label) ? 'canvas' : 'action',
       name: fileName || label || 'artifact action',
@@ -581,6 +628,7 @@ function collectArtifactsFromNode(node, meta = {}) {
       phase: stateInfo.phase,
       downloadable: stateInfo.phase === 'READY' && isUsableButton(action),
       downloadActionPresent: true,
+      ...(nativeResourceRow ? { nativeResourceRow } : {}),
       stateInfo,
       element: action,
     });
@@ -628,7 +676,9 @@ function collectArtifactsFromNode(node, meta = {}) {
       isExcludedArtifactAction,
       artifactLocatorMeta,
       artifactFileName,
+      artifactActionSelector: ARTIFACT_ACTION_SELECTOR,
       collectArtifactsFromNode,
+      resourceRowDownloadName,
     });
   }
 

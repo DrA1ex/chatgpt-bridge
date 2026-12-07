@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "scenario": "Generated CSV with an inline role-link, a companion preview and an input reference",
+  "source": { "html": "01-final.html", "terminal": true },
+  "expected": {
+    "answer": "## Weather catalog\n\nDownload parity-layout.csv\n\nInput file:\n\n- Output\n  - Filename: `parity-layout.csv`\n\n| Resource |\n| --- |\n| [Open Library](/library) |\n| [Open parity-layout.csv in Space](/space/file/libfile_fixture) |\n\nparity-layout.csv\nЭлектронная таблица",
+    "codeBlocks": [],
+    "parserAudit": { "coverage": { "unknownLeaves": 0 } },
+    "artifacts": [
+      { "kind": "action", "name": "parity-layout.csv", "phase": "READY", "downloadable": true }
+    ]
+  }
+}

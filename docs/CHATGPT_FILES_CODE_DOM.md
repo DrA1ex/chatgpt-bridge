@@ -29,7 +29,7 @@ This document covers:
 
 Prefer a real file input reached through the composer attachment trigger. Do not assign `input.files` with ordinary page JavaScript. Use the extension/browser file chooser path that activates the same React upload flow as a user action.
 
-Attachment readiness requires evidence that each requested file has mounted in the composer and no longer has an active upload/error state. Do not infer the number of files from the number of visible remove buttons because grouped attachments and previews can add unrelated controls.
+Attachment readiness requires evidence that each requested file has mounted in the composer and no longer has an active upload or error state. The extension observes composer changes so an inactive tab can surface upload completion without timer polling. Send may become enabled only after prompt text is entered. An upload timeout leaves delivery unconfirmed and blocks prompt submission until reconciliation proves the attachments are ready. Do not infer the number of files from the number of visible remove buttons because grouped attachments and previews can add unrelated controls.
 
 A pre-submit attachment record should include:
 
@@ -77,7 +77,7 @@ Do not create an artifact from:
 - a filename inside inline or fenced code;
 - a reasoning/progress control whose surrounding `cot-v5` text mentions a filename or archive;
 - a code-block Run/Copy control;
-- an unrelated navigation link;
+- a navigation link, including ChatGPT Library and Space file preview pages;
 - a button whose only signal is `data-state="closed"`;
 - a generic action when several generic actions are present;
 - a preview whose title does not match the expected artifact identity.
@@ -115,12 +115,21 @@ If a preview opens for a different file, close it and return an identity mismatc
 
 ## 9. Materialization race
 
+A resource row can pair a named preview with a download button revealed by keyboard focus. The exact filename in the row's title and preview control identifies the download button within the originating assistant turn. This also covers files represented by the preview card alone. Activate the direct download only once the button is usable.
+
+Some generated file cards display a plain **Download** button whose source names an interpreter file under `/mnt/data`. Resolve that file through the same conversation and final assistant message as the button. Use the same-origin interpreter download request and verify the returned file name before reading the bytes. A proven card reference takes this path without activating the button. Other download controls use the existing browser capture paths.
+
+Imported artifact cards use `artifact.history.read` with the exact conversation, assistant message and sandbox reference. The connected tab reads that conversation through its signed-in session and stays on its current page. The command can run during an active request and returns only the verified file bytes through the artifact transfer protocol.
+
+Imported user attachments use the same command with the original user message, attachment position, name and available size. The extension resolves the upload ID from that exact message, requests a download scoped to the conversation and verifies the returned same-origin content URL identifies that upload. The upload ID and signed URL remain in the browser.
+
 Page URL/blob extraction and `chrome.downloads` capture may race. An exact HTTPS download anchor must be started by the background service worker through `chrome.downloads.download` and bound to the existing capture ID; clicking that anchor in the content page is forbidden because it can navigate the ChatGPT tab to a signed attachment URL and destroy the command lifecycle. Button-only and preview actions remain scoped DOM clicks.
 
 - If no Chrome download has bound to the capture, a successful page result may finish materialization.
 - Once Chrome has assigned a concrete download ID, that download becomes authoritative.
 - A bound Chrome download must be allowed to finish, imported, and safely removed even if a page URL/blob path completed first.
 - If the page path fails after the Chrome download has started, use the Chrome download as the recovery path.
+- After the content document has reloaded, a terminal Chrome capture settles the pending artifact command even if the answer DOM does not change again.
 
 Unused unbound captures are cancelled. Bound captures are never abandoned merely because another source returned bytes first.
 

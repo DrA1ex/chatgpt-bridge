@@ -462,6 +462,7 @@
     }
 
     .artifact-actions a:hover { border-color: #8b949e; }
+    a[aria-busy="true"] { cursor: progress; opacity: 0.65; }
 
     .artifact-stack {
       display: flex;
@@ -575,6 +576,7 @@
     .routing-control { display:flex; align-items:center; gap:6px; min-width:0; width:min(430px,55%); margin-inline-start:auto; }
     .routing-control select { flex:1; min-width:0; height:34px; padding:5px 9px; background-color:var(--input); }
     .routing-control button, .chat-header button { min-height:34px; padding:5px 10px; }
+    .routing-control button { flex-shrink:0; white-space:nowrap; }
     .chat-shell { position:relative; flex:1; min-height:0; display:grid; grid-template-columns:244px minmax(0,1fr); }
     .chat-sidebar { min-width:0; display:flex; flex-direction:column; border-right:1px solid var(--border); background:var(--panel2); padding:14px 12px 10px; overflow:hidden; }
     .sidebar-backdrop { display:none; }
@@ -606,6 +608,14 @@
     .dialog-message { margin-top:10px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
     .dialog-message.error { color:#ff7b72; }
     .dialog-message:empty { display:none; }
+    #filePreviewDialog { width:min(780px,calc(100vw - 32px)); }
+    #filePreviewBody { max-height:60dvh; overflow:auto; }
+    #editMessageText { display:block; min-height:110px; width:100%; resize:vertical; }
+    #versionsDialog { width:min(760px,calc(100vw - 32px)); }
+    #versionMessages { display:grid; gap:16px; max-height:57dvh; overflow:auto; }
+    #versionMessages .item-text { padding:9px 13px; background:var(--input); border-radius:12px; }
+    .version-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; }
+    .version-controls form { margin-left:auto; }
     button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
     .conversation-meta { min-width:0; overflow-wrap:anywhere; }
     #refreshHistoryBtn { margin-left:auto; flex:none; font-size:12px; padding:5px 9px; }
@@ -635,6 +645,10 @@
     .markdown-body th { background:var(--panel); font-weight:650; }
     .markdown-body blockquote { border-left:3px solid var(--border); padding-left:12px; color:var(--muted); }
     .markdown-body a { color:var(--accent); text-decoration:underline; }
+    .message-sources { display:flex; flex-wrap:wrap; gap:5px 10px; align-items:baseline; margin-top:10px; color:var(--muted); font-size:12px; }
+    .markdown-body .math-block { overflow-x:auto; overflow-y:hidden; margin:0.75em 0; padding-block:0.15em; }
+    .markdown-body .task-list-item { list-style:none; }
+    .markdown-body .task-list-item input { margin-inline:0 0.4em; vertical-align:middle; }
     .markdown-body hr { border:0; border-top:1px solid var(--border); margin:1em 0; }
     .chat-sidebar .thread-list { flex:1; min-height:0; max-height:none; border:0; overflow-y:auto; background:transparent; }
     .chat-sidebar .thread-row {
@@ -658,12 +672,13 @@
     .chat-feed .item { border:0; padding:0; background:transparent; max-width:86%; width:fit-content; min-width:0; }
     .chat-feed .item-head { display:none; }
     .chat-feed .item-content-host { min-width:0; border-radius:14px; padding:11px 14px; line-height:1.6; }
-    .chat-feed .item-user_message { align-self:flex-end; }
-    .chat-feed .item-user_message .item-content-host { background:#243447; border-bottom-right-radius:4px; }
+    .chat-feed :is(.item-user_message,.item-steering_message) { align-self:flex-end; }
+    .chat-feed :is(.item-user_message,.item-steering_message) .item-content-host { background:#243447; border-bottom-right-radius:4px; }
     .chat-feed .item-user_message.delivery-failed .item-content-host { border:1px solid #f85149; }
     .delivery-failed .item-status, .delivery-warning { color:#f85149; }
     .delivery-warning { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; font-size:12px; }
     .delivery-warning button { padding:3px 8px; font-size:12px; }
+    .response-action { margin-top:10px; padding:3px 8px; font-size:12px; }
     .chat-feed .item-agent_message, .chat-feed .item-artifact { align-self:flex-start; width:100%; max-width:100%; }
     .chat-feed :is(.item-agent_message,.item-artifact) .item-content-host { padding:0; }
     .chat-feed .item-reasoning { align-self:flex-start; width:min(100%,760px); max-width:100%; }
@@ -680,10 +695,12 @@
     .composer textarea::placeholder { color:var(--muted); }
     .composer-tools { display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:3px 4px 1px; }
     .composer-tools .spacer { flex:1; }
-    .composer-tools input[type=file] { min-width:0; max-width:min(210px,100%); font-size:11px; color:var(--muted); }
+    .composer-tools select { width:auto; max-width:160px; min-height:32px; font-size:12px; }
     .composer-tools button { min-height:34px; padding:5px 11px; }
     #sendBtn { min-width:66px; }
     #interruptBtn:disabled { display:none; }
+    .message-attachments { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px; font-size:12px; }
+    .message-attachments:last-child { margin-bottom:0; }
     .composer-hint { color:var(--muted); font-size:10px; padding:3px 9px 0; }
     .advanced-panel { margin:8px 2px 0; border-top:1px solid var(--border); padding-top:8px; }
     .advanced-panel .section { margin-top:8px; padding:9px; background:#10151b; }
@@ -725,6 +742,7 @@
     <div class="routing-control" title="Target ChatGPT tab">
       <select id="browserClientSelect" aria-label="ChatGPT tab"><option value="">Auto</option></select>
       <button id="refreshClientsBtn" type="button" class="ghost" title="Refresh ChatGPT tabs">↻</button>
+      <button id="openTabBtn" type="button" class="ghost" aria-label="Open a new ChatGPT tab" title="Open a new ChatGPT tab" disabled>+ Tab</button>
     </div>
   </header>
 
@@ -763,10 +781,6 @@
               <input id="threadId" type="text" placeholder="auto">
               <label for="sessionId" style="margin-top:7px">Session ID</label>
               <input id="sessionId" type="text" placeholder="auto">
-              <div class="row" style="margin-top:7px">
-                <div><label for="model">Model</label><select id="model"><option value="">Default</option></select></div>
-                <div><label for="effort">Effort</label><select id="effort"><option value="">Default</option></select></div>
-              </div>
               <div class="row" style="margin-top:7px">
                 <div>
                   <label for="outputExpected">Output</label>
@@ -836,6 +850,7 @@
         <div id="conversationTitle" class="conversation-title">New chat</div>
         <span id="turnBadge" class="badge">none</span>
         <div class="conversation-meta" id="conversationMeta"></div>
+        <div class="conversation-meta" id="historyRateLimit" role="status" hidden></div>
         <button id="refreshHistoryBtn" class="ghost" hidden>Refresh history</button>
       </div>
 
@@ -848,7 +863,10 @@
         <div class="composer">
           <textarea id="prompt" aria-label="Message ChatGPT" placeholder="Message ChatGPT…" rows="1"></textarea>
           <div class="composer-tools">
-            <input id="fileInput" type="file" multiple title="Attach files">
+            <input id="fileInput" type="file" multiple hidden>
+            <button id="attachFilesBtn" type="button" class="ghost">Attach</button>
+            <select id="model" aria-label="Model"><option value="">Current model</option></select>
+            <select id="effort" aria-label="Reasoning effort"><option value="">Current effort</option></select>
             <span class="spacer"></span>
             <div class="loop-control">
               <label title="Continue the task in this chat until ChatGPT signals completion"><input id="loopEnabled" type="checkbox"> Loop</label>
@@ -880,16 +898,54 @@
   </div>
 </dialog>
 
+<dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle">
+  <h3 id="filePreviewTitle"></h3>
+  <div id="filePreviewBody" class="markdown-body"></div>
+  <div id="filePreviewStatus" class="dialog-message" role="status"></div>
+  <div class="dialog-actions">
+    <a id="filePreviewDownload">Download</a>
+    <form method="dialog"><button class="ghost">Close</button></form>
+  </div>
+</dialog>
+
+<dialog id="editMessageDialog" aria-labelledby="editMessageTitle" aria-describedby="editMessageDescription">
+  <h3 id="editMessageTitle">Edit message</h3>
+  <p id="editMessageDescription">ChatGPT will reply to the edited message in a new branch.</p>
+  <form id="editMessageForm">
+    <textarea id="editMessageText" aria-label="Edited message" required></textarea>
+    <div class="dialog-actions">
+      <button id="cancelEditMessageBtn" type="button" class="ghost">Cancel</button>
+      <button type="submit" class="primary">Send edit</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="versionsDialog" aria-labelledby="versionsTitle">
+  <h3 id="versionsTitle">Message versions</h3>
+  <div id="versionStatus" class="dialog-message" role="status"></div>
+  <div id="versionMessages"></div>
+  <div class="version-controls">
+    <button id="previousVersionBtn" type="button" class="ghost" aria-label="Previous version">Previous</button>
+    <button id="nextVersionBtn" type="button" class="ghost" aria-label="Next version">Next</button>
+    <form method="dialog"><button class="ghost">Close</button></form>
+  </div>
+</dialog>
+
 <script type="module">
 import {
   reconcileArtifactItems,
+  artifactDownloadId,
+  artifactDownloadLinks,
   artifactsFromItem,
   historicalReasoningSteps,
   isUiActionText,
+  keepManualBrowserTab,
   mergeItemsById,
   diagnosticPreview
 } from './ui-core.js';
 import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
+import { csvPreview, previewType, readPreview } from './file-preview.js';
+import katex from './vendor/katex.mjs';
 
 (() => {
   'use strict';
@@ -906,6 +962,13 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   let currentLoop = null;
   let loopStatusRevision = 0;
   let submittingTurn = false;
+  let openingTab = false;
+  let steeringTurn = false;
+  let selectedFiles = [];
+  let answerRevision = 0;
+  let intelligenceRevision = 0;
+  let intelligenceSource = null;
+  let previewRequest = null;
   let pendingSubmission = null;
 
   function loopIsRunning() { return currentLoop?.threadId === currentThreadId && currentLoop?.status === 'running'; }
@@ -923,7 +986,6 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       ? `Loop · Turn ${currentLoop.iteration} of ${currentLoop.maxIterations} · ${state || currentLoop.status}` : '';
     $('loopEnabled').disabled = loopIsRunning();
     $('loopLimit').disabled = loopIsRunning();
-    $('sendBtn').disabled = !isOpen() || submittingTurn || loopIsRunning();
     updateInterruptButton();
   }
 
@@ -948,15 +1010,55 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   let importedHistoryActive = false;
   let historyRefreshInFlight = false;
   let historyRefreshAt = 0;
+  const historyRateLimits = new Map();
+  let branchChange = '';
+  const branchSubmissions = new Set();
+  const nativeMessageId = value => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value || '');
+  let editingMessage = null;
+  let versionPreview = null;
+
+  function branchChangeBusy() {
+    return Boolean(branchChange) || branchSubmissions.has(currentThreadId);
+  }
+
+  function rememberHistoryRateLimit(limit) {
+    if (limit?.source === 'chatgpt' && limit.sourceClientId && Number.isSafeInteger(limit.retryAt)
+      && limit.retryAt > Date.now() && limit.retryAt <= 8.64e15) historyRateLimits.set(limit.sourceClientId, limit);
+  }
+
+  function activeHistoryRateLimit() {
+    for (const [source, limit] of historyRateLimits) {
+      if (limit.retryAt <= Date.now()) historyRateLimits.delete(source);
+    }
+    return historyRateLimits.get($('browserClientSelect').value || branchChangeSource());
+  }
+
+  function historyRateLimitMessage(limit) {
+    const time = new Date(limit.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    return `ChatGPT is limiting history requests. Try again after ${time}.`;
+  }
+
+  function renderHistoryRateLimit() {
+    const notice = $('historyRateLimit');
+    const limit = importedHistoryActive && activeHistoryRateLimit();
+    const message = limit ? historyRateLimitMessage(limit) : '';
+    if (notice.textContent !== message) notice.textContent = message;
+    notice.hidden = !limit;
+  }
 
   function showImportedHistory(info) {
     const imported = Boolean(info?.thread?.metadata?.importedChat);
     importedHistoryActive = imported;
+    branchChange = info?.historyLive?.editing ? 'edit' : info?.historyLive?.regenerating ? 'regenerate' : '';
     const history = info?.thread?.metadata?.importedHistory;
     $('refreshHistoryBtn').hidden = !imported;
-    $('conversationMeta').textContent = info?.historyLive?.generating
-      ? 'ChatGPT is working… (external turn)'
+    $('newSession').disabled = imported;
+    if (imported) $('newSession').checked = false;
+    $('conversationMeta').textContent = branchChange === 'edit' ? 'ChatGPT is replying to the edited message…'
+      : branchChange === 'regenerate' ? 'ChatGPT is regenerating the reply…'
+      : info?.historyLive?.generating ? 'ChatGPT is working… (external turn)'
       : history?.partial ? (history.source === 'visible-dom' ? 'Visible history only' : 'History snapshot may be incomplete') : '';
+    renderHistoryRateLimit();
   }
   let threadTurns = [];
   let recoveredCandidates = [];
@@ -966,6 +1068,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   let refreshInFlight = false;
   let lastAnswer = '';
   let toastTimer = null;
+  const pendingDownloads = new Set();
   let sessionExplicitlyEdited = false;
   let browserClients = [];
   let browserClientTimer = null;
@@ -1028,12 +1131,12 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   function setConnectedUi(connected) {
     $('connectBtn').disabled = connected;
     $('disconnectBtn').disabled = !connected;
-    $('sendBtn').disabled = !connected || submittingTurn || loopIsRunning();
     $('refreshTurnBtn').disabled = !connected || !currentTurnId;
     $('newThreadBtn').disabled = !connected;
     $('attachThreadBtn').disabled = !connected;
     $('reloadThreadsBtn').disabled = !connected;
     $('rpcSendBtn').disabled = !connected;
+    $('openTabBtn').disabled = !connected || openingTab;
     updateInterruptButton();
   }
 
@@ -1074,7 +1177,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
         await loadBrowserClients();
         startBrowserClientPolling();
         if (currentThreadId) await loadThreadConversation({ id: currentThreadId }, { quiet: true });
-        void Promise.allSettled([loadThreads(), loadModels(), loadEfforts()]);
+        void Promise.allSettled([loadThreads(), loadIntelligence()]);
       } catch (err) {
         toast(err.message, true);
       }
@@ -1184,6 +1287,23 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     const notifiedTurnId = params.turnId || params.turn?.id || params.item?.turnId || params.item?.turn_id || '';
 
     const currentNotification = Boolean(notifiedTurnId && notifiedTurnId === currentTurnId);
+    if (method === 'item/agentMessage/sources' && params.threadId === currentThreadId) {
+      if (currentNotification) scheduleRefreshTurn(0);
+      else void loadThreadConversation({ id: currentThreadId }, { quiet: true });
+      return;
+    }
+    if (method === 'item/agentMessage/delta' && currentNotification && params.itemId && typeof params.text === 'string') {
+      const previous = currentItems.find(item => item.id === params.itemId);
+      if (previous?.status === 'completed') return;
+      answerRevision++;
+      currentItems = mergeItemsById(currentItems, [{
+        id: params.itemId, threadId: currentThreadId, turnId: notifiedTurnId, type: 'agent_message',
+        status: 'in_progress', createdAt: previous?.createdAt || new Date().toISOString(),
+        content: { text: params.text }
+      }]);
+      renderItems();
+      return;
+    }
     if (method === 'thinking.snapshot' && currentNotification) {
       rememberReasoningFallback(notifiedTurnId, params);
       mergeAggregateReasoningText(notifiedTurnId, params.text, {
@@ -1219,7 +1339,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       return;
     }
 
-    if (method === 'item/artifact/created') {
+    if (method === 'item/artifact/created' || method === 'item/artifact/updated') {
       const artifact = params.artifact && typeof params.artifact === 'object'
         ? params.artifact
         : null;
@@ -1275,6 +1395,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       'item/started',
       'item/agentMessage/delta',
       'item/agentMessage/completed',
+      'item/steering/created',
       'turn/queued',
       'turn/started',
       'turn/completed',
@@ -1342,6 +1463,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       client?.ready !== false &&
       client?.compatible !== false &&
       client?.compatibility?.compatible !== false &&
+      client?.promptPage !== false &&
       !client?.quarantined
     );
   }
@@ -1349,7 +1471,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   function chooseSuggestedBrowserClient(clients, activeClient = null) {
     const select = $('browserClientSelect');
     const current = select.value;
-    if (browserClientSelectionManual && clients.some(client => client.id === current)) return current;
+    if (browserClientSelectionManual && current) return current;
 
     const sessionId = $('sessionId').value.trim();
     if (sessionId) {
@@ -1376,6 +1498,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   function renderBrowserClients(data) {
     const select = $('browserClientSelect');
     const previous = select.value;
+    const previousBranchChangeSource = branchChangeSource();
     const clients = usableBrowserClients(data?.clients);
     browserClients = clients;
 
@@ -1394,12 +1517,19 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     }
 
     let chosen = '';
-    if (browserClientSelectionManual && clients.some(client => client.id === previous)) {
+    if (browserClientSelectionManual && keepManualBrowserTab(previous, data?.clients, currentTurnIsActive())) {
+      if (!clients.some(client => client.id === previous)) {
+        select.add(new Option(`Disconnected tab · ${previous}`, previous));
+      }
       chosen = previous;
     } else {
+      browserClientSelectionManual = false;
       chosen = chooseSuggestedBrowserClient(clients, data?.activeClient || null);
     }
     select.value = chosen;
+    if (isOpen() && intelligenceSource !== null && chosen !== intelligenceSource && !currentTurnIsActive() && !submittingTurn) {
+      void loadIntelligence({ reset: true });
+    }
 
     const selected = clients.find(client => client.id === select.value);
     if (!clients.length) {
@@ -1418,6 +1548,8 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     } else {
       $('browserClientHint').textContent = 'One compatible ChatGPT tab is available.';
     }
+    if (previousBranchChangeSource !== branchChangeSource()) renderItems();
+    renderHistoryRateLimit();
   }
 
   async function loadBrowserClients({ quiet = false } = {}) {
@@ -1445,8 +1577,9 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     stopBrowserClientPolling();
     browserClientTimer = setInterval(() => {
       void loadBrowserClients({ quiet: true });
+      renderHistoryRateLimit();
       if (loopIsRunning()) void loadLoopStatus(currentThreadId, { followTurn: true });
-      if (importedHistoryActive && Date.now() - historyRefreshAt >= 10000) {
+      if (importedHistoryActive && Date.now() - historyRefreshAt >= (branchChange ? 2200 : 10000)) {
         void refreshImportedHistory({ background: true });
       }
     }, 2500);
@@ -1457,23 +1590,46 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     browserClientTimer = null;
   }
 
-  async function loadModels() {
-    try {
-      const result = await rpc('models/list', {});
-      const models = result?.models || result?.data || result || [];
-      fillSelect($('model'), models, 'Default');
-    } catch (err) {
-      logLine('!', `models/list: ${err.message}`, 'log-err');
+  async function loadIntelligence({ reset = false } = {}) {
+    const revision = ++intelligenceRevision;
+    const sourceClientId = $('browserClientSelect').value || undefined;
+    intelligenceSource = sourceClientId || '';
+    const fields = [['effort', 'efforts', 'Current effort'], ['model', 'models', 'Current model']];
+    if (reset) for (const [id, , label] of fields) fillSelect($(id), [], label);
+    for (const [id, key, label] of fields) {
+      const select = $(id);
+      try {
+        const result = await rpc(`${key}/list`, { sourceClientId });
+        if (revision !== intelligenceRevision) return;
+        const current = normalizeOption(result?.current);
+        fillSelect(select, result?.[key], current ? `Current: ${current.label}` : label);
+      } catch (err) {
+        if (revision !== intelligenceRevision) return;
+        logLine('!', `${key}/list: ${err.message}`, 'log-err');
+      }
     }
   }
 
-  async function loadEfforts() {
+  async function openBrowserTab() {
+    if (openingTab || !isOpen()) return;
+    openingTab = true;
+    $('openTabBtn').disabled = true;
     try {
-      const result = await rpc('efforts/list', {});
-      const efforts = result?.efforts || result?.data || result || [];
-      fillSelect($('effort'), efforts, 'Default');
+      const selectedClient = $('browserClientSelect').value;
+      const { sourceClientId } = await rpc('browser/tabs/open', {
+        sourceClientId: browserClients.some(client => client.id === selectedClient) ? selectedClient : undefined,
+      });
+      await loadBrowserClients({ quiet: true });
+      if (!browserClients.some(client => client.id === sourceClientId)) throw new Error('The new ChatGPT tab disconnected');
+      browserClientSelectionManual = true;
+      $('browserClientSelect').value = sourceClientId;
+      void loadIntelligence({ reset: true });
+      toast('New ChatGPT tab connected');
     } catch (err) {
-      logLine('!', `efforts/list: ${err.message}`, 'log-err');
+      toast(err.message, true);
+    } finally {
+      openingTab = false;
+      $('openTabBtn').disabled = !isOpen();
     }
   }
 
@@ -1543,10 +1699,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       $('sessionId').value = resolvedThread.sessionId || '';
       sessionExplicitlyEdited = false;
       $('conversationTitle').textContent = resolvedThread.title || resolvedThread.name || 'Chat';
-      const imported = Boolean(resolvedThread.metadata?.importedChat);
       showImportedHistory({ ...info, thread: resolvedThread });
-      $('newSession').disabled = imported;
-      if (imported) $('newSession').checked = false;
 
       const turns = [...threadTurns].sort((a, b) =>
         Date.parse(a?.createdAt || 0) - Date.parse(b?.createdAt || 0)
@@ -1606,6 +1759,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       includeItems: true
     });
     if (threadId !== currentThreadId || generation !== threadLoadGeneration) return;
+    if (!sessionExplicitlyEdited && info?.thread?.sessionId) $('sessionId').value = info.thread.sessionId;
     threadTurns = Array.isArray(info?.turns) ? info.turns : threadTurns;
     const updatedTurn = threadTurns.find(turn => turn.id === currentTurnId);
     if (updatedTurn) {
@@ -1735,6 +1889,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     setAttachStatus('Reading conversation history…');
     try {
       const result = await rpc('thread/attach', { sessionId, sourceClientId: existingChatSource, refreshHistory: true });
+      rememberHistoryRateLimit(result.rateLimit);
       const thread = result.thread;
       if (!thread?.id) throw new Error('No attached thread returned');
       $('attachThreadDialog').close();
@@ -1758,7 +1913,10 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       await loadBrowserClients({ quiet: true });
       closeSidebar();
     } catch (err) {
-      setAttachStatus(err.message, true);
+      const limit = err.data?.rateLimit;
+      rememberHistoryRateLimit(limit);
+      renderHistoryRateLimit();
+      setAttachStatus(limit ? historyRateLimitMessage(limit) : err.message, true);
       logLine('!', `thread/attach: ${err.message}`, 'log-err');
     } finally {
       setAttachBusy(false);
@@ -1775,10 +1933,15 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     if (!threadId || !importedHistoryActive || !isOpen() || historyRefreshInFlight) return;
     // A loop may have a short gap between its turns, and startTurn has
     // a submission window before the new currentTurn is known.
-    if (submittingTurn || loopIsRunning() || (background && !browserClients.length)) return;
+    if (submittingTurn || branchSubmissions.has(threadId) || loopIsRunning() || (background && !browserClients.length)) return;
     // Local turn updates already have their own observer. Refresh the
     // external transcript between requests, not during a Bridge-owned turn.
     if (currentTurnIsActive()) return;
+    const limited = activeHistoryRateLimit();
+    if (limited && !branchChange) {
+      if (!background) toast(historyRateLimitMessage(limited), true);
+      return;
+    }
     const generation = threadLoadGeneration;
     const button = $('refreshHistoryBtn');
     historyRefreshInFlight = true;
@@ -1788,8 +1951,11 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       const result = await rpc('thread/history/refresh', {
         threadId, sourceClientId: $('browserClientSelect').value || undefined, background
       });
+      rememberHistoryRateLimit(result.rateLimit);
+      renderHistoryRateLimit();
       if (currentThreadId === threadId && generation === threadLoadGeneration && result.thread?.id === threadId) {
         await syncThreadHistory();
+        if (!background && result.rateLimit) toast(historyRateLimitMessage(result.rateLimit), true);
       }
     } catch (err) {
       if (!background) {
@@ -1813,6 +1979,8 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     const result = await rpc('thread/create', params);
     const thread = result?.thread;
     if (!thread?.id) throw new Error('thread/create returned no thread id');
+    stopPolling();
+    threadLoadGeneration++;
     currentThreadId = thread.id;
     threadItems = [];
     threadTurns = [];
@@ -1820,18 +1988,19 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     historicalStepsByTurn.clear();
     currentTurn = null;
     currentItems = [];
-    threadItems = [];
-    threadTurns = [];
     renderItems();
     $('conversationTitle').textContent = thread.title || 'New chat';
     $('threadId').value = thread.id;
     $('currentThread').textContent = thread.id;
     $('sessionId').value = thread.sessionId || '';
+    sessionExplicitlyEdited = false;
     $('newSession').disabled = false;
     $('newSession').checked = false;
     importedHistoryActive = false;
+    branchChange = '';
     $('refreshHistoryBtn').hidden = true;
     $('conversationMeta').textContent = '';
+    renderHistoryRateLimit();
     showLoop(null);
     await loadThreads();
     closeSidebar();
@@ -1839,13 +2008,9 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   }
 
   async function uploadSelectedFiles() {
-    const files = [...$('fileInput').files];
-    if (!files.length) return [];
-    const uploaded = [];
-
-    for (let index = 0; index < files.length; index++) {
-      const file = files[index];
-      toast(`Uploading ${index + 1}/${files.length}: ${file.name}`);
+    while (selectedFiles.length) {
+      const file = selectedFiles[0];
+      toast(`Uploading ${file.name}`);
       const contentBase64 = await fileToBase64(file);
       const result = await rpc('file/upload', {
         name: file.name,
@@ -1854,18 +2019,14 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       });
       const record = result?.file;
       if (!record?.id) throw new Error(`file/upload returned no id for ${file.name}`);
-      uploaded.push({
+      uploadedFiles.push({
         id: record.id,
         name: record.name || file.name,
         size: record.size ?? file.size,
         mime: record.mime || file.type
       });
+      selectedFiles.shift();
     }
-
-    uploadedFiles = [...uploadedFiles, ...uploaded];
-    $('fileInput').value = '';
-    renderAttachments();
-    return uploaded;
   }
 
   function fileToBase64(file) {
@@ -1883,18 +2044,21 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   function renderAttachments() {
     const host = $('attachments');
     host.replaceChildren();
-    for (const file of uploadedFiles) {
+    for (const file of [...uploadedFiles, ...selectedFiles]) {
       const chip = document.createElement('div');
       chip.className = 'file-chip';
       const text = document.createElement('span');
-      text.textContent = `${file.name} · ${file.id}`;
-      text.title = file.id;
+      text.textContent = file.name;
+      text.title = file.name;
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = '×';
       remove.title = 'Remove from this turn';
+      remove.setAttribute('aria-label', `Remove ${file.name}`);
+      remove.disabled = submittingTurn;
       remove.addEventListener('click', () => {
-        uploadedFiles = uploadedFiles.filter(item => item.id !== file.id);
+        uploadedFiles = uploadedFiles.filter(item => item !== file);
+        selectedFiles = selectedFiles.filter(item => item !== file);
         renderAttachments();
       });
       chip.append(text, remove);
@@ -1903,7 +2067,8 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   }
 
   async function startTurn() {
-    if (submittingTurn || loopIsRunning()) return;
+    if (submittingTurn || steeringTurn || loopIsRunning() || branchChangeBusy()) return;
+    if (currentTurnIsActive()) return steerCurrentTurn();
     const draft = $('prompt').value;
     const prompt = draft.trim();
     if (!prompt) {
@@ -1912,14 +2077,15 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     }
 
     submittingTurn = true;
-    $('sendBtn').disabled = true;
+    updateInterruptButton();
+    renderAttachments();
     const loop = $('loopEnabled').checked;
     const maxIterations = Number($('loopLimit').value);
     try {
       if (loop && (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 500)) {
         throw new Error('Max turns must be between 1 and 500');
       }
-      if ($('fileInput').files.length) await uploadSelectedFiles();
+      await uploadSelectedFiles();
 
       await loadBrowserClients({ quiet: true });
       const selectedThreadId = $('threadId').value.trim();
@@ -1941,6 +2107,8 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
         }
       }
 
+      const sessionId = $('sessionId').value.trim();
+      const sourceClientId = $('browserClientSelect').value.trim();
       const params = {
         message: prompt,
         model: $('model').value,
@@ -1950,7 +2118,8 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
           expected: $('outputExpected').value || 'text',
           required: $('outputRequired').checked
         },
-        newSession: $('newSession').checked,
+        newSession: !importedHistoryActive && ($('newSession').checked || !sessionId),
+        autoOpenTab: !sourceClientId && !browserClients.length,
         metadata: {
           source: 'codex-ws-html-client',
           captureDomTimeline: $('captureDom').checked
@@ -1958,8 +2127,6 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       };
 
       const threadId = selectedThreadId;
-      const sessionId = $('sessionId').value.trim();
-      const sourceClientId = $('browserClientSelect').value.trim();
       const cwd = $('cwd').value.trim();
       if (threadId) params.threadId = threadId;
       if (sessionId) params.sessionId = sessionId;
@@ -2000,7 +2167,6 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
         sessionStorage.removeItem(draftStorageKey);
       }
       resizePrompt();
-      $('fileInput').value = '';
       uploadedFiles = [];
       renderAttachments();
       currentThreadId = turn.threadId || params.threadId || currentThreadId;
@@ -2022,7 +2188,40 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       logLine('!', err.stack || err.message, 'log-err');
     } finally {
       submittingTurn = false;
-      $('sendBtn').disabled = !isOpen() || loopIsRunning();
+      renderAttachments();
+      updateInterruptButton();
+    }
+  }
+
+  async function steerCurrentTurn() {
+    if (!currentTurnId || currentTurn?.status !== 'running') return;
+    const turnId = currentTurnId;
+    const draft = $('prompt').value;
+    if (!draft.trim()) return;
+    if (selectedFiles.length || uploadedFiles.length) {
+      toast('Remove the attachments to steer with text, or send them after this answer.', true);
+      return;
+    }
+
+    steeringTurn = true;
+    updateInterruptButton();
+    try {
+      const { item } = await rpc('turn/steer', { turnId, message: draft.trim() });
+      if (currentTurnId !== turnId) return;
+      if ($('prompt').value === draft) {
+        $('prompt').value = '';
+        sessionStorage.removeItem(draftStorageKey);
+        resizePrompt();
+      }
+      if (item?.id) {
+        currentItems = mergeItemsById(currentItems, [item]);
+        renderItems();
+      }
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      steeringTurn = false;
+      updateInterruptButton();
     }
   }
 
@@ -2032,10 +2231,14 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     $('pollState').textContent = 'refreshing…';
     try {
       const requestedTurn = currentTurnId;
+      const revision = answerRevision;
       const result = await rpc('turn/get', { turnId: requestedTurn, view: 'chat' });
       if (!result?.turn || currentTurnId !== requestedTurn) return;
       currentTurn = result.turn;
-      currentItems = Array.isArray(result.items) ? result.items : [];
+      const incoming = Array.isArray(result.items) ? result.items : [];
+      const live = revision === answerRevision ? [] : currentItems.filter(item => item.type === 'agent_message' &&
+        !incoming.some(stored => stored.id === item.id && stored.status === 'completed'));
+      currentItems = mergeItemsById(incoming, live);
       currentThreadId = currentTurn.threadId || currentThreadId;
       const terminal = terminalStatuses.has(String(currentTurn.status || ''));
       if (terminal) {
@@ -2639,9 +2842,97 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     return `${(size / 1024 / 1024 / 1024).toFixed(1)} GB`;
   }
 
-  function artifactUrl(artifactId, inline = false) {
+  function artifactUrl(artifactId, inline = false, sourceClientId = '') {
     const base = `/artifact/${encodeURIComponent(artifactId)}`;
-    return inline ? `${base}?inline=1` : `${base}?download=1`;
+    const mode = inline ? 'inline' : 'download';
+    return `${base}?${mode}=1${sourceClientId ? `&sourceClientId=${encodeURIComponent(sourceClientId)}` : ''}`;
+  }
+
+  async function handleArtifactDownload(event) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target?.closest?.('a[href]');
+    const href = link?.getAttribute('href');
+    const artifactId = artifactDownloadId(href);
+    if (!artifactId || !isOpen()) return;
+    event.preventDefault();
+    if (pendingDownloads.has(artifactId)) return;
+
+    pendingDownloads.add(artifactId);
+    link.setAttribute('aria-busy', 'true');
+    toast('Preparing download…');
+    try {
+      const sourceClientId = new URL(href, location.origin).searchParams.get('sourceClientId') || undefined;
+      const { file } = await rpc('artifact/download', { artifactId, sourceClientId });
+      if (!/^[a-zA-Z0-9_-]+$/.test(file?.id || '')) throw new Error('Bridge did not return a stored file.');
+      const download = document.createElement('a');
+      download.href = `${artifactUrl(file.id)}&stored=1`;
+      download.download = file.name || link.download || '';
+      download.click();
+      toast('Download ready.');
+    } catch (error) {
+      const message = 'Download unavailable. ' + error.message;
+      toast(message, true);
+      if (link.id === 'filePreviewDownload' && link.getAttribute('href') === href) $('filePreviewStatus').textContent = message;
+    } finally {
+      pendingDownloads.delete(artifactId);
+      link.removeAttribute('aria-busy');
+    }
+  }
+
+  async function showFilePreview(url, name, kind) {
+    const dialog = $('filePreviewDialog');
+    const status = $('filePreviewStatus');
+    const body = $('filePreviewBody');
+    previewRequest?.abort();
+    const controller = new AbortController();
+    previewRequest = controller;
+    $('filePreviewTitle').textContent = name;
+    const download = $('filePreviewDownload');
+    download.href = url;
+    download.download = name;
+    body.replaceChildren();
+    status.textContent = 'Loading preview…';
+    if (!dialog.open) dialog.showModal();
+    try {
+      const response = await fetch(download.href, { signal: controller.signal });
+      if (kind === 'image') {
+        if (!response.ok) throw new Error('File preview is unavailable.');
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        if (!/^image\/(?:png|jpeg|gif|webp|avif)$/.test(blob.type)) throw new Error('File preview is unavailable.');
+        const previewUrl = URL.createObjectURL(blob);
+        controller.signal.addEventListener('abort', () => URL.revokeObjectURL(previewUrl), { once: true });
+        const image = document.createElement('img');
+        image.className = 'inline-media';
+        image.alt = name;
+        image.src = previewUrl;
+        await image.decode();
+        if (controller.signal.aborted) return;
+        body.append(image);
+        status.textContent = '';
+        return;
+      }
+      const { text, truncated } = await readPreview(response);
+      if (previewRequest !== controller || controller.signal.aborted) return;
+      let limited = truncated;
+      if (kind === 'csv') {
+        const preview = csvPreview(text);
+        const table = document.createElement('table');
+        for (const values of preview.rows) {
+          const row = table.insertRow();
+          for (const value of values) row.insertCell().textContent = value;
+        }
+        body.append(table);
+        limited ||= preview.truncated;
+      } else {
+        const content = document.createElement('pre');
+        content.textContent = text;
+        body.append(content);
+      }
+      status.textContent = limited ? 'Preview shortened. Download the file for the full contents.' : '';
+    } catch (error) {
+      if (previewRequest === controller && !controller.signal.aborted) status.textContent = error.message;
+    }
   }
 
   function syntheticArtifactsFromCurrentTurn() {
@@ -2675,6 +2966,11 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   function supplementalArtifactItems(items) {
     const artifacts = syntheticArtifactsFromCurrentTurn();
     if (!artifacts.length || !currentTurnId) return [];
+    const userIndex = items.findIndex(item => item.type === 'user_message' && item.turnId === currentTurnId);
+    if (userIndex >= 0 && items[userIndex].content?.historyCanonical) {
+      const nextMessage = items.slice(userIndex + 1).find(item => ['user_message', 'agent_message'].includes(item.type));
+      if (nextMessage?.type === 'agent_message' && nextMessage.turnId !== currentTurnId) return [];
+    }
     const presentIds = new Set();
 
     for (const item of items || []) {
@@ -2759,18 +3055,129 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     }
   }
 
-  function renderRegularItemContent(box, item) {
+  function branchChangeSource() {
+    const sessionId = $('sessionId').value.trim();
+    if (!sessionId || sessionId === 'new') return '';
+    const matches = browserClients.filter(client => clientSessionId(client) === sessionId);
+    const selected = $('browserClientSelect').value;
+    if (matches.some(client => client.id === selected)) return selected;
+    return !browserClientSelectionManual && matches.length === 1 ? matches[0].id : '';
+  }
+
+  async function changeConversationBranch(item, method, params) {
+    const threadId = currentThreadId;
+    const sourceClientId = branchChangeSource();
+    if (!sourceClientId || item.threadId !== threadId || branchChangeBusy()
+      || submittingTurn || currentTurnIsActive() || loopIsRunning()) return;
+    branchSubmissions.add(threadId);
+    updateInterruptButton();
+    renderItems();
+    try {
+      await rpc(method, { threadId, sourceClientId, ...params });
+      if (currentThreadId === threadId && method === 'thread/history/edit') {
+        setCurrentTurnId('');
+        currentTurn = null;
+        currentItems = [];
+      }
+    } catch (error) {
+      const limit = error.data?.rateLimit;
+      rememberHistoryRateLimit(limit);
+      renderHistoryRateLimit();
+      if (currentThreadId === threadId) toast(limit ? historyRateLimitMessage(limit) : error.message, true);
+    } finally {
+      try {
+        if (currentThreadId === threadId) {
+          reasoningTimelineByTurn.delete(item.turnId);
+          recoveredCandidates = [];
+          await syncThreadHistory();
+        }
+      } catch (error) {
+        logLine('!', `history after branch change: ${error.message}`, 'log-note');
+      } finally {
+        branchSubmissions.delete(threadId);
+        updateInterruptButton();
+        renderItems();
+      }
+    }
+    if (currentThreadId === threadId && branchChange) void refreshImportedHistory({ background: true });
+  }
+
+  function openMessageEditor(item, userMessageId) {
+    if (item.threadId !== currentThreadId || branchChangeBusy() || !branchChangeSource()) return;
+    editingMessage = { item, userMessageId };
+    $('editMessageText').value = itemText(item);
+    $('editMessageDialog').showModal();
+    $('editMessageText').focus();
+  }
+
+  function openMessageVersions(item, userMessageId) {
+    const sourceClientId = branchChangeSource();
+    if (!sourceClientId || item.threadId !== currentThreadId || branchChangeBusy()) return;
+    versionPreview = { threadId: currentThreadId, sourceClientId, userMessageId, version: null };
+    $('versionMessages').replaceChildren();
+    $('versionsDialog').showModal();
+    void loadMessageVersion(1);
+  }
+
+  async function loadMessageVersion(index) {
+    const preview = versionPreview;
+    if (!preview || preview.loading || !$('versionsDialog').open) return;
+    const status = $('versionStatus');
+    const previous = $('previousVersionBtn');
+    const next = $('nextVersionBtn');
+    preview.loading = true;
+    previous.disabled = next.disabled = true;
+    status.textContent = 'Reading version from ChatGPT…';
+    try {
+      const { threadId, sourceClientId, userMessageId } = preview;
+      const { version } = await rpc('thread/history/version', { threadId, sourceClientId, userMessageId, index });
+      if (versionPreview !== preview || !$('versionsDialog').open) return;
+      preview.version = version;
+      status.textContent = version ? (version.current ? 'Current version' : `Version ${version.index}`) : 'ChatGPT has no other versions for this message.';
+      const messages = (version?.messages || []).map(message => {
+        const row = document.createElement('div');
+        row.className = message.role === 'assistant' ? 'markdown-body' : 'item-text';
+        row.setAttribute('aria-label', message.role === 'assistant' ? 'ChatGPT' : 'You');
+        row.innerHTML = message.role === 'assistant'
+          ? renderMarkdown(message.text, { renderMath: katex.renderToString })
+          : renderPlainTextWithImages(message.text);
+        return row;
+      });
+      $('versionMessages').replaceChildren(...messages);
+      $('versionMessages').scrollTop = 0;
+    } catch (error) {
+      if (versionPreview === preview) status.textContent = error.message;
+    } finally {
+      if (versionPreview === preview) {
+        preview.loading = false;
+        previous.disabled = !(preview.version?.index > 1);
+        next.disabled = !preview.version?.hasNext;
+      }
+    }
+  }
+
+  function renderRegularItemContent(box, item, relatedArtifacts, canRegenerate, editableMessageId) {
     const artifacts = artifactsFromItem(item);
+    const historySource = $('browserClientSelect').value;
+    const attachments = item.attachments || [];
     const text = itemText(item);
+    const sources = item.type === 'agent_message' && Array.isArray(item.content?.sources) ? item.content.sources : [];
     const signature = JSON.stringify({
       type: item.type || '',
       status: item.status || '',
       artifacts: artifacts.map(artifact => [
         artifact.id, artifact.name, artifact.filename, artifact.fileName, artifact.mime,
-        artifact.kind, artifact.type, artifact.size, artifact.phase, artifact.storedFileId
+        artifact.kind, artifact.type, artifact.size, artifact.phase, artifact.storedFileId, artifact.fromHistory,
       ]),
       artifactId: item.artifactId || '',
-      delivery: item.delivery || null
+      attachments,
+      relatedArtifacts: relatedArtifacts.map(file => [file.id, file.phase, file.url, file.src, file.downloadUrl, file.historyUrl, file.fromHistory]),
+      historySource: attachments.some(file => file.artifactId)
+        || [...artifacts, ...relatedArtifacts].some(file => file.fromHistory) ? historySource : '',
+      delivery: item.delivery || null,
+      sources,
+      canRegenerate,
+      editableMessageId,
     });
 
     if (box._renderSignature === signature && box._renderedText === text) return;
@@ -2787,17 +3194,18 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
         card.className = 'artifact-card';
 
         const name = artifact.name || artifact.filename || artifact.fileName || artifact.id || 'Artifact';
+        const source = artifact.fromHistory ? historySource : '';
         if (artifactIsImage(artifact)) {
           const preview = document.createElement('div');
           preview.className = 'artifact-preview-shell';
           const link = document.createElement('a');
-          link.href = artifactUrl(artifact.id, true);
+          link.href = artifactUrl(artifact.id, true, source);
           link.target = '_blank';
           link.rel = 'noopener';
 
           const image = document.createElement('img');
           image.className = 'artifact-preview';
-          image.src = artifactUrl(artifact.id, true);
+          image.src = artifactUrl(artifact.id, true, source);
           image.alt = name;
           image.loading = 'eager';
           image.decoding = 'async';
@@ -2838,8 +3246,17 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 
         const actions = document.createElement('div');
         actions.className = 'artifact-actions';
+        const url = artifactUrl(artifact.id, false, source);
+        const kind = previewType(artifact);
+        if (kind && kind !== 'image' && (!artifact.phase || artifact.phase === 'READY')) {
+          const preview = document.createElement('button');
+          preview.type = 'button';
+          preview.textContent = 'Preview';
+          preview.addEventListener('click', () => showFilePreview(url, name, kind));
+          actions.appendChild(preview);
+        }
         const download = document.createElement('a');
-        download.href = artifactUrl(artifact.id, false);
+        download.href = url;
         download.textContent = 'Download';
         download.download = name;
         actions.appendChild(download);
@@ -2860,12 +3277,71 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
       return;
     }
 
+    if (attachments.length) {
+      const list = document.createElement('div');
+      list.className = 'message-attachments';
+      for (const file of attachments) {
+        const chip = document.createElement('span');
+        chip.className = 'file-chip';
+        const label = document.createElement('span');
+        label.textContent = file.name;
+        chip.append(label);
+        const size = humanFileSize(file.size);
+        if (size) chip.title = size;
+        const url = file.fileId ? `/attachment/${encodeURIComponent(file.fileId)}`
+          : file.artifactId ? artifactUrl(file.artifactId, false, historySource) : '';
+        if (url) {
+          const kind = previewType(file);
+          if (kind) {
+            const preview = document.createElement('button');
+            preview.type = 'button';
+            preview.textContent = 'Preview';
+            preview.setAttribute('aria-label', `Preview ${file.name}`);
+            preview.addEventListener('click', () => showFilePreview(url, file.name, kind));
+            chip.append(preview);
+          }
+          const download = document.createElement('a');
+          download.href = url;
+          download.download = file.name;
+          download.textContent = 'Download';
+          download.setAttribute('aria-label', `Download ${file.name}`);
+          chip.append(download);
+        }
+        list.appendChild(chip);
+      }
+      box._content.appendChild(list);
+    }
+
     if (text) {
       const content = document.createElement('div');
       content.className = item.type === 'agent_message' ? 'markdown-body' : 'item-text';
-      if (item.type === 'agent_message') content.innerHTML = renderMarkdown(text);
-      else if (item.type === 'user_message') content.innerHTML = renderPlainTextWithImages(text);
+      if (item.type === 'agent_message') {
+        content.innerHTML = renderMarkdown(text, {
+          resolveLink: artifactDownloadLinks(relatedArtifacts, file => artifactUrl(file.id, false, file.fromHistory ? historySource : '')),
+          renderMath: katex.renderToString,
+        });
+      }
+      else if (['user_message', 'steering_message'].includes(item.type)) content.innerHTML = renderPlainTextWithImages(text);
       else content.textContent = text;
+      if (sources.length) {
+        const sourceLinks = document.createElement('div');
+        sourceLinks.className = 'message-sources';
+        const title = document.createElement('span');
+        title.textContent = 'Sources';
+        sourceLinks.appendChild(title);
+        for (const source of sources) {
+          let url;
+          try { url = new URL(source?.url); } catch { continue; }
+          if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) continue;
+          const link = document.createElement('a');
+          link.href = url.href;
+          link.textContent = source.label || url.hostname;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          sourceLinks.appendChild(link);
+        }
+        if (sourceLinks.childElementCount > 1) content.appendChild(sourceLinks);
+      }
       box._content.appendChild(content);
       if (item.type === 'user_message' && ['not_sent', 'unconfirmed'].includes(item.delivery?.state)) {
         const controls = document.createElement('div');
@@ -2884,9 +3360,31 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
         }
         box._content.appendChild(controls);
       }
+      if (!editableMessageId && !canRegenerate) return;
+    }
+
+    if (editableMessageId || canRegenerate) {
+      const actions = document.createElement('div');
+      const addAction = (label, action) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'response-action';
+        button.textContent = label;
+        button.addEventListener('click', action);
+        actions.appendChild(button);
+      };
+      if (editableMessageId) {
+        addAction('Edit message', () => openMessageEditor(item, editableMessageId));
+        addAction('View versions', () => openMessageVersions(item, editableMessageId));
+      }
+      if (canRegenerate) addAction('Regenerate', () => changeConversationBranch(item, 'thread/history/regenerate', {
+        assistantMessageId: item.content.sourceMessageId,
+      }));
+      box._content.appendChild(actions);
       return;
     }
 
+    if (attachments.length) return;
     const raw = document.createElement('details');
     const summary = document.createElement('summary');
     summary.textContent = 'Raw item';
@@ -2937,6 +3435,19 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     if (empty) empty.remove();
 
     const desired = new Set();
+    const latestMessage = items.findLast(item => ['user_message', 'agent_message'].includes(item.type));
+    const canChangeBranch = !branchChangeBusy() && !submittingTurn && !currentTurnIsActive() && !loopIsRunning() && branchChangeSource();
+    const regenerativeAnswer = canChangeBranch && latestMessage?.type === 'agent_message' && latestMessage.status === 'completed'
+      && nativeMessageId(latestMessage.content?.sourceMessageId) ? latestMessage : null;
+    const artifactsByTurn = new Map();
+    const userIdsByTurn = new Map();
+    for (const item of items) {
+      if (item.type === 'agent_message' && nativeMessageId(item.content?.sourceUserMessageId)) {
+        userIdsByTurn.set(item.turnId, item.content.sourceUserMessageId);
+      }
+      if (!item.turnId || item.type !== 'artifact') continue;
+      artifactsByTurn.set(item.turnId, [...(artifactsByTurn.get(item.turnId) || []), ...artifactsFromItem(item)]);
+    }
 
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
@@ -2956,7 +3467,9 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
         box._renderSignature = '';
         renderReasoningItem(box._content, item);
       } else {
-        renderRegularItemContent(box, item);
+        const userId = item.type === 'user_message' && (item.content?.sourceMessageId || userIdsByTurn.get(item.turnId));
+        const editableMessageId = canChangeBranch && !deliveryFailed && item.status === 'completed' && nativeMessageId(userId) ? userId : '';
+        renderRegularItemContent(box, item, item.type === 'agent_message' ? artifactsByTurn.get(item.turnId) || [] : [], item === regenerativeAnswer, editableMessageId);
         if (item.type === 'agent_message') lastAnswer = itemText(item);
       }
 
@@ -2998,8 +3511,15 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   }
 
   function updateInterruptButton() {
-    $('interruptBtn').disabled = !isOpen() || (!loopIsRunning() && !currentTurnIsActive());
-    const historyBusy = loopIsRunning() || currentTurnIsActive();
+    const active = currentTurnIsActive();
+    const looping = loopIsRunning();
+    const branchBusy = branchChangeBusy();
+    const canSteer = active && !looping && currentTurn?.status === 'running';
+    $('sendBtn').textContent = canSteer ? 'Steer' : 'Send';
+    $('sendBtn').disabled = !isOpen() || submittingTurn || steeringTurn || looping || branchBusy || (active && !canSteer);
+    $('attachFilesBtn').disabled = !isOpen() || active || submittingTurn || looping || branchBusy;
+    $('interruptBtn').disabled = !isOpen() || (!looping && !active);
+    const historyBusy = looping || active;
     $('refreshHistoryBtn').disabled = !isOpen() || historyRefreshInFlight || historyBusy;
     $('refreshHistoryBtn').title = historyBusy ? 'Available after the current turn finishes' : '';
   }
@@ -3083,6 +3603,19 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   $('attachThreadBtn').addEventListener('click', () => openExistingChatDialog().catch(err => toast(err.message, true)));
   $('confirmAttachBtn').addEventListener('click', () => attachExistingChat().catch(err => toast(err.message, true)));
   $('cancelAttachBtn').addEventListener('click', () => $('attachThreadDialog').close());
+  $('cancelEditMessageBtn').addEventListener('click', () => $('editMessageDialog').close());
+  $('editMessageDialog').addEventListener('close', () => { editingMessage = null; });
+  $('versionsDialog').addEventListener('close', () => { versionPreview = null; });
+  $('previousVersionBtn').addEventListener('click', () => void loadMessageVersion(versionPreview?.version?.index - 1));
+  $('nextVersionBtn').addEventListener('click', () => void loadMessageVersion(versionPreview?.version?.index + 1));
+  $('editMessageForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const target = editingMessage;
+    const message = $('editMessageText').value;
+    if (!target || !message.trim() || message.trim() === itemText(target.item).trim()) return;
+    $('editMessageDialog').close();
+    void changeConversationBranch(target.item, 'thread/history/edit', { userMessageId: target.userMessageId, message });
+  });
   $('attachThreadDialog').addEventListener('cancel', event => { if (attachBusy) event.preventDefault(); });
   $('existingChatFilter').addEventListener('input', renderExistingChats);
   $('existingChatSelect').addEventListener('change', () => {
@@ -3116,9 +3649,13 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
   });
 
   $('refreshClientsBtn').addEventListener('click', () => loadBrowserClients());
+  $('openTabBtn').addEventListener('click', openBrowserTab);
 
   $('browserClientSelect').addEventListener('change', () => {
     browserClientSelectionManual = Boolean($('browserClientSelect').value);
+    renderHistoryRateLimit();
+    renderItems();
+    void loadIntelligence({ reset: true });
     const selected = browserClients.find(client => client.id === $('browserClientSelect').value);
     if (selected) {
       const session = clientSessionId(selected);
@@ -3128,9 +3665,13 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
     }
   });
 
+  $('attachFilesBtn').addEventListener('click', () => $('fileInput').click());
+  $('filePreviewDialog').addEventListener('close', () => previewRequest?.abort());
+  document.addEventListener('click', handleArtifactDownload);
   $('fileInput').addEventListener('change', () => {
-    const files = [...$('fileInput').files];
-    if (files.length) toast(`${files.length} file(s) selected; they will upload when the turn starts.`);
+    selectedFiles.push(...$('fileInput').files);
+    $('fileInput').value = '';
+    renderAttachments();
   });
 
   $('copyAnswerBtn').addEventListener('click', async () => {

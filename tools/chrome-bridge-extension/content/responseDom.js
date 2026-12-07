@@ -79,7 +79,13 @@ function inlineCodeMarkdown(value) {
   return `${fence}${padded}${fence}`;
 }
 
-function inlineMarkdown(element, context = null) {
+function mathTex(element) {
+  const isMath = element.tagName?.toLowerCase() === 'math' || element.classList?.contains?.('katex');
+  if (!isMath) return '';
+  return element.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim() || '';
+}
+
+function inlineMarkdown(element, context = null, nodes = [element]) {
   if (!element) return '';
   const preserved = [];
   const preserve = (value) => {
@@ -93,6 +99,8 @@ function inlineMarkdown(element, context = null) {
     const tag = node.tagName?.toLowerCase?.() || '';
     if (tag === 'br') return '\n';
     if (tag === 'code' && node.closest?.('pre') === null) return preserve(inlineCodeMarkdown(node.textContent || ''));
+    const tex = mathTex(node);
+    if (tex) return preserve(`\\(${tex.replace(/\s*\n\s*/g, ' ')}\\)`);
     const inner = Array.from(node.childNodes || []).map(render).join('');
     if (!inner) return '';
     if (tag === 'strong' || tag === 'b') return `**${inner}**`;
@@ -105,7 +113,7 @@ function inlineMarkdown(element, context = null) {
     }
     return inner;
   };
-  let result = render(element)
+  let result = nodes.map(render).join('')
     .replace(/[ \t]*\n[ \t]*/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
@@ -133,7 +141,7 @@ function safeOuterHtml(element, maxLength = 6000, options = {}) {
     const clone = element.cloneNode(true);
     for (const unwanted of Array.from(clone.querySelectorAll?.('script, style, svg use') || [])) unwanted.remove();
     const captureFixture = Boolean(options.captureFixture);
-    const fixtureAttribute = /^(?:id|class|role|title|alt|hidden|disabled|aria-[\w-]+|data-testid|data-message-author-role|data-message-id|data-message-model-slug|data-turn|data-turn-id|data-turn-id-container|data-turn-start-message|data-turn-key|data-talvt-turn-state|data-virtualized-turn|data-chatgpt-agent-turn-start|data-chatgpt-search-unit-key|data-chatgpt-search-message-ids|data-content-search-unit-key|data-response-body|data-conversation-role|data-user-message-bubble|data-streaming-response-status|data-markdown-text-style|data-code-block-content|data-start|data-end|data-item-anchor|data-language|data-lang|data-math|data-syntax|data-state|data-status|data-transition-position|href|src|download)$/i;
+    const fixtureAttribute = /^(?:id|class|role|title|alt|hidden|disabled|encoding|aria-[\w-]+|data-testid|data-message-author-role|data-message-id|data-message-model-slug|data-turn|data-turn-id|data-turn-id-container|data-turn-start-message|data-turn-key|data-talvt-turn-state|data-virtualized-turn|data-chatgpt-agent-turn-start|data-chatgpt-search-unit-key|data-chatgpt-search-message-ids|data-content-search-unit-key|data-response-body|data-conversation-role|data-user-message-bubble|data-streaming-response-status|data-markdown-text-style|data-code-block-content|data-start|data-end|data-item-anchor|data-language|data-lang|data-math|data-syntax|data-state|data-status|data-transition-position|href|src|download)$/i;
     const diagnosticAttribute = /^(?:id|class|role|title|aria-[\w-]+|data-testid|data-language|data-lang|data-syntax|data-state)$/i;
     for (const node of [clone, ...Array.from(clone.querySelectorAll?.('*') || [])]) {
       for (const attr of Array.from(node.attributes || [])) {
@@ -503,7 +511,7 @@ function isResponseCodeWidgetOwner(element, pass = null) {
 function semanticResponseBlockType(element, pass = null) {
   const tag = element?.tagName?.toLowerCase?.() || '';
   const signal = `${element?.getAttribute?.('data-testid') || ''} ${element?.getAttribute?.('class') || ''} ${element?.getAttribute?.('role') || ''}`;
-  if (/artifact|file-card|download-card|attachment/i.test(signal)) return 'artifact';
+  if (element?.classList?.contains('group/resource-row') || /artifact|file-card|download-card|attachment/i.test(signal)) return 'artifact';
   if (/citation|source-pill|webpage/i.test(signal)) return 'citation';
   const responseLevelPreWithCode = tag === 'pre'
     && !element?.parentElement?.closest?.('pre')
@@ -545,10 +553,8 @@ function fallbackUnknownOwner(leaf, root, knownElements) {
   return owner;
 }
 
-function responseBlockElements(root, isExcluded, pass = null) {
+function responseBlockElements(root, isExcluded, pass, codeWidgetOwners) {
   const known = [];
-  const sharedCollector = globalThis.ChatGptResponseParserCore?.collectCodeWidgetOwners;
-  const codeWidgetOwners = new Set(typeof sharedCollector === 'function' ? sharedCollector(root, pass) : []);
   const visit = (element) => {
     if (!element || isExcluded(element) || !parserElementVisible(element, pass)) return;
     const type = codeWidgetOwners.has(element) ? 'code_block' : semanticResponseBlockType(element, pass);
@@ -613,7 +619,9 @@ function unknownOwnedText(ownedLeaves = []) {
 }
 
 function extractResponseBlocks(root, isExcluded, pass = null) {
-  return responseBlockElements(root, isExcluded, pass).map((entry, index) => {
+  const codeWidgetOwners = new Set(globalThis.ChatGptResponseParserCore?.collectCodeWidgetOwners?.(root, pass));
+  const markdownContext = { isExcluded, parserPass: pass, codeWidgetOwners };
+  return responseBlockElements(root, isExcluded, pass, codeWidgetOwners).map((entry, index) => {
     const element = entry.element;
     const tag = element?.tagName?.toLowerCase?.() || '';
     const type = entry.type || semanticResponseBlockType(element, pass) || 'unknown';
@@ -658,9 +666,10 @@ function extractResponseBlocks(root, isExcluded, pass = null) {
         },
       };
     }
-    const markdown = type === 'media'
+    const displayTex = type === 'math' ? mathTex(element) : '';
+    const markdown = (displayTex && `\\[\n${displayTex}\n\\]`) || (type === 'media'
       ? mediaBlockMarkdown(element)
-      : elementToMarkdown(element, { isExcluded, listDepth: 0, parserPass: pass }) || inlineMarkdown(element, { isExcluded, parserPass: pass });
+      : elementToMarkdown(element, markdownContext) || inlineMarkdown(element, markdownContext));
     const inlineCode = Array.from(element.querySelectorAll?.('code') || [])
       .filter((code) => !code.closest?.('pre') && !isExcluded(code) && parserElementVisible(code, pass))
       .map((code) => String(code.textContent || '').replace(/\r\n?/g, '\n'));
@@ -844,13 +853,20 @@ function extractMarkdownFromElement(root, isExcluded, pass = null) {
 function elementToMarkdown(element, context) {
   if (!element || context.isExcluded(element) || !parserElementVisible(element, context.parserPass)) return '';
   const tag = element.tagName.toLowerCase();
-  if (tag === 'pre') return preToMarkdown(element);
-  if (tag === 'table') return tableToMarkdown(element);
+  if (tag === 'pre' || context.codeWidgetOwners?.has(element)) {
+    const inspection = codeWidgetInspection(element, context.parserPass);
+    return preToMarkdown(element, inspection.language, codeTextFromPre(element, inspection));
+  }
+  if (tag === 'table') return tableToMarkdown(element, context);
   if (tag === 'blockquote') return blockquoteToMarkdown(element, context);
   if (tag === 'ul' || tag === 'ol') return listToMarkdown(element, context, tag === 'ol');
   if (tag === 'li') return listItemToMarkdown(element, context, false, 1);
   if (/^h[1-6]$/.test(tag)) return `${'#'.repeat(Number(tag.slice(1)))} ${inlineMarkdown(element, context)}`.trim();
-  if (tag === 'p') return inlineMarkdown(element, context);
+  if (tag === 'p') {
+    // Literal list markers in paragraphs must survive Markdown round-tripping.
+    return inlineMarkdown(element, context).replace(/^(?:(\d{1,9})([.)])|([-+*]))(?=[ \t]+\S)/gm,
+      (_marker, number, orderedPunctuation, bullet) => `${number || ''}\\${orderedPunctuation || bullet}`);
+  }
   if (tag === 'hr') return '---';
 
   const childBlocks = [];
@@ -867,16 +883,6 @@ function elementToMarkdown(element, context) {
 }
 
 function isBlockTag(tag) { return /^(p|div|section|article|pre|table|blockquote|ul|ol|li|h[1-6]|hr)$/i.test(tag); }
-function inlineText(element, context = null) {
-  if (!context?.isExcluded) return visibleText(element).replace(/\n+/g, ' ').replace(/\s{2,}/g, ' ').trim();
-  const collect = (node) => {
-    if (!node) return '';
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
-    if (node.nodeType !== Node.ELEMENT_NODE || context.isExcluded(node) || !parserElementVisible(node, context.parserPass)) return '';
-    return Array.from(node.childNodes || []).map(collect).join(' ');
-  };
-  return normalizeText(collect(element)).replace(/\n+/g, ' ').replace(/\s{2,}/g, ' ').trim();
-}
 function preToMarkdown(element, resolvedLanguage = null, resolvedText = null) {
   const code = element.querySelector('code') || element;
   const language = resolvedLanguage == null ? discoverCodeLanguage(element, code) : String(resolvedLanguage || '');
@@ -888,8 +894,12 @@ function preToMarkdown(element, resolvedLanguage = null, resolvedText = null) {
   return `${fence}${language}\n${text}${suffix}${fence}`;
 }
 
-function tableToMarkdown(table) {
-  const rows = Array.from(table.querySelectorAll('tr')).map((row) => Array.from(row.querySelectorAll('th,td')).map((cell) => inlineText(cell).replace(/\|/g, '\\|'))).filter((cells) => cells.length);
+function tableToMarkdown(table, context) {
+  const rows = Array.from(table.querySelectorAll('tr'))
+    .map((row) => Array.from(row.querySelectorAll('th,td'), (cell) => inlineMarkdown(cell, context)
+      .replace(/\n+/g, ' ')
+      .replace(/\|/g, '\\|')))
+    .filter((cells) => cells.length);
   if (!rows.length) return visibleText(table);
   const header = rows[0];
   const separator = header.map(() => '---');
@@ -910,18 +920,48 @@ function listToMarkdown(list, context, ordered) {
   return items.map((item, index) => listItemToMarkdown(item, context, ordered, index + 1)).filter(Boolean).join('\n');
 }
 function listItemToMarkdown(item, context, ordered, number) {
-  const depth = context.listDepth || 0;
+  const indent = context.listIndent || '';
   const prefix = ordered ? `${number}. ` : '- ';
-  const nestedLists = Array.from(item.children).filter((child) => ['ul', 'ol'].includes(child.tagName.toLowerCase()));
-  const clone = item.cloneNode(true);
-  for (const nested of Array.from(clone.children).filter((child) => ['ul', 'ol'].includes(child.tagName.toLowerCase()))) nested.remove();
-  const ownText = inlineText(clone);
-  const indent = '  '.repeat(depth);
-  const lines = ownText ? [`${indent}${prefix}${ownText}`] : [];
-  for (const nested of nestedLists) {
-    if (context.isExcluded(nested)) continue;
-    const nestedMarkdown = listToMarkdown(nested, { ...context, listDepth: depth + 1 }, nested.tagName.toLowerCase() === 'ol');
-    if (nestedMarkdown) lines.push(nestedMarkdown);
+  const bodyIndent = indent + ' '.repeat(prefix.length);
+  const codeWidgets = context.codeWidgetOwners || [];
+  const nestedBlocks = [...item.querySelectorAll('ul, ol'), ...codeWidgets]
+    .filter((node) => node !== item && node.parentElement?.closest('li') === item && !context.isExcluded(node));
+  const checkbox = Array.from(item.querySelectorAll('button[role="checkbox"][aria-checked]'))
+    .find((button) => button.closest('li') === item && parserElementVisible(button, context.parserPass));
+  const checked = checkbox?.getAttribute('aria-checked');
+  const task = checked === 'true' ? '[x] ' : checked === 'false' ? '[ ] ' : '';
+  const parts = [];
+  const pendingText = [];
+  const flushText = () => {
+    const text = inlineMarkdown(item, context, pendingText.splice(0)).replace(/\n+/g, ' ');
+    if (text) parts.push({ text });
+  };
+  const visit = (node) => {
+    if (node.nodeType === Node.ELEMENT_NODE && (context.isExcluded(node) || !parserElementVisible(node, context.parserPass))) return;
+    if (nestedBlocks.includes(node)) {
+      flushText();
+      parts.push({ node });
+    } else if (node === item || nestedBlocks.some(block => node.contains?.(block))) {
+      for (const child of node.childNodes) visit(child);
+    } else {
+      pendingText.push(node);
+    }
+  };
+  visit(item);
+  flushText();
+  if (!parts.length) return '';
+
+  const opening = parts[0].text ? parts.shift().text : '';
+  const taskText = task ? opening : opening.replace(/^\[(?=[ xX]\][ \t]+\S)/, '\\[');
+  const lines = [`${indent}${prefix}${task}${taskText}`.trimEnd()];
+  for (const part of parts) {
+    if (part.node?.matches('ul, ol')) {
+      const list = listToMarkdown(part.node, { ...context, listIndent: bodyIndent }, part.node.matches('ol'));
+      if (list) lines.push(list);
+    } else {
+      const markdown = part.text || elementToMarkdown(part.node, context);
+      if (markdown) lines.push('', ...markdown.split('\n').map(line => bodyIndent + line));
+    }
   }
   return lines.join('\n');
 }

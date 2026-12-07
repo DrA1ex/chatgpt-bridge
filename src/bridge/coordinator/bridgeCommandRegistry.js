@@ -4,6 +4,7 @@ import { log } from '../../logger.js';
 import { abortError } from '../requestState.js';
 import { TransferAccumulator, receiveInlineTransfer } from '../transferIntegrity.js';
 
+const ARTIFACT_TRANSFERS = new Set(['artifact.fetch', 'artifact.image.read', 'artifact.history.read']);
 
 function commandDefinition(type = '') {
   return globalThis.ChatGptBridgeCommandManifest?.commandDefinition?.(type) || null;
@@ -136,8 +137,9 @@ export class BridgeCommandRegistry {
       }
 
       if (result.type === 'artifact.data.started') {
-        if (!['artifact.fetch', 'artifact.image.read'].includes(command.requestType) || command.chunkMeta) throw new Error('Unexpected or duplicate artifact transfer');
+        if (!ARTIFACT_TRANSFERS.has(command.requestType) || command.chunkMeta) throw new Error('Unexpected or duplicate artifact transfer');
         if (command.artifactId && result.artifactId !== command.artifactId) throw new Error('Artifact identity mismatch');
+        if (command.requestType === 'artifact.history.read' && (result.filePath || result.filename)) throw new Error('Historical file reads require a byte transfer');
         if (!(result.filePath || result.filename)) command.transfer = new TransferAccumulator(result, 'base64');
         command.chunkMeta = {
           name: result.name,
@@ -202,10 +204,11 @@ export class BridgeCommandRegistry {
 
       if (result.type === 'artifact.data.done') {
         this.#remove(result.commandId);
-        if (!['artifact.fetch', 'artifact.image.read'].includes(command.requestType)) throw new Error('Unexpected artifact result');
+        if (!ARTIFACT_TRANSFERS.has(command.requestType)) throw new Error('Unexpected artifact result');
         if (command.artifactId && result.artifactId !== command.artifactId) throw new Error('Artifact identity mismatch');
         if (command.chunkMeta && result.artifactId !== command.chunkMeta.artifactId) throw new Error('Artifact identity changed');
         const filePath = result.filePath || result.filename || '';
+        if (command.requestType === 'artifact.history.read' && filePath) throw new Error('Historical file reads require a byte transfer');
         if (command.transfer && filePath) throw new Error('Artifact transfer mode changed');
         if (command.transfer && Object.hasOwn(result, 'contentBase64')) throw new Error('Mixed artifact transfer modes');
         if (filePath && (result.contentBase64 || result.transferId || Number(result.encodedSize) > 0 || Number(result.totalChunks) > 0)) throw new Error('Mixed artifact transfer modes');
@@ -236,7 +239,7 @@ export class BridgeCommandRegistry {
         });
         return true;
       }
-      if ((command.transfer || ['artifact.fetch', 'artifact.image.read', 'debug.layout.capture'].includes(command.requestType))
+      if ((command.transfer || ARTIFACT_TRANSFERS.has(command.requestType) || command.requestType === 'debug.layout.capture')
         && !['command.error', 'command.rejected'].includes(result.type) && !result.error) throw new Error('Unexpected transfer terminal result');
     } catch (cause) {
       this.#remove(result.commandId);
@@ -299,7 +302,7 @@ export class BridgeCommandRegistry {
         timer: null,
         transfer: null,
         chunkMeta: null,
-        artifactId: ['artifact.fetch', 'artifact.image.read'].includes(type) ? payload.artifact?.id : '',
+        artifactId: ARTIFACT_TRANSFERS.has(type) ? payload.artifact?.id : '',
         sourceClientId,
         request: options.request || null,
         abortSignal: options.signal || null,

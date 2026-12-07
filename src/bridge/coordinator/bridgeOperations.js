@@ -19,6 +19,7 @@ export class BridgeOperations {
   #fileStore;
   #eventBus;
   #artifacts;
+  #historyArtifactClient;
   #downloads = new Map();
 
   constructor(options = {}) {
@@ -27,6 +28,7 @@ export class BridgeOperations {
     this.#fileStore = options.fileStore || null;
     this.#eventBus = options.eventBus || null;
     this.#artifacts = options.artifacts || new Map();
+    this.#historyArtifactClient = options.historyArtifactClient;
   }
 
   async deleteSession(sessionId, expectedUrl, options = {}) {
@@ -95,7 +97,11 @@ export class BridgeOperations {
   }
 
   async readConversationHistory(sessionId, options = {}) {
-    const response = await this.#sendCommand('response.recover.list', { historySessionId: sessionId, historyBackground: Boolean(options.background) }, { ...options, timeoutMs: 40_000 });
+    const response = await this.#sendCommand('response.recover.list', {
+      historySessionId: sessionId,
+      historyBackground: Boolean(options.background),
+      ...(options.sourceMessageId ? { historyMessageId: options.sourceMessageId } : {}),
+    }, { ...options, timeoutMs: options.sourceMessageId ? 7_000 : 40_000 });
     const history = response.history;
     if (history?.conversationId !== sessionId || !['available', 'unavailable'].includes(history?.status)
       || (history.status === 'available' && !Array.isArray(history.messages))
@@ -105,6 +111,9 @@ export class BridgeOperations {
     if (history.live && (response.session?.id !== sessionId || !Array.isArray(history.live.messages))) {
       throw new Error('Live history response has the wrong conversation');
     }
+    const retryAt = history.rateLimit?.retryAt;
+    const rateLimit = history.reason === 'http_429' && history.rateLimit?.source === 'chatgpt'
+      && Number.isSafeInteger(retryAt) && retryAt > Date.now() && retryAt <= 8.64e15 ? { source: 'chatgpt', retryAt } : undefined;
     const details = {
       sessionId, sourceClientId: options.sourceClientId || '', source: history.source || 'conversation-record',
       status: history.status, reason: history.reason || '', initialStatus: history.initialStatus,
@@ -112,10 +121,51 @@ export class BridgeOperations {
       partial: Boolean(history.partial), messageCount: history.messages?.length || 0,
       sourceGenerating: Boolean(response.sourceGenerating),
       sourceRequestActive: Boolean(response.sourceRequestActive),
+      ...(rateLimit ? { rateLimit } : {}),
     };
     this.#eventBus?.emitDebug({ type: 'conversation.history.read', data: details });
     log('Conversation history read', details);
-    return { ...history, sourceGenerating: details.sourceGenerating, sourceRequestActive: details.sourceRequestActive };
+    return { ...history, rateLimit, sourceGenerating: details.sourceGenerating, sourceRequestActive: details.sourceRequestActive };
+  }
+
+  async regenerateResponse({ sessionId, userMessageId, assistantMessageId }, options = {}) {
+    const result = await this.#sendCommand('response.regenerate', { sessionId, userMessageId, assistantMessageId }, {
+      ...options, timeoutMs: 16_000,
+    });
+    if (result.type !== 'response.regenerated' || result.sessionId !== sessionId || result.userMessageId !== userMessageId
+      || result.assistantMessageId !== assistantMessageId || result.replacementMessageId === assistantMessageId) {
+      throw Object.assign(new Error('ChatGPT has not confirmed the retry. Refresh history before trying again.'), {
+        code: 'CHATGPT_REGENERATE_UNCERTAIN', uncertain: true,
+      });
+    }
+    return result;
+  }
+
+  async editUserMessage({ sessionId, userMessageId, message }, options = {}) {
+    const result = await this.#sendCommand('user_message.edit', { sessionId, userMessageId, message }, {
+      ...options, timeoutMs: 16_000,
+    });
+    if (result.type !== 'user_message.edited' || result.sessionId !== sessionId || result.userMessageId !== userMessageId
+      || !/^[a-zA-Z0-9_-]{1,128}$/.test(result.replacementUserMessageId || '') || result.replacementUserMessageId === userMessageId) {
+      throw Object.assign(new Error('ChatGPT has not confirmed the edit. Refresh history before trying again.'), {
+        code: 'CHATGPT_EDIT_UNCERTAIN', uncertain: true,
+      });
+    }
+    return result;
+  }
+
+  async readConversationVersion({ sessionId, userMessageId, index }, options = {}) {
+    const result = await this.#sendCommand('conversation.version.read', { sessionId, userMessageId, index }, {
+      ...options, timeoutMs: 20_000,
+    });
+    const version = result.version;
+    if (result.type !== 'conversation.version' || result.sessionId !== sessionId || result.userMessageId !== userMessageId
+      || (version !== null && (version?.index !== index || typeof version.current !== 'boolean'
+        || typeof version.hasNext !== 'boolean' || !Array.isArray(version.messages) || !version.messages.length
+        || version.messages.some(message => !['user', 'assistant'].includes(message?.role) || typeof message.text !== 'string')))) {
+      throw new Error('ChatGPT version response has the wrong conversation or message');
+    }
+    return { version };
   }
 
   async recoverResponses(options = {}) {
@@ -233,51 +283,73 @@ export class BridgeOperations {
   }
 
   async fetchArtifact(artifactId, options = {}) {
-    if (this.#downloads.has(artifactId)) return await this.#downloads.get(artifactId);
+    const isHistorical = Boolean(this.#artifacts.get(artifactId)?.historySource);
+    const hint = isHistorical ? options.historySourceClientId || options.sourceClientId || options.clientId || '' : '';
+    const key = JSON.stringify([artifactId, hint]);
+    if (this.#downloads.has(key)) return await this.#downloads.get(key);
     const pending = this.#fetchArtifact(artifactId, options);
-    this.#downloads.set(artifactId, pending);
+    this.#downloads.set(key, pending);
     try { return await pending; }
-    finally { this.#downloads.delete(artifactId); }
+    finally { this.#downloads.delete(key); }
   }
 
   async #fetchArtifact(artifactId, options = {}) {
     const artifact = this.#artifacts.get(artifactId);
     if (!artifact) {
       const stored = await this.#fileStore?.getReadable(artifactId);
-      if (stored?.metadata?.kind === 'image') return await this.#verifiedStoredImage(stored, stored.metadata);
+      if (stored?.kind === 'artifact') {
+        const image = isImageArtifact(stored.metadata);
+        if (image || !options.force) {
+          const stat = await fs.stat(stored.absolutePath).catch(() => null);
+          if (stat?.isFile()) return image ? await this.#verifiedStoredImage(stored, stored.metadata) : stored;
+        }
+      }
       throw new Error(`Unknown artifact: ${artifactId}`);
     }
     if (artifact.materializationError) {
       throw Object.assign(new Error(artifact.materializationError.message), { code: artifact.materializationError.code });
     }
 
-    if ((artifact.storedFileId || isImageArtifact(artifact)) && this.#fileStore && (!options.force || isImageArtifact(artifact))) {
+    if ((artifact.storedFileId || artifact.historySource || isImageArtifact(artifact))
+      && this.#fileStore && (!options.force || isImageArtifact(artifact))) {
       const existing = await this.#fileStore.getReadable(artifact.storedFileId || artifactId).catch(() => null);
-      if (existing?.absolutePath) {
+      if (existing?.absolutePath && (!artifact.historySource || existing.kind === 'artifact')) {
         const stat = await fs.stat(existing.absolutePath).catch(() => null);
         if (stat?.isFile()) return isImageArtifact(artifact)
           ? await this.#verifiedStoredImage(existing, artifact) : existing;
       }
     }
 
-    const sourceClientId = String(options.sourceClientId || options.clientId || artifact.sourceClientId || '');
+    const requested = String(options.sourceClientId || options.clientId || '');
+    const sourceClientId = artifact.historySource
+      ? this.#historyArtifactClient(artifact.historySource.sessionId, String(options.historySourceClientId || requested))
+      : requested || String(artifact.sourceClientId || '');
     this.#eventBus?.emitUser({ type: 'artifact.download.started', data: { artifactId, name: artifact.name || '', kind: artifact.kind || '', sourceClientId } });
     if (artifact.kind === 'image') {
       this.#eventBus?.emitUser({ type: 'image.artifact.download.started', data: {
         artifactId, name: artifact.name || '', mime: artifact.mime || '', sourceClientId, requestId: artifact.requestId || '',
       } });
     }
-    const response = await this.#sendCommand(isImageArtifact(artifact) ? 'artifact.image.read' : 'artifact.fetch', {
+    const command = artifact.historySource ? 'artifact.history.read'
+      : isImageArtifact(artifact) ? 'artifact.image.read' : 'artifact.fetch';
+    const response = await this.#sendCommand(command, {
       artifact: { ...artifact, ...(isImageArtifact(artifact) ? { kind: 'image' } : {}), chunkSize: 256 * 1024 },
     }, { ...options, sourceClientId, timeoutMs: options.timeoutMs || config.artifactChunkTimeoutMs });
 
+    const uploaded = Number.isInteger(artifact.historySource?.attachmentIndex);
+    if (artifact.historySource && response.name !== artifact.name) throw new Error('ChatGPT returned a different file name');
+    if (uploaded && Number.isSafeInteger(artifact.size) && response.size !== artifact.size) {
+      throw new Error('ChatGPT returned a different file size');
+    }
     if (response.filePath) return await this.#storeArtifactPath(artifactId, artifact, response, sourceClientId);
-    if (!response.contentBase64) throw new Error(`Artifact did not return downloadable content or file path: ${artifactId}`);
+    const emptyUpload = uploaded && artifact.size === 0 && response.contentBase64 === '';
+    if (!response.contentBase64 && !emptyUpload) throw new Error(`Artifact did not return downloadable content or file path: ${artifactId}`);
 
     if (!this.#fileStore) {
       const bytes = Buffer.from(response.contentBase64, 'base64');
-      const normalized = normalizeImageArtifact(bytes, { ...artifact, name: response.name || artifact.name,
-        mime: isImageArtifact(artifact) ? artifact.mime : response.mime || artifact.mime });
+      const file = { ...artifact, name: response.name || artifact.name,
+        mime: isImageArtifact(artifact) ? artifact.mime : response.mime || artifact.mime };
+      const normalized = uploaded ? file : normalizeImageArtifact(bytes, file);
       return {
         id: artifactId,
         metadata: { ...artifact, kind: normalized.kind },
@@ -351,6 +423,7 @@ export class BridgeOperations {
       format: response.format || '',
       reason: response.reason || '',
       turnKey: response.turnKey || '',
+      messageId: String(response.messageId || ''),
       userTurnKey: String(response.userTurnKey || ''),
       turnIndex: response.turnIndex ?? -1,
       candidateIndex: response.candidateIndex ?? options.index ?? 1,

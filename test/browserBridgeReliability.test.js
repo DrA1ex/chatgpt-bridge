@@ -95,6 +95,33 @@ test('BrowserBridge preserves the distinction between missing and zero URL attac
   assert.equal((await pending).answer, 'ok');
 });
 
+test('historical files use the selected signed-in tab without navigating its current chat', async (t) => {
+  const hub = new FakeHub();
+  Object.defineProperty(hub, 'clients', { get: () => [
+    { id: 'client-1', ready: true, session: { id: 'different-conversation' } },
+    { id: 'client-2', ready: true, session: { id: 'another-conversation' } },
+  ] });
+  const bridge = new BrowserBridge(hub);
+  t.after(() => bridge.close());
+  bridge.registerObservedArtifacts([{ id: 'history-id', kind: 'file', name: 'test.csv', url: 'sandbox:/mnt/data/test.csv',
+    historySource: { sessionId: 'saved-conversation', messageId: 'saved-assistant' },
+  }]);
+  await assert.rejects(bridge.fetchArtifact('history-id'), /Select a connected ChatGPT tab/);
+  assert.equal(hub.sent.length, 0);
+  const pending = bridge.fetchArtifact('history-id', { historySourceClientId: 'client-2' });
+  await nextTick();
+  assert.equal(hub.sent.length, 1);
+  const [{ clientId, payload }] = hub.sent;
+  assert.equal(clientId, 'client-2');
+  assert.equal(payload.type, 'artifact.history.read');
+  assert.deepEqual(payload.artifact.historySource, { sessionId: 'saved-conversation', messageId: 'saved-assistant' });
+  const bytes = Buffer.from('name,value\na,1\n');
+  hub.emit('client.message', { clientId, payload: commandResult(payload.commandId, 'artifact.data.done', {
+    ...describeTransfer(bytes), artifactId: 'history-id', name: 'test.csv', mime: 'text/csv', contentBase64: bytes.toString('base64'),
+  }) });
+  assert.equal((await pending).contentBase64, bytes.toString('base64'));
+});
+
 test('BrowserBridge stores artifact downloads from chunked extension messages', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-artifact-store-'));
   const fileStore = new FileStore(dir);
@@ -128,6 +155,25 @@ test('BrowserBridge stores artifact downloads from chunked extension messages', 
   assert.ok(readable);
   const bytes = await fs.readFile(readable.absolutePath, 'utf8');
   assert.equal(bytes, 'hello');
+});
+
+test('BrowserBridge serves a stored file artifact after restart without its source tab', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-artifact-restart-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const previousStore = new FileStore(dir);
+  const csv = 'Location,Temperature\nCloudmere,12\n';
+  const artifact = await previousStore.putArtifact({ artifactId: 'artifact-weather', name: 'weather.csv', mime: 'text/csv', content: csv });
+  const upload = await previousStore.putUpload({ name: 'upload.txt', content: 'input' });
+
+  const hub = new FakeHub();
+  const bridge = new BrowserBridge(hub, new FileStore(dir));
+  t.after(() => bridge.close());
+  const reopened = await bridge.fetchArtifact(artifact.id);
+  assert.equal(reopened.mime, 'text/csv');
+  assert.equal(await fs.readFile(reopened.absolutePath, 'utf8'), csv);
+  await assert.rejects(bridge.fetchArtifact(artifact.id, { force: true }), /Unknown artifact/);
+  await assert.rejects(bridge.fetchArtifact(upload.id), /Unknown artifact/);
+  assert.deepEqual(hub.sent, []);
 });
 
 

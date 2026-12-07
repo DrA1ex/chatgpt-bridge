@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-browser-bridge-node",
-  "version": "6.4.1",
+  "version": "6.5.0",
   "license": "AGPL-3.0-only",
   "description": "Local HTTP/OpenAI-compatible bridge for a logged-in ChatGPT tab using a Chrome/Chromium extension companion.",
   "type": "module",
@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "express": "^4.19.2",
+    "katex": "0.18.4",
     "sqlite": "^5.1.1",
     "sqlite3": "^6.0.1",
     "terlio.js": "1.2.1",

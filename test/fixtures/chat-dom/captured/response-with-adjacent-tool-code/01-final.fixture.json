@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "html": "01-final.html",
+    "notes": "Reduced synthetic weather response excerpt with an adjacent tool code block to exercise the answer boundary."
+  },
+  "expected": {
+    "answer": "### **Fictional weather data**\n\n| Location | Temperature |\n| --- | --- |\n| Cloudmere | 12°C |\n\n- Generated file: `weather.csv`\n  - [ChatGPT Library](/library)",
+    "format": "structured",
+    "codeBlocks": [],
+    "parserAudit": {
+      "coverage": { "unknownLeaves": 0, "duplicateLeaves": 0 }
+    }
+  }
+}

@@ -22,18 +22,24 @@ function rpcError(id, code, message, data) { return { id, error: { code, message
 function rpcResult(id, result) { return { id, result }; }
 function wantsAuth() { return Boolean(config.apiToken); }
 const CHAT_REFRESH_NOTIFICATIONS = new Set([
-  'item/started', 'item/agentMessage/delta', 'item/agentMessage/completed',
+  'item/started', 'item/agentMessage/completed', 'item/steering/created',
   'turn/queued', 'turn/started', 'turn/completed', 'turn/completed_without_artifact',
   'turn/failed', 'turn/interrupted', 'turn/cancelled',
 ]);
 
 function chatNotification(method, params) {
+  if (method === 'item/agentMessage/delta') {
+    return { turnId: params.turnId, itemId: params.itemId, text: params.text };
+  }
+  if (method === 'item/agentMessage/sources') {
+    return { turnId: params.turnId, threadId: params.threadId };
+  }
   if (CHAT_REFRESH_NOTIFICATIONS.has(method)) {
     return { turnId: params.turnId || params.turn?.id || params.item?.turnId };
   }
   if (method === 'request.error') return { code: params.code };
   if (method.startsWith('thread/')) return {};
-  if (['loop/updated', 'item/artifact/created', 'thinking.snapshot', 'assistant.progress.snapshot',
+  if (['loop/updated', 'item/artifact/created', 'item/artifact/updated', 'thinking.snapshot', 'assistant.progress.snapshot',
     'item/reasoning/snapshot', 'item/reasoning/completed'].includes(method)) {
     const { event, ...visible } = params;
     return visible;
@@ -139,19 +145,36 @@ export class CodexRpcServer extends EventEmitter {
         return this.existingChats.refresh(params);
       case 'thread/history/dismiss': return this.#resolveUnsent(params, false);
       case 'thread/history/retry': return this.#resolveUnsent(params, true);
+      case 'thread/history/regenerate': return this.#turnStarts.runExclusive(async () => {
+        if (this.promptLoops.get(params.threadId)?.status === 'running') throw new Error('Stop the active prompt loop before regenerating');
+        return await this.existingChats.regenerate(params);
+      });
+      case 'thread/history/edit': return this.#turnStarts.runExclusive(async () => {
+        if (this.promptLoops.get(params.threadId)?.status === 'running') throw new Error('Stop the active prompt loop before editing');
+        return await this.existingChats.editUserMessage(params);
+      });
+      case 'thread/history/version': return this.#turnStarts.runExclusive(async () => {
+        if (this.promptLoops.get(params.threadId)?.status === 'running') throw new Error('Stop the active prompt loop before viewing versions');
+        return await this.existingChats.readVersion(params);
+      });
       case 'thread/get': return this.#threadGet(params);
       case 'thread/reconcile': return this.#threadReconcile(params);
       case 'thread/archive': return this.#threadArchive(params, true);
       case 'thread/delete': return this.#threadArchive(params, true);
       case 'turn/start': return this.#turnStart(params);
-      case 'loop/start': return this.#turnStarts.runExclusive(() => this.promptLoops.start(params));
+      case 'loop/start': return this.#turnStarts.runExclusive(() => {
+        if (this.existingChats.isBranchChanging(params.threadId)) throw new Error('Wait for ChatGPT to finish changing the conversation');
+        return this.promptLoops.start(params);
+      });
       case 'loop/get': return { loop: this.promptLoops.get(params.threadId) };
       case 'loop/stop': return this.promptLoops.stop(params.threadId);
       case 'turn/get': return this.#turnGet(params);
       case 'turn/list': return { turns: (await this.turnManager.listTurns(params)).map(turn => this.#withTurnActivity(turn)) };
       case 'turn/interrupt': return this.#turnInterrupt(params);
-      case 'models/list': return await this.bridge.listModels({ timeoutMs: Number(params.timeoutMs) || 10_000 });
-      case 'efforts/list': return await this.bridge.listEfforts({ timeoutMs: Number(params.timeoutMs) || 10_000 });
+      case 'turn/steer': return this.turnManager.steerTurn(params.turnId, params.message);
+      case 'browser/tabs/open': return this.#openBrowserTab(params);
+      case 'models/list': return await this.bridge.listModels({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000 });
+      case 'efforts/list': return await this.bridge.listEfforts({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000 });
       case 'file/upload': return this.#fileUpload(params);
       case 'artifact/download': return this.#artifactDownload(params);
       case 'project/open': return this.#projectOpen(params);
@@ -173,6 +196,8 @@ export class CodexRpcServer extends EventEmitter {
         turns: true,
         items: true,
         streamingItems: true,
+        steering: typeof this.turnManager?.steerTurn === 'function',
+        browserTabOpening: typeof this.bridge?.openBrowserTab === 'function',
         artifacts: true,
         threadArtifactReconciliation: true,
         existingChatAttachment: true,
@@ -201,13 +226,37 @@ export class CodexRpcServer extends EventEmitter {
     const view = params.includeItems ? await this.existingChats.historyView(
       await this.metadataStore.getThread(id), await this.turnManager.getItems({ threadId: id, limit: 5000 }), turns,
     ) : {};
-    if (chatView && view.items) view.items = view.items.map(chatItem);
+    if (chatView && view.items) view.items = await this.#chatItems(view.items);
     return { thread, ...(params.includeTurns !== false && turns ? { turns: turns.map(turn => this.#withTurnActivity(turn)) } : {}), ...view };
   }
 
   #withTurnActivity(turn) {
     if (!['queued', 'running'].includes(turn.status) || !this.turnManager.isTurnActive) return turn;
     return { ...turn, active: this.turnManager.isTurnActive(turn.id) };
+  }
+
+  async #chatItems(items) {
+    const records = new Map();
+    return Promise.all(items.map(async (item) => {
+      const ids = item.content?.attachments;
+      if (item.type !== 'user_message') return chatItem(item);
+      const history = item.content?.historyAttachments || [];
+      const attachments = Array.isArray(ids) && typeof this.fileStore?.get === 'function' ? await Promise.all(ids.map(async (id) => {
+        if (!records.has(id)) records.set(id, this.fileStore.get(id));
+        const file = await records.get(id);
+        return file ? { fileId: id, name: file.name, size: file.size, mime: file.mime } : null;
+      })) : [];
+      const local = attachments.filter(Boolean);
+      const matched = new Set();
+      const additional = [];
+      for (const file of history) {
+        const index = local.findIndex((entry, i) => !matched.has(i) && entry.name === file.name
+          && (entry.size == null || file.size == null || entry.size === file.size));
+        if (index >= 0) matched.add(index);
+        else additional.push(file);
+      }
+      return local.length || additional.length ? { ...item, attachments: [...local, ...additional] } : item;
+    }));
   }
 
   async #resolveUnsent(params, retry) {
@@ -313,6 +362,7 @@ export class CodexRpcServer extends EventEmitter {
 
   async #turnStart(params) {
     return this.#turnStarts.runExclusive(async () => {
+      if (this.existingChats.isBranchChanging(params.threadId || params.thread_id)) throw new Error('Wait for ChatGPT to finish changing the conversation');
       if (this.promptLoops.get(params.threadId || params.thread_id)?.status === 'running') throw new Error('Stop the active prompt loop before sending another message');
       const { turn, reused } = await this.turnManager.startTurn(params, { idempotencyKey: params.idempotencyKey || params.idempotency_key || '' });
       return { turn, reused };
@@ -326,7 +376,7 @@ export class CodexRpcServer extends EventEmitter {
     const turn = await this.turnManager.getTurn(id, { outputView: chatView ? 'artifacts' : undefined });
     if (!turn) throw new Error(`Turn not found: ${id}`);
     const items = await this.turnManager.getItems({ turnId: id });
-    return { turn: this.#withTurnActivity(turn), items: chatView ? items.map(chatItem) : items };
+    return { turn: this.#withTurnActivity(turn), items: chatView ? await this.#chatItems(items) : items };
   }
 
   async #turnInterrupt(params) {
@@ -341,6 +391,15 @@ export class CodexRpcServer extends EventEmitter {
     return { turn };
   }
 
+  async #openBrowserTab(params) {
+    const opened = await this.bridge.openBrowserTab({
+      sourceClientId: String(params.sourceClientId || '').trim(),
+      allowSystemFallback: true,
+      active: false,
+    });
+    return { sourceClientId: opened.client.id, browserTabId: opened.tabId ?? opened.client.browserTabId ?? null };
+  }
+
   async #fileUpload(params) {
     const file = params.path
       ? await this.fileStore.importLocalPath({ filePath: params.path, name: params.name, mime: params.mime || params.type })
@@ -351,7 +410,8 @@ export class CodexRpcServer extends EventEmitter {
   async #artifactDownload(params) {
     const artifactId = params.artifactId || params.id;
     if (!artifactId) throw new Error('No artifactId provided');
-    const file = await this.bridge.fetchArtifact(artifactId);
+    const historySourceClientId = typeof params.sourceClientId === 'string' ? params.sourceClientId.trim() : '';
+    const file = await this.bridge.fetchArtifact(artifactId, { historySourceClientId });
     return { file };
   }
 

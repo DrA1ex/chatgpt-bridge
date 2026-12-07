@@ -81,6 +81,7 @@
     }
 
     const MARKDOWN_SELECTOR = '[class*="MarkdownRoot"], [data-markdown-text-style="assistant-message"]';
+    const STREAMING_ANSWER_SELECTOR = '[data-markdown-text-style="assistant-message"]';
     const ACTIVITY_SELECTOR = '[data-streaming-response-status], [data-testid^="cot-v5"]';
 
     function markdownNodes(root) {
@@ -190,6 +191,11 @@
       return null;
     }
 
+    function isResponseFooterAction(answer, button) {
+      return !excluded(button) && !answer.contains?.(button) && role(owner(button)) !== 'user'
+        && Boolean(answer.compareDocumentPosition?.(button) & 4);
+    }
+
     function key(node) {
       if (!node || excluded(node)) return '';
       const turn = owner(node) || node;
@@ -221,6 +227,14 @@
           || node.querySelector?.('.markdown, [data-start][data-end], pre, code'));
     }
 
+    function assistantMessageId(node) {
+      const direct = node?.getAttribute('data-message-id') || node?.getAttribute('data-response-body');
+      if (direct) return direct;
+      if (!node?.matches(STREAMING_ANSWER_SELECTOR)) return '';
+      const unit = node.closest(SEARCH_UNIT_SELECTOR);
+      return searchRole(unit) === 'assistant' ? searchMessageId(unit) : '';
+    }
+
     function getFinalAssistantNode(root) {
       if (!root || excluded(root) || role(root) === 'user') return null;
       const state = groupedTurnState(root);
@@ -239,7 +253,14 @@
               .filter(body => ids.includes(body.getAttribute('data-response-body'))
                 && finalAnswerCandidate(body, null));
           });
-          return bodies.at(-1) || null;
+          if (bodies.length || state !== 'in_progress') return bodies.at(-1) || null;
+          // A regenerating assistant can render Markdown directly in its
+          // native search unit before mounting the final response body.
+          const streaming = units.flatMap(unit => searchMessageIds(unit).length === 1
+            ? Array.from(unit.querySelectorAll(STREAMING_ANSWER_SELECTOR)).filter(body =>
+              body.closest(SEARCH_UNIT_SELECTOR) === unit && finalAnswerCandidate(body, null)
+              && globalThis.ChatGptDomUtilities.isVisible(body)) : []);
+          return streaming.length === 1 ? streaming[0] : null;
         }
       }
       const firstStatus = firstStatusBoundary(root);
@@ -271,6 +292,8 @@
 
     return Object.freeze({
       currentTurnContainer,
+      assistantMessageId,
+      isResponseFooterAction,
       groupedTurnState,
       selectAssistantForSubmittedUser,
       getAssistantNodes: () => getTurnNodes().filter((node) => role(node) === 'assistant'),

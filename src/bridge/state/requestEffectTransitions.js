@@ -113,6 +113,11 @@ export function reduceRequestEffectTransition(state, event) {
         activeType: null,
         lastResult: { type: event.type, at, data },
       });
+      // The command can fail before sending the correction while the original
+      // response is still generating. Only the steer caller receives that error.
+      if (domain === 'coordinator' && data.effectType === 'prompt.steer' && data.provenNotExecuted === true) {
+        return { state: next, effects: [], deadlines: [], diagnostics: [] };
+      }
       if (data.retryable === true) {
         const diagnostics = [{ code: 'retryable_effect_failure', message: String(data.message || 'Retryable effect failure'), data }];
         return { state: appendDiagnostics(next, diagnostics), effects: [], deadlines: [], diagnostics };

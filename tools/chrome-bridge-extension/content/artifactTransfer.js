@@ -9,6 +9,7 @@
       DOM_PARSER,
       EXTENSION_API,
       armPageArtifactCapture,
+      artifactActionSelector = 'button, [role="button"], a[href]',
       artifactFileName,
       artifactLocatorMeta,
       closeArtifactPreview,
@@ -19,6 +20,7 @@
       enqueueArtifactAction,
       extensionRequest,
       findTurnByKey,
+      getFinalAssistantNode,
       getActiveRequest,
       getExtensionPort,
       guessMime,
@@ -31,6 +33,7 @@
       materializeArtifactPreview,
       normalizeComparable,
       queryAllWithSelf,
+      resourceRowDownloadName,
       runObservedRequestEffect,
       send,
       visibleArtifactPreviewContainers,
@@ -50,6 +53,27 @@
       const commandId = payload.commandId;
       const signal = payload.signal || null;
       try {
+        if (payload.type === 'artifact.history.read') {
+          const { sessionId, messageId, attachmentIndex } = artifact.historySource || {};
+          const uploaded = Number.isInteger(attachmentIndex);
+          const reconciliation = globalThis.ChatGptConversationReconciliation;
+          const resolved = uploaded
+            ? await reconciliation.readUploadedFile({ conversationId: sessionId, userMessageId: messageId,
+              fileName: artifact.name, fileSize: artifact.size, attachmentIndex,
+            }, { signal })
+            : await reconciliation.readGeneratedFile(messageId, artifact.name, {
+              history: { conversationId: sessionId, reference: artifact.url }, signal,
+            });
+          if (resolved.status !== 'available') {
+            throw new Error(`ChatGPT could not provide this file (${resolved.reason || resolved.status})`);
+          }
+          const data = await fetchArtifactData(resolved.url, artifact, signal, { sameOrigin: true, uploaded });
+          if (data.name !== artifact.name) throw new Error('ChatGPT returned a different file name');
+          await streamArtifactPayload(commandId, artifact, { ...data,
+            captureSource: uploaded ? 'chatgpt-user-upload' : 'chatgpt-interpreter-file',
+          });
+          return;
+        }
         const initialUrl = artifact.downloadUrl || artifact.url || artifact.src || '';
         if (artifact.kind === 'image') {
           diagnostic('image.artifact.materialization.started', {
@@ -258,7 +282,7 @@
           try {
             resolvedAction = findArtifactActionButton(artifact, { withResolution: true });
             if (resolvedAction && isUsableButton(resolvedAction.element)) break;
-            lastError = new Error('exact artifact action identity is not currently usable');
+            lastError = new Error(resolvedAction?.reason || 'exact artifact action is not currently usable');
           } catch (err) {
             lastError = err;
           }
@@ -291,6 +315,24 @@
           candidateActionLabel: resolvedAction.descriptor?.actionLabel || '',
           waitedMs: Date.now() - actionStartedAt,
         });
+
+        const action = resolvedAction.element;
+        if (resolvedAction.selection?.exactName && !artifact.nativeResourceRow && action.matches?.('button:not([aria-label])')
+          && /^(?:Download|Скачать)$/i.test(resolvedAction.descriptor?.actionLabel?.trim())) {
+          const currentRoot = artifactSourceRoot(artifact);
+          const message = currentRoot ? getFinalAssistantNode?.(currentRoot) : null;
+          const messageId = message?.contains?.(action)
+            && (message.getAttribute('data-message-id') || message.getAttribute('data-response-body'));
+          const generated = messageId && await globalThis.ChatGptConversationReconciliation?.readGeneratedFile(
+            messageId, artifact.name || artifact.fileName, { signal },
+          );
+          if (generated) diagnostic('artifact.interpreter_file.lookup', { artifactId: artifact.id, status: generated.status, reason: generated.reason });
+          if (generated?.fileReferenced) {
+            if (generated.status !== 'available') throw new Error(`ChatGPT could not provide this generated file (${generated.reason})`);
+            return { ...await fetchArtifactData(generated.url, artifact, signal), captureSource: 'chatgpt-interpreter-file' };
+          }
+          if (materializationControl.cancelled) throw new Error('Artifact command cancelled');
+        }
 
         // Resolve the exact action first. Capture channels are armed only after
         // the button is proven ready, immediately before the click/navigation,
@@ -614,34 +656,72 @@
       ).score;
     }
   
+    function findArtifactResourceRowDownload(artifact, candidates, preview = null) {
+      const name = String(artifact.name || artifact.fileName || '').trim();
+      if (!artifact.sourceTurnKey || !name || (preview && !preview.matches?.('button[aria-label]'))) return null;
+      const downloads = candidates.filter(({ element, scope }) => resourceRowDownloadName(element, scope, preview) === name);
+      if (downloads.length > 1) throw new Error(`Multiple download buttons match ${name} in the original assistant turn`);
+      const [download] = downloads;
+      if (!download) return null;
+
+      const { element, scope } = download;
+      // ChatGPT reveals the file action on row hover or keyboard focus.
+      if (!isVisible(element)) element.focus({ preventScroll: true });
+      if (!isUsableButton(element)) return null;
+      return {
+        element,
+        descriptor: artifactActionCandidateDescriptor(element, artifact, scope),
+        selection: { exactName: true },
+      };
+    }
+
     function findArtifactActionButton(artifact, options = {}) {
       const root = artifactSourceRoot(artifact) || document.body;
-      if (artifact.sourceTurnKey && root === document.body) return null;
+      if (artifact.sourceTurnKey && root === document.body) {
+        return options.withResolution ? { reason: 'the original assistant turn is unavailable' } : null;
+      }
+
+      const finalNode = root === document.body ? null : getFinalAssistantNode?.(root);
+      const scopes = finalNode && !root.contains?.(finalNode) ? [root, finalNode] : [root];
   
       const hinted = new Set();
       if (artifact.selectorHint) {
         try {
-          for (const element of queryAllWithSelf(root, artifact.selectorHint)) hinted.add(element);
+          for (const scope of scopes) {
+            for (const element of queryAllWithSelf(scope, artifact.selectorHint)) hinted.add(element);
+          }
         } catch {
           // Dynamic selector hints can become invalid after React replacement.
         }
       }
   
-      const entries = queryAllWithSelf(root, 'button, [role="button"], a[href]')
-        .filter((element) => isVisible(element) && !isExcludedArtifactAction(element))
-        .map((element) => ({
+      const candidates = scopes.flatMap((scope) => queryAllWithSelf(scope, artifactActionSelector)
+        .filter((element) => !isExcludedArtifactAction(element))
+        .map((element) => ({ element, scope })));
+      if (artifact.actionRole === 'link') {
+        const download = findArtifactResourceRowDownload(artifact, candidates);
+        if (download) return options.withResolution ? download : download.element;
+      }
+
+      const entries = candidates
+        .filter(({ element }) => isVisible(element))
+        .filter(({ element }) => artifact.actionRole !== 'link'
+          || element.getAttribute?.('role') === 'link' || element.matches?.('a[href]'))
+        .map(({ element, scope }) => ({
           element,
-          descriptor: artifactActionCandidateDescriptor(element, artifact, root, hinted.has(element)),
+          descriptor: artifactActionCandidateDescriptor(element, artifact, scope, hinted.has(element)),
         }));
       const selection = DOM_PARSER.selectArtifactActionCandidate(artifact, entries.map((entry) => entry.descriptor));
       if (!selection.ok) {
         if (selection.reason === 'artifact_action_identity_ambiguous') {
           throw new Error(`Artifact action is ambiguous for ${artifact.name || artifact.id || 'artifact'} (${selection.score} points)`);
         }
-        return null;
+        return options.withResolution ? { reason: 'the original assistant turn has no matching visible download control' } : null;
       }
       const selected = entries[selection.index];
       if (!selected?.element) return null;
+      const download = findArtifactResourceRowDownload(artifact, candidates, selected.element);
+      if (download) return options.withResolution ? download : download.element;
       return options.withResolution
         ? { element: selected.element, descriptor: selected.descriptor, selection }
         : selected.element;
@@ -659,16 +739,18 @@
       }
       const base64 = String(data.contentBase64 || '');
       const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-      data = { ...data, ...globalThis.ChatGptArtifactImage.normalizeImageArtifact(bytes, {
+      const uploaded = Number.isInteger(artifact.historySource?.attachmentIndex);
+      if (!uploaded) data = { ...data, ...globalThis.ChatGptArtifactImage.normalizeImageArtifact(bytes, {
         ...artifact, ...data, kind: artifact.kind,
         mime: globalThis.ChatGptArtifactImage.isImageArtifact(artifact) ? artifact.mime : data.mime,
       }), size: bytes.length };
-      if (!base64) throw new Error(`Artifact materialization returned no bytes: ${artifact.name || artifact.id || 'artifact'}`);
+      if (!base64 && !(uploaded && artifact.size === 0)) throw new Error(`Artifact materialization returned no bytes: ${artifact.name || artifact.id || 'artifact'}`);
       const chunkSize = Math.max(48 * 1024, Math.min(1024 * 1024, Math.floor(Number(artifact.chunkSize || CONFIG.artifactChunkSize) || 256 * 1024)));
       const totalChunks = Math.max(1, Math.ceil(base64.length / chunkSize));
       const integrity = await globalThis.ChatGptTransferIntegrity.describe(bytes, base64.length, totalChunks);
       send({ type: 'artifact.data.started', commandId, artifactId: artifact.id, name: data.name || artifact.name, mime: data.mime || artifact.mime, ...integrity, captureSource: data.captureSource || '' });
-      for (let offset = 0, index = 0; offset < base64.length; offset += chunkSize, index += 1) {
+      for (let index = 0; index < totalChunks; index += 1) {
+        const offset = index * chunkSize;
         send({ type: 'artifact.data.chunk', commandId, artifactId: artifact.id, ...integrity, index, offset, contentBase64: base64.slice(offset, offset + chunkSize) });
         await delay(0);
       }
@@ -693,7 +775,7 @@
       send({ type: 'artifact.data.done', commandId, artifactId: artifact.id, name, mime, filePath, size: download.size || 0, totalChunks: 0, encodedSize: 0, captureSource: download.captureSource || 'chrome-downloads', ...browserDownloadIdentity });
     }
   
-    async function fetchArtifactData(url, artifact, signal = null) {
+    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false } = {}) {
       if (url.startsWith('data:')) {
         const match = url.match(/^data:([^;,]+)?;base64,(.+)$/);
         if (!match) throw new Error('Unsupported data URL artifact');
@@ -703,17 +785,28 @@
   
       try {
         diagnostic?.('artifact.retrieval.started', { artifactId: artifact.id, context: 'content', credentials: 'include' });
-        const response = await fetch(url, { credentials: 'include', signal });
+        const response = await fetch(url, { credentials: 'include', signal,
+          ...(sameOrigin ? { mode: 'same-origin', redirect: 'error' } : {}),
+        });
         diagnostic?.('artifact.retrieval.response', { artifactId: artifact.id, context: 'content', status: response.status });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
         const buffer = await response.arrayBuffer();
         const mime = response.headers.get('content-type') || artifact.mime || 'application/octet-stream';
+        if (uploaded) {
+          if (Number.isSafeInteger(artifact.size) && buffer.byteLength !== artifact.size) {
+            throw new Error('ChatGPT returned a different file size');
+          }
+          const image = globalThis.ChatGptArtifactImage.detectImageMime(new Uint8Array(buffer));
+          // Keep the original file name. Only verified raster bytes are served as images.
+          const safeMime = image || (mime.startsWith('image/') ? 'application/octet-stream' : mime);
+          return { name: artifact.name, mime: safeMime, contentBase64: arrayBufferToBase64(buffer) };
+        }
         const contentDisposition = response.headers.get('content-disposition') || '';
         const name = filenameFromContentDisposition(contentDisposition) || artifact.name || guessNameFromUrl(url) || 'artifact';
         return { name, mime, contentBase64: validateArtifactBuffer(buffer, { ...artifact, name, mime }, url) };
       } catch (fetchErr) {
         if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID') throw fetchErr;
-        if (typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch artifact: ${fetchErr.message || fetchErr}`);
+        if (sameOrigin || typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch artifact: ${fetchErr.message || fetchErr}`);
         return await gmFetchArtifact(url, artifact, fetchErr);
       }
     }

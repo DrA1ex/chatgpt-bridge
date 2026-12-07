@@ -1,0 +1,33 @@
+<!doctype html>
+<body>
+<main>
+  <div data-turn-key="first-turn">
+    <div data-message-author-role="user" data-message-id="current-user">New question</div>
+    <div class="turn-action-controls"><button aria-label="Просмотреть версии">Versions</button></div>
+  </div>
+  <div data-turn-key="other-turn">
+    <div data-message-author-role="user" data-message-id="other-user">Other question</div>
+    <button aria-label="Просмотреть версии">Versions</button>
+  </div>
+</main>
+<div role="dialog" aria-modal="true" id="versions">
+  <form>
+    <div><h2>Версии</h2></div>
+    <div class="overflow-y-auto">
+      <div class="bg-user-message"><div class="whitespace-pre-wrap">Old question</div></div>
+      <div data-markdown-text-style="assistant-message"><p>Old answer</p></div>
+      <div class="bg-user-message"><div class="whitespace-pre-wrap">Follow-up question</div></div>
+      <div data-markdown-text-style="assistant-message"><p>Follow-up answer</p></div>
+    </div>
+    <div>
+      <div>
+        <button type="button" aria-label="Предыдущая версия" disabled></button>Версия 1<button type="button" aria-label="Следующая версия"></button>
+      </div>
+      <button type="button">Вернуться к текущей версии</button>
+      <button type="button">Создать ветку в новом чате</button>
+    </div>
+  </form>
+  <button type="button"><span class="sr-only">Закрыть диалог</span></button>
+</div>
+<div role="dialog" aria-modal="true"><h2>Unrelated dialog</h2><button>Закрыть диалог</button></div>
+</body>

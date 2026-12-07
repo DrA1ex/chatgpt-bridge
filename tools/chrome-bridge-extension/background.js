@@ -1,6 +1,7 @@
 import { authorizeBridgeHttpRequest, performHttp } from './background/httpTransport.js';
 import {
   BackgroundStateStore,
+  DownloadStatus,
   createRuntimeEpoch,
 } from './background/stateV6.js';
 import {
@@ -14,6 +15,7 @@ import { TabOperationPriority, TabOperationQueue } from './background/tabOperati
 import { serverEnvelopeQueueOptions } from './background/operationPriorityPolicy.js';
 import { handleServerEnvelope } from './background/serverEnvelopeRouter.js';
 import { createDownloadCoordinator } from './background/downloadCoordinator.js';
+import { reconcileSettledDownload } from './background/standaloneCommandRecovery.js';
 import { createMaintenanceOperationStore } from './background/maintenanceOperations.js';
 import {
   createExtensionReloadCoordinator,
@@ -51,7 +53,7 @@ const {
   rejectDownloadCapture,
 } = createDownloadCoordinator({
   backgroundState,
-  onStateChanged: (tabId, runtime) => notifyBackgroundStateChanged(tabId, runtime),
+  onStateChanged: (tabId, capture) => notifyBackgroundStateChanged(tabId, capture),
 });
 function safeBridgeServerUrl(value = '') {
   try {
@@ -140,9 +142,20 @@ function scheduleReleaseDeadline(state, commandId, timeoutMs = 8_000) {
   timer.unref?.();
   releaseDeadlineTimers.set(key, timer);
 }
-notifyBackgroundStateChanged = async (tabId) => {
+notifyBackgroundStateChanged = async (tabId, capture) => {
   const state = [...connections.values()].find((candidate) => candidate.tabId === tabId && !candidate.closed) || null;
-  if (state) await flushCriticalOutbox(state);
+  if (!state) return;
+  const commandId = capture?.commandId;
+  if (capture?.scope === 'standalone' && state.reloadReconciliationCommandIds?.has(commandId)
+    && [DownloadStatus.COMPLETED, DownloadStatus.FAILED].includes(capture.status)) {
+    // Some capture transitions already run under the tab queue. Schedule recovery without waiting on that queue.
+    void tabOperations.run(tabId, async () => {
+      if (state.closed) return;
+      await reconcileSettledDownload({ backgroundState, downloadCaptures, createEnvelopeDraft, flushCriticalOutbox }, state, commandId);
+    }, { label: 'download.capture.settled', priority: TabOperationPriority.RECONCILE, critical: true })
+      .catch((error) => console.warn('[chatgpt-bridge] download command recovery failed', error));
+  }
+  await flushCriticalOutbox(state);
 };
 
 function closeConnection(port, reason = 'reconnect') {

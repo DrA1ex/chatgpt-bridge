@@ -109,9 +109,52 @@
         'artifact.image.read requires a direct image URL');
       return errors;
     },
+    artifactHistoryRead(payload) {
+      const artifact = object(payload.artifact) || {};
+      const source = object(artifact.historySource) || {};
+      const nativeId = /^[a-zA-Z0-9_-]{1,128}$/;
+      const errors = [];
+      issue(errors, text(artifact.id) && artifact.kind === 'file', 'artifact.history.read requires a file identity');
+      issue(errors, nativeId.test(text(source.sessionId)) && nativeId.test(text(source.messageId)),
+        'artifact.history.read requires a conversation and source message');
+      issue(errors, text(artifact.name).length > 0 && text(artifact.name).length <= 255,
+        'artifact.history.read requires a file name');
+      if (Object.hasOwn(source, 'attachmentIndex')) {
+        issue(errors, Number.isInteger(source.attachmentIndex) && source.attachmentIndex >= 0 && source.attachmentIndex < 100
+          && !artifact.url && !artifact.src && !artifact.downloadUrl, 'artifact.history.read requires a user attachment index');
+        issue(errors, artifact.size === undefined || (Number.isSafeInteger(artifact.size) && artifact.size >= 0),
+          'artifact.history.read attachment size is invalid');
+      } else {
+        issue(errors, text(artifact.url).startsWith('sandbox:/mnt/data/'), 'artifact.history.read requires a sandbox file reference');
+      }
+      return errors;
+    },
     recoverTurn(payload) {
       const errors = [];
       issue(errors, text(payload.turnKey), 'response.recover.turnKey turnKey is required');
+      return errors;
+    },
+    regenerate(payload) {
+      const errors = [];
+      for (const field of ['sessionId', 'userMessageId', 'assistantMessageId']) {
+        issue(errors, /^[a-zA-Z0-9_-]{1,128}$/.test(text(payload[field])), `response.regenerate requires ${field}`);
+      }
+      return errors;
+    },
+    editUserMessage(payload) {
+      const errors = [];
+      for (const field of ['sessionId', 'userMessageId']) {
+        issue(errors, /^[a-zA-Z0-9_-]{1,128}$/.test(text(payload[field])), `user_message.edit requires ${field}`);
+      }
+      issue(errors, typeof payload.message === 'string' && payload.message.trim(), 'user_message.edit requires nonempty text');
+      return errors;
+    },
+    conversationVersion(payload) {
+      const errors = [];
+      for (const field of ['sessionId', 'userMessageId']) {
+        issue(errors, /^[a-zA-Z0-9_-]{1,128}$/.test(text(payload[field])), `conversation.version.read requires ${field}`);
+      }
+      issue(errors, Number.isSafeInteger(payload.index) && payload.index > 0, 'conversation.version.read requires a positive index');
       return errors;
     },
     effectReconcile(payload) {
@@ -170,10 +213,14 @@
     'debug.layout.capture': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'none', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'extension.reload': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.MAINTENANCE, 'never', 'background_epoch', validators.none, recovery(CommandReloadRecovery.MAINTENANCE_EPOCH)),
     'artifact.image.read': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'image_bytes', validators.artifactImageRead, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
+    'artifact.history.read': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'history_file_bytes', validators.artifactHistoryRead, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'artifact.fetch': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'download_capture', validators.artifactFetch, recovery(CommandReloadRecovery.DOWNLOAD_CAPTURE)),
     'response.recover.latest': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_turns', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'response.recover.list': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_turns', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'response.recover.turnKey': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_turns', validators.recoverTurn, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
+    'response.regenerate': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'never', 'new_answer_branch', validators.regenerate, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
+    'user_message.edit': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'never', 'edited_user_branch', validators.editUserMessage, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
+    'conversation.version.read': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'never', 'version_preview', validators.conversationVersion, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
     'models.list': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_selection', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'efforts.list': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_selection', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'intelligence.apply': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'never', 'current_selection', validators.intelligence, recovery(CommandReloadRecovery.READ_PROBE)),

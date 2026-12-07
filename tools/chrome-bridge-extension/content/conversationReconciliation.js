@@ -2,6 +2,17 @@
   'use strict';
 
   const text = (value) => typeof value === 'string' ? value : '';
+  const DEFAULT_RATE_LIMIT_DELAY_MS = 30_000;
+  let recordRetryAt = 0;
+
+  function recordRateLimit(response, now) {
+    if (response.status !== 429) return false;
+    const header = text(response.headers?.get('Retry-After')).trim();
+    const estimate = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
+    const retryAt = Number.isFinite(estimate) && estimate <= 8.64e15 ? Math.max(now + 1000, estimate) : now + DEFAULT_RATE_LIMIT_DELAY_MS;
+    recordRetryAt = Math.max(recordRetryAt, retryAt);
+    return true;
+  }
   const completedAssistant = message => message?.author?.role === 'assistant'
     && message.status === 'finished_successfully' && message.end_turn === true
     && (!message.recipient || message.recipient === 'all') && (!message.channel || message.channel === 'final');
@@ -62,9 +73,171 @@
     return branch;
   }
 
-  // Project only user-facing text, never raw records, hidden context, analysis,
-  // tool output, or credential material.
-  function projectHistory(record, conversationId) {
+  const citationMarker = /<Cite ref="turn(\d+)([a-z]{1,16})(\d+)"\s*\/>/g;
+
+  function citationSource(source) {
+    let url;
+    try { url = new URL(text(source?.url)); } catch { return null; }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+    const label = (text(source.attribution) || text(source.title) || url.hostname)
+      .replace(/[\[\]\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180) || url.hostname;
+    return { label, url: url.href };
+  }
+
+  function citedSources(message, body) {
+    const references = Array.from(body.matchAll(citationMarker));
+    const sources = new Map();
+    const groups = message.metadata?.search_result_groups;
+    if (!references.length || !Array.isArray(groups)) return sources;
+    const markerTurnsByType = new Map();
+    for (const [, turn, type] of references) {
+      if (!markerTurnsByType.has(type)) markerTurnsByType.set(type, new Set());
+      markerTurnsByType.get(type).add(turn);
+    }
+    const entries = [];
+    for (const group of groups) {
+      if (!Array.isArray(group?.entries)) continue;
+      for (const entry of group.entries) {
+        const { turn_index, ref_type, ref_index } = entry?.ref_id || {};
+        if (!Number.isSafeInteger(turn_index) || turn_index < 0 || !Number.isSafeInteger(ref_index) || ref_index < 0
+          || !markerTurnsByType.has(ref_type)) continue;
+        entries.push({ turn: String(turn_index), type: ref_type, index: ref_index, source: citationSource(entry) });
+      }
+    }
+    const retainedTurns = new Set(entries.filter(entry => entry.turn !== '0').map(entry => entry.type));
+    const refKey = (turn, type, index) => `turn${turn}${type}${index}`;
+    const referencedKeys = new Set(references.map(([, turn, type, index]) => refKey(turn, type, index)));
+    for (const { turn, type, index, source } of entries) {
+      const markerTurns = markerTurnsByType.get(type);
+      // Some records zero the result turn indexes. The original turn is
+      // recoverable only when every marker of this type has the same turn.
+      const turnsWereReset = !retainedTurns.has(type);
+      if (turnsWereReset && markerTurns.size !== 1) continue;
+      const sourceTurn = turnsWereReset ? markerTurns.values().next().value : turn;
+      const key = refKey(sourceTurn, type, index);
+      if (!source || !referencedKeys.has(key)) continue;
+      if (!sources.has(key)) sources.set(key, source);
+      else if (sources.get(key)?.url !== source.url) sources.set(key, null);
+    }
+    return sources;
+  }
+
+  function projectCitations(message, body, includeSources) {
+    const sources = citedSources(message, body);
+    const links = includeSources ? new Map() : null;
+    const text = body.replace(citationMarker, (marker, turn, type, index) => {
+      const source = sources.get(`turn${turn}${type}${index}`);
+      if (!source) return marker;
+      if (links && links.size < 24 && !links.has(source.url)) links.set(source.url, source);
+      const href = source.url.replaceAll('(', '%28').replaceAll(')', '%29');
+      return `[${source.label}](${href})`;
+    });
+    return { text, ...(links ? { sources: [...links.values()] } : {}) };
+  }
+
+  const fileButton = /<button\b[^<>]*?\bonClick\s*=\s*\{\s*\(\s*\)\s*=>\s*GenUI\.openUrl\(\s*(["'])(sandbox:\/mnt\/data\/[^"'<>\\\r\n]+)\1\s*\)\s*\}[^<>]*>/g;
+  const fileLink = /(?<![!\\])\[[^\]\n]+\]\((sandbox:\/mnt\/data\/[^\s()<>]+|<sandbox:\/mnt\/data\/[^<>\n]+>)\)/g;
+
+  function fileReference(url) {
+    if (!url.startsWith('sandbox:/mnt/data/')) return null;
+    let path;
+    try { path = decodeURIComponent(url.slice('sandbox:'.length)); } catch { return null; }
+    if (!path.startsWith('/mnt/data/') || path.length > 4096 || /[\u0000-\u001f\u007f\\?#]|%[0-9a-f]{2}/i.test(path)
+      || path.split('/').slice(1).some(segment => !segment || segment === '.' || segment === '..')) return null;
+    const name = path.split('/').at(-1);
+    return name.length <= 255 ? { name, path, url } : null;
+  }
+
+  function mapProse(body, project) {
+    // Keep literal examples out of both artifact discovery and card projection.
+    const chunks = [];
+    let start = 0;
+    let fence = null;
+    for (const match of body.matchAll(/^ {0,3}(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm)) {
+      const marker = match[1];
+      if (!fence) {
+        chunks.push(mapInline(body.slice(start, match.index), project));
+        start = match.index;
+        fence = marker;
+      } else if (marker[0] === fence[0] && marker.length >= fence.length && !match[2].trim()) {
+        const end = match.index + match[0].length;
+        chunks.push(body.slice(start, end));
+        start = end;
+        fence = null;
+      }
+    }
+    chunks.push(fence ? body.slice(start) : mapInline(body.slice(start), project));
+    return chunks.join('');
+  }
+
+  function mapInline(body, project) {
+    const chunks = [];
+    let start = 0;
+    for (const code of body.matchAll(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g)) {
+      chunks.push(project(body.slice(start, code.index)), code[0]);
+      start = code.index + code[0].length;
+    }
+    chunks.push(project(body.slice(start)));
+    return chunks.join('');
+  }
+
+  function generatedFiles(body) {
+    const paths = new Map();
+    mapProse(body, prose => {
+      const add = url => {
+        const file = fileReference(url);
+        if (!file) return;
+        if (!paths.has(file.name)) paths.set(file.name, file);
+        else if (paths.get(file.name)?.path !== file.path) paths.set(file.name, null);
+      };
+      const references = [
+        ...[...prose.matchAll(fileLink)].map(match => ({ at: match.index, url: match[1].replace(/^<|>$/g, '') })),
+        ...[...prose.matchAll(fileButton)].map(match => ({ at: match.index, url: match[2] })),
+      ];
+      for (const { url } of references.sort((a, b) => a.at - b.at)) add(url);
+      return '';
+    });
+    return paths;
+  }
+
+  function projectFileCards(body, paths) {
+    return mapProse(body, prose => prose.replace(/<(card|row)\b[^<>]*>[\s\S]*?<\/\1>/g, card => {
+      const actions = [...card.matchAll(fileButton)];
+      if (actions.length !== 1) return card;
+      const file = fileReference(actions[0][2]);
+      if (!file || paths.get(file.name)?.path !== file.path) return card;
+      const content = card.replace(/<button\b[^<>]*>[\s\S]*?<\/button>/g, (button) =>
+        button.startsWith(actions[0][0]) && /^(?:Download|Скачать)$/i.test(
+          button.slice(actions[0][0].length, -'</button>'.length).replace(/<icon\b[^<>]*\/>/g, '').trim(),
+        ) ? '' : button);
+      const caption = content.match(/<caption>([^<>]*)<\/caption>/)?.[1]?.trim() || '';
+      const label = content.replace(/<\/?(?:card|row|col|box)\b[^<>]*>|<icon\b[^<>]*\/>|<caption>[^<>]*<\/caption>/g, '').trim();
+      return [file.name, `**${file.name}**`, ''].includes(label) ? caption : card;
+    }));
+  }
+
+  function uploadId(file) {
+    const id = text(file?.id);
+    return /^file[-_][a-zA-Z0-9_-]{1,120}$/.test(id) ? id : '';
+  }
+
+  function uploadedFiles(message) {
+    const attachments = message.metadata?.attachments;
+    if (!Array.isArray(attachments)) return [];
+    return attachments.slice(0, 100).flatMap((file, attachmentIndex) => {
+      const name = text(file?.name).trim();
+      if (!name || name.length > 255 || /[\u0000-\u001f\u007f]/.test(name)) return [];
+      const mime = text(file.mimeType);
+      return [{ name,
+        ...(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mime) ? { mime } : {}),
+        ...(Number.isSafeInteger(file.size) && file.size >= 0 ? { size: file.size } : {}),
+        ...(uploadId(file) ? { attachmentIndex } : {}),
+      }];
+    });
+  }
+
+  // Hidden context, upload identifiers and signed URLs stay in the browser.
+  function projectHistory(record, conversationId, sourceMessageId = '') {
     if (!conversationId || record?.conversation_id !== conversationId) return null;
     const branch = currentBranch(record);
     if (!branch) return null;
@@ -72,59 +245,159 @@
     for (const { message } of branch.reverse()) {
       if (!message?.id || message.metadata?.is_visually_hidden_from_conversation) continue;
       const role = message.author?.role;
+      if (sourceMessageId && (message.id !== sourceMessageId || !completedAssistant(message))) continue;
       if (role !== 'user' && role !== 'assistant') continue;
       if (message.recipient && message.recipient !== 'all') continue;
       if (role === 'assistant' && ((message.channel && message.channel !== 'final')
         || message.status === 'in_progress' || message.end_turn === false)) continue;
       if (!['text', 'multimodal_text'].includes(message.content?.content_type) || !Array.isArray(message.content.parts)) continue;
-      const body = message.content.parts.filter((part) => typeof part === 'string').join('\n');
-      if (body.trim()) messages.push({ id: String(message.id), role, text: body });
+      let body = message.content.parts.filter((part) => typeof part === 'string').join('\n');
+      const files = role === 'assistant' && !sourceMessageId && completedAssistant(message) ? generatedFiles(body) : null;
+      const historyFiles = files ? [...files.values()].filter(Boolean).map(({ name, url }) => ({ name, url })) : [];
+      const historyAttachments = role === 'user' ? uploadedFiles(message) : [];
+      if (historyFiles.length) body = projectFileCards(body, files);
+      if (body.trim() || historyFiles.length || historyAttachments.length) messages.push({
+        id: String(message.id), role,
+        ...(role === 'assistant' ? projectCitations(message, body, Boolean(sourceMessageId)) : { text: body }),
+        ...(historyFiles.length ? { historyFiles } : {}),
+        ...(historyAttachments.length ? { historyAttachments } : {}),
+      });
     }
     return messages;
   }
 
   async function readHistory(conversationId, deps = {}) {
-    return await read({ conversationId }, undefined, deps, true);
+    return await read({ conversationId, sourceMessageId: deps.sourceMessageId }, undefined, deps, true);
+  }
+
+  function generatedFilePath(record, expected) {
+    if (record?.conversation_id !== expected.conversationId) return '';
+    const message = currentBranch(record)?.find(node => node.message?.id === expected.assistantMessageId)?.message;
+    if (!completedAssistant(message) || message.metadata?.is_visually_hidden_from_conversation
+      || !Array.isArray(message.content?.parts)) return '';
+    const body = message.content.parts.filter(part => typeof part === 'string').join('\n');
+    const file = generatedFiles(body).get(expected.fileName);
+    return file && (!expected.filePath || file.path === expected.filePath) ? file.path : '';
+  }
+
+  function uploadedFileId(record, expected) {
+    if (record?.conversation_id !== expected.conversationId) return '';
+    const message = currentBranch(record)?.find(node => node.message?.id === expected.userMessageId)?.message;
+    if (message?.author?.role !== 'user' || message.metadata?.is_visually_hidden_from_conversation
+      || (message.recipient && message.recipient !== 'all') || !Array.isArray(message.metadata?.attachments)) return '';
+    const file = message.metadata.attachments[expected.attachmentIndex];
+    if (text(file?.name).trim() !== expected.fileName
+      || (expected.fileSize !== undefined && file?.size !== expected.fileSize)) return '';
+    return uploadId(file);
+  }
+
+  async function resolveFileDownload(expected, reference, page, fetchImpl, options) {
+    const uploaded = Number.isInteger(expected.attachmentIndex);
+    const endpoint = uploaded
+      ? new URL(`/backend-api/files/download/${encodeURIComponent(reference)}`, page.origin)
+      : new URL(`/backend-api/conversation/${encodeURIComponent(expected.conversationId)}/interpreter/download`, page.origin);
+    endpoint.searchParams.set('download_intent', uploaded ? 'false' : 'true');
+    if (uploaded) {
+      endpoint.searchParams.set('check_context_scopes_for_conversation_id', expected.conversationId);
+    } else {
+      endpoint.searchParams.set('message_id', expected.assistantMessageId);
+      endpoint.searchParams.set('sandbox_path', reference);
+    }
+    const response = await fetchImpl(endpoint.href, options);
+    if (!response.ok) return { status: 'unavailable', reason: `http_${response.status}` };
+    const payload = await response.json();
+    let download;
+    try { download = new URL(text(payload?.download_url), page.origin); } catch { return { status: 'unavailable', reason: 'unsupported_download' }; }
+    const identity = download.searchParams.getAll(uploaded ? 'id' : 'fn');
+    if (download.origin !== page.origin || download.username || download.password
+      || download.pathname !== '/backend-api/estuary/content' || identity.length !== 1
+      || identity[0] !== (uploaded ? reference : expected.fileName)) {
+      return { status: 'unavailable', reason: 'unsupported_download' };
+    }
+    return { status: 'available', url: download.href };
+  }
+
+  async function readGeneratedFile(assistantMessageId, fileName, deps = {}) {
+    const url = deps.url || location.href;
+    const history = deps.history;
+    const conversationId = history ? history.conversationId
+      : new URL(url).pathname.match(/\/c\/([a-zA-Z0-9_-]{1,128})(?:\/|$)/)?.[1];
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(text(assistantMessageId)) || !text(fileName) || fileName.length > 255) {
+      return { status: 'unavailable', reason: 'missing_identity' };
+    }
+    const requested = history && text(history.reference) ? fileReference(history.reference) : null;
+    if (history && requested?.name !== fileName) return { status: 'unavailable', reason: 'wrong_file_reference' };
+    return await read({ conversationId, assistantMessageId, fileName, filePath: requested?.path }, undefined, deps);
+  }
+
+  async function readUploadedFile({ conversationId, userMessageId, fileName, fileSize, attachmentIndex }, deps = {}) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(text(userMessageId)) || !text(fileName) || fileName.length > 255
+      || !Number.isInteger(attachmentIndex) || attachmentIndex < 0 || attachmentIndex >= 100) {
+      return { status: 'unavailable', reason: 'missing_identity' };
+    }
+    return await read({ conversationId, userMessageId, fileName, fileSize, attachmentIndex }, undefined, deps);
   }
 
   async function read(expected, observedAnswer, deps = {}, history = false) {
+    const fileRead = Boolean(expected?.fileName);
+    const uploaded = Number.isInteger(expected?.attachmentIndex);
     const started = Date.now();
     let stage = 'validate';
     let initialStatus;
     let authRetry = false;
-    const unavailable = (reason) => createResult(expected, 'unavailable', reason, history
-      ? { stage, initialStatus, authRetry, elapsedMs: Date.now() - started } : {});
-    if (!expected?.conversationId || (!history && (!expected.userMessageId || !expected.assistantMessageId))) return unavailable('missing_identity');
+    let fileReferenced = false;
+    const now = deps.now || Date.now;
+    const unavailable = (reason) => createResult(expected, 'unavailable', reason, {
+      ...(history ? { stage, initialStatus, authRetry, elapsedMs: Date.now() - started } : fileRead ? { fileReferenced } : {}),
+      ...(reason === 'http_429' && recordRetryAt > now() ? { rateLimit: { source: 'chatgpt', retryAt: recordRetryAt } } : {}),
+    });
+    if (!expected?.conversationId || (!history && !fileRead && (!expected.userMessageId || !expected.assistantMessageId))) return unavailable('missing_identity');
     const page = new URL(deps.url || location.href);
     if (!['https://chatgpt.com', 'https://chat.openai.com'].includes(page.origin)) return unavailable('unsupported_origin');
     const conversation = page.pathname.match(/\/c\/([^/]+)/)?.[1];
-    if (!history && conversation !== expected.conversationId) return unavailable('page_conversation_changed');
-    if (history && !/^[a-zA-Z0-9_-]{1,128}$/.test(expected.conversationId)) return unavailable('invalid_conversation_id');
+    const crossConversation = history || uploaded || (fileRead && Boolean(expected.filePath));
+    if (!crossConversation && conversation !== expected.conversationId) return unavailable('page_conversation_changed');
+    if (crossConversation && !/^[a-zA-Z0-9_-]{1,128}$/.test(expected.conversationId)) return unavailable('invalid_conversation_id');
+    if (recordRetryAt > now()) {
+      stage = 'rate_limit_backoff';
+      return unavailable('http_429');
+    }
     const fetchImpl = deps.fetch || globalThis.fetch;
     const controller = new AbortController();
     const cancel = () => controller.abort('cancelled');
     deps.signal?.addEventListener('abort', cancel, { once: true });
     if (deps.signal?.aborted) cancel();
-    const timer = setTimeout(() => controller.abort('timeout'), history ? 10_000 : 4000);
+    const timer = setTimeout(() => controller.abort('timeout'), fileRead || (history && !expected.sourceMessageId) ? 10_000 : 4000);
     const options = { method: 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal: controller.signal };
+    let authenticatedOptions = options;
+    const authenticate = async () => {
+      if (recordRetryAt > now()) return false;
+      const session = await fetchImpl(`${page.origin}/api/auth/session`, options);
+      if (recordRateLimit(session, now())) return false;
+      const token = session.ok ? text((await session.json())?.accessToken) : '';
+      if (token) authenticatedOptions = { ...options, headers: { Authorization: `Bearer ${token}` } };
+      return Boolean(token);
+    };
     try {
       const url = `${page.origin}/backend-api/conversation/${encodeURIComponent(expected.conversationId)}`;
       stage = 'conversation_get';
       let response = await fetchImpl(url, options);
       initialStatus = response.status;
-      if (response.status === 401 || (history && [403, 404].includes(response.status))) {
+      if (recordRateLimit(response, now())) return unavailable('http_429');
+      if (response.status === 401 || ((history || fileRead) && [403, 404].includes(response.status))) {
         // A cookie-only request may look like a missing conversation. Try
         // the existing authenticated read once; never forward credentials.
         stage = 'auth_session';
-        const session = await fetchImpl(`${page.origin}/api/auth/session`, options);
-        const token = session.ok ? text((await session.json())?.accessToken) : '';
-        if (!token) {
+        if (!(await authenticate())) {
+          if (recordRetryAt > now()) return unavailable('http_429');
           if (!history) return unavailable('authentication_unavailable');
           return { ...unavailable(`http_${initialStatus}`), initialStatus, authRetry: 'unavailable' };
         }
+        if (recordRetryAt > now()) return unavailable('http_429');
         authRetry = true;
         stage = 'authenticated_conversation_get';
-        response = await fetchImpl(url, { ...options, headers: { Authorization: `Bearer ${token}` } });
+        response = await fetchImpl(url, authenticatedOptions);
+        if (recordRateLimit(response, now())) return unavailable('http_429');
       }
       if (!response.ok) return history
         ? { ...unavailable(`http_${response.status}`), initialStatus, authRetry }
@@ -132,8 +405,21 @@
       stage = 'record_json';
       const record = await response.json();
       if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
+      if (fileRead) {
+        const reference = uploaded ? uploadedFileId(record, expected) : generatedFilePath(record, expected);
+        if (!reference) return { status: 'not_referenced' };
+        fileReferenced = true;
+        let result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions);
+        if (authenticatedOptions === options && ['http_401', 'http_403', 'http_404'].includes(result.reason)) {
+          const authenticated = await authenticate();
+          if (recordRetryAt > now()) return unavailable('http_429');
+          if (authenticated) result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions);
+        }
+        if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
+        return { ...result, fileReferenced };
+      }
       if (history) {
-        const messages = projectHistory(record, expected.conversationId);
+        const messages = projectHistory(record, expected.conversationId, expected.sourceMessageId);
         if (!messages) return unavailable('unsupported_record');
         if (JSON.stringify(messages).length > 500_000) return unavailable('history_too_large');
         const branch = currentBranch(record);
@@ -154,5 +440,7 @@
     }
   }
 
-  globalThis.ChatGptConversationReconciliation = Object.freeze({ createResult, reconcile, read, readHistory, projectHistory });
+  globalThis.ChatGptConversationReconciliation = Object.freeze({
+    createResult, reconcile, read, readHistory, projectHistory, readGeneratedFile, readUploadedFile,
+  });
 })();

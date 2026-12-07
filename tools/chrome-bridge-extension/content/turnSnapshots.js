@@ -378,7 +378,7 @@ function readVisibleHistory() {
     if (!text?.trim()) continue;
     // Anonymous presentation nodes can be shown in this one snapshot but
     // are not request anchors and are never used to reconcile live turns.
-    const key = turnKey(turn);
+    const key = turnDom.assistantMessageId(finalNode) || turnKey(turn);
     messages.push({ id: key ? `${role}:${key}` : `visible:${index}`, role, text });
   }
   return messages;
@@ -796,14 +796,15 @@ function unknownTurnTestIds(turn) {
     .slice(0, 40);
 }
 
-function isCodeBlockChromeElement(element) {
-  if (!element || element.closest?.('pre') || element.querySelector?.('pre')) return false;
+function isCodeBlockChromeElement(element, responseRoot) {
+  if (!element || element === responseRoot || element.closest?.('pre') || element.querySelector?.('pre')) return false;
   const tag = element.tagName?.toLowerCase?.() || '';
   if (/^(?:p|h[1-6]|li|blockquote|table|thead|tbody|tr|td|th)$/.test(tag)
     || element.closest?.('p, h1, h2, h3, h4, h5, h6, li, blockquote, table')) return false;
   let wrapper = element.parentElement;
   let targetPre = null;
-  for (let depth = 0; wrapper && depth < 8; depth += 1, wrapper = wrapper.parentElement) {
+  // A code block in the adjacent tool output does not own any final-answer chrome.
+  for (let depth = 0; wrapper && wrapper !== responseRoot && depth < 8; depth += 1, wrapper = wrapper.parentElement) {
     const blocks = Array.from(wrapper.querySelectorAll?.('pre') || []);
     if (blocks.length === 1) { targetPre = blocks[0]; break; }
     if (blocks.length > 1 || wrapper.matches?.('.markdown, [class*="MarkdownRoot"]')) break;
@@ -825,11 +826,11 @@ function isCodeBlockChromeElement(element) {
 function extractFinalAnswer(finalNode, excludedRoots = []) {
   if (!finalNode) return { answer: '', format: 'none', responseBlocks: [], codeBlocks: [], codeBlockDiagnostics: [], parserAudit: null };
   const exclusions = (Array.isArray(excludedRoots) ? excludedRoots : []).filter(Boolean);
+  const interfaceSelector = 'button, [role="button"], [data-testid*="turn-action" i], [role="group"][aria-label*="action" i]';
   const isExcluded = (element) => Boolean(
     exclusions.some((root) => root === element || root.contains?.(element))
-    || element?.matches?.('button, [role="button"], [data-testid="copy-turn-action-button"], [data-testid*="turn-action" i]')
-    || element?.closest?.('[data-testid*="turn-action" i], [role="group"][aria-label*="action" i]')
-    || isCodeBlockChromeElement(element)
+    || finalNode.contains?.(element?.closest?.(interfaceSelector) || null)
+    || isCodeBlockChromeElement(element, finalNode)
   );
   const hasMarkdown = Boolean(finalNode.matches?.('.markdown, [class*="MarkdownRoot"]')
     || finalNode.querySelector?.('.markdown, [class*="MarkdownRoot"]'));
@@ -850,6 +851,11 @@ function extractFinalAnswer(finalNode, excludedRoots = []) {
     parserPasses.get(root),
   ));
   const parserAudit = mergeParserAudits(rootAudits);
+  if (parserAudit && Array.from(finalNode.querySelectorAll(
+    '[data-testid="webpage-citation-pill"], span[role="button"][aria-haspopup="dialog"][aria-expanded][data-state]',
+  )).some(element => isVisible(element) && (
+    element.matches('[data-testid="webpage-citation-pill"]') || element.querySelector('[role="presentation"] img')
+  ))) parserAudit.hasCitationControls = true;
   const passMetrics = roots
     .map((root) => globalThis.ChatGptResponseParserCore?.parserPassMetrics?.(parserPasses.get(root)))
     .filter(Boolean);
@@ -1009,7 +1015,7 @@ function readAssistantNodeSnapshot(node, meta = {}) {
     turnIndex: meta.turnIndex ?? -1,
     userTurnKey: meta.userTurnKey || '',
     candidateIndex: meta.candidateIndex ?? 0,
-    messageId: finalNode?.getAttribute?.('data-message-id') || finalNode?.getAttribute?.('data-response-body') || '',
+    messageId: turnDom.assistantMessageId(finalNode),
     modelSlug: finalNode?.getAttribute?.('data-message-model-slug') || '',
     phase,
     stopVisible,
@@ -1051,6 +1057,7 @@ function readAssistantNodeSnapshot(node, meta = {}) {
       readRecentAssistantSnapshots,
       readVisibleHistory,
       readOlderVisibleHistory,
+      extractFinalAnswer,
       readAssistantSnapshot,
       responseActionBarVisible,
       readAssistantNodeSnapshot,

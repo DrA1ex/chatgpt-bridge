@@ -145,11 +145,13 @@ test('composer steering observes the real send control without relying on hidden
 
 
 
-test('steer readiness never accepts Send while Stop is still visible', async () => {
+async function exerciseSteerControl({ finishAt = '' } = {}) {
   const { sandbox } = await bootstrapExtensionContentRuntime();
   let mutationCallback = null;
   let stopVisible = true;
-  let resolved = false;
+  let responseFinished = false;
+  let submissions = 0;
+  let ready = false;
   let now = 1_000;
   let nextTimerId = 1;
   const timers = new Map();
@@ -178,6 +180,7 @@ test('steer readiness never accepts Send while Stop is still visible', async () 
       if (name === 'aria-label') return 'Send prompt';
       return null;
     },
+    click() { submissions += 1; },
   };
   const stopButton = {
     disabled: false,
@@ -220,27 +223,64 @@ test('steer readiness never accepts Send while Stop is still visible', async () 
   };
   sandbox.document.querySelectorAll = (selector) => selector.includes('#prompt-textarea[contenteditable]') ? [composer] : [];
 
+  const earlierAssistant = { key: 'finished-earlier', querySelectorAll: () => [] };
+  const currentAssistant = { key: 'current-assistant', querySelectorAll: () => [] };
   const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
     CONFIG: { steerSubmitReadyTimeoutMs: 5_000 },
+    getTurnNodes: () => [earlierAssistant, currentAssistant],
+    turnKey: (turn) => turn.key,
+    responseActionBarVisible: (turn) => turn === earlierAssistant || (turn === currentAssistant && responseFinished),
   }));
-  const pending = commands.waitForSteerSubmitButton({ requestId: 'steer-transition', options: {} });
-  pending.then(() => { resolved = true; }, () => {});
+  const request = { requestId: 'steer-transition', assistantTurnKey: currentAssistant.key, options: {} };
+  const pending = commands.waitForSteerSubmitButton(request);
+  pending.then(() => { ready = true; }, () => {});
   await Promise.resolve();
 
   mutationCallback([{ type: 'attributes' }]);
   await Promise.resolve();
-  assert.equal(resolved, false);
+  assert.equal(ready, false);
 
   stopVisible = false;
   mutationCallback([{ type: 'childList' }]);
 
   const settleTimer = Array.from(timers.values()).find((timer) => timer.active && timer.delayMs === 350);
   assert.ok(settleTimer, 'expected the 350ms steering stability timer');
+  if (finishAt === 'settle') responseFinished = true;
   now += 350;
   settleTimer.callback();
 
-  const ready = await pending;
-  assert.equal(ready.button, sendButton);
+  function isClosed(error) {
+    return error.code === 'STEER_WINDOW_CLOSED' && error.provenNotExecuted === true;
+  }
+  if (finishAt === 'settle') {
+    await assert.rejects(pending, isClosed);
+    assert.equal(submissions, 0);
+    return;
+  }
+
+  const control = await pending;
+  assert.equal(control.button, sendButton);
+  const submit = () => commands.submitComposer(composer, request, { kind: 'steer', button: control.button });
+  if (finishAt === 'submit') {
+    responseFinished = true;
+    assert.throws(submit, isClosed);
+    assert.equal(submissions, 0);
+    return;
+  }
+  assert.equal(submit(), 'button');
+  assert.equal(submissions, 1);
+}
+
+test('steering waits while Stop coexists with Send and clicks Send once after Stop goes away', async () => {
+  await exerciseSteerControl();
+});
+
+test('steering refuses a visible Send if the anchored response finishes during control settling', async () => {
+  await exerciseSteerControl({ finishAt: 'settle' });
+});
+
+test('steering checks the anchored response again just before the click', async () => {
+  await exerciseSteerControl({ finishAt: 'submit' });
 });
 
 test('modern plaintext-only composer and visible chat surface satisfy initial page readiness', async () => {
@@ -452,6 +492,35 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
     onSubmissionBoundary: () => { dispatched = true; },
   }), error => error.code === 'COMPOSER_TEXT_CHANGED' && error.provenNotExecuted === true);
   assert.equal(dispatched, false);
+});
+
+test('composer submission accepts rendered padding before a Markdown URL with matching DOM text', async () => {
+  const { sandbox } = await bootstrapExtensionContentRuntime();
+  const url = 'https://chatgpt.com/space/file/libfile_fixture';
+  const prompt = `Open [this file](${url}).`;
+  const composer = {
+    nodeType: 1,
+    tagName: 'DIV',
+    isContentEditable: true,
+    isConnected: true,
+    innerText: `Open [this file]( ${url}).`,
+    textContent: prompt,
+    getAttribute(name) { return name === 'contenteditable' ? 'true' : null; },
+    closest() { return null; },
+  };
+  sandbox.document.querySelectorAll = (selector) => selector.includes('#prompt-textarea[contenteditable]') ? [composer] : [];
+  const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies());
+  let submitted = 0;
+  const options = { expectedText: prompt, button: { getAttribute: () => 'Send', click() { submitted += 1; } } };
+  const request = { requestId: 'url-padding' };
+
+  assert.equal(commands.submitComposer(composer, request, options), 'button');
+  composer.textContent = prompt.replace('libfile_fixture', 'libfile_different');
+  assert.throws(() => commands.submitComposer(composer, request, options), { code: 'COMPOSER_TEXT_CHANGED' });
+  composer.textContent = prompt;
+  composer.innerText = composer.innerText.replace('libfile_fixture', 'libfile_different');
+  assert.throws(() => commands.submitComposer(composer, request, options), { code: 'COMPOSER_TEXT_CHANGED' });
+  assert.equal(submitted, 1);
 });
 
 test('steer acknowledgement uses a longer bounded proof window than an ordinary prompt', async () => {

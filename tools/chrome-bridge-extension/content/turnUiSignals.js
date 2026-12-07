@@ -24,10 +24,7 @@
         // only a rendered action after the answer, never the user footer
         // or a copy button belonging to a code block inside the answer.
         return Array.from(container.querySelectorAll('[data-testid="copy-turn-action-button"], .turn-action-controls button'))
-          .some(button => isVisible(button) && !turnDom.excluded(button)
-            && !answer.contains?.(button)
-            && turnDom.role(turnDom.owner(button)) !== 'user'
-            && Boolean(answer.compareDocumentPosition?.(button) & 4));
+          .some(button => isVisible(button) && turnDom.isResponseFooterAction(answer, button));
       }
       const copy = Array.from(turn.querySelectorAll('[data-testid="copy-turn-action-button"]')).find(isVisible);
       if (copy) return true;

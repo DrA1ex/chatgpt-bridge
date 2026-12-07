@@ -9,9 +9,11 @@ import WebSocket, { WebSocketServer } from 'ws';
 import {
   artifactIdentity,
   artifactsFromItem,
+  artifactDownloadLinks,
   diagnosticPreview,
   historicalReasoningSteps,
   isUiActionText,
+  keepManualBrowserTab,
   mergeItemsById,
   recoveredArtifactItems,
   reconcileArtifactItems,
@@ -39,6 +41,13 @@ async function waitFor(predicate, timeoutMs = 2_000) {
   }
   throw new Error('Timed out waiting for Codex chat UI test state');
 }
+
+test('tab polling releases a disconnected manual selection when all tabs have closed and the turn is idle', () => {
+  assert.equal(keepManualBrowserTab('old-tab', [], false), false);
+  assert.equal(keepManualBrowserTab('old-tab', [], true), true);
+  assert.equal(keepManualBrowserTab('old-tab', undefined, false), true);
+  assert.equal(keepManualBrowserTab('old-tab', [{ id: 'other-tab' }], false), true);
+});
 
 test('historical reasoning keeps canonical sequence and filters ChatGPT action labels', () => {
   const items = [
@@ -120,8 +129,20 @@ test('Node launcher keeps API_TOKEN server-side while proxying Codex RPC and art
       res.end('{"ok":true,"clients":[]}');
       return;
     }
-    if (req.url === '/artifacts/history-image/download') {
+    if (req.url === '/files/file_seed/download') {
       assert.equal(req.headers.authorization, `Bearer ${apiToken}`);
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="seed.txt"' });
+      res.end('stored attachment');
+      return;
+    }
+    if (req.url === '/artifacts/history-image/download?sourceClientId=extension%3Atab%3A1'
+      || req.url === '/artifacts/download-csv/download?stored=1') {
+      assert.equal(req.headers.authorization, `Bearer ${apiToken}`);
+      if (req.url.includes('stored=1')) {
+        res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="weather.csv"' });
+        res.end('dawn,1\n');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'image/png' });
       res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
       return;
@@ -154,9 +175,23 @@ test('Node launcher keeps API_TOKEN server-side while proxying Codex RPC and art
   assert.equal(bootstrap.tokenLoaded, true);
   assert.doesNotMatch(JSON.stringify(bootstrap), new RegExp(apiToken));
 
-  const image = await fetch(`${runtime.url}artifact/history-image?inline=1`, { headers: { cookie } });
+  const mathModule = await fetch(`${runtime.url}vendor/katex.mjs`);
+  assert.equal(mathModule.status, 200);
+  assert.match(mathModule.headers.get('content-type'), /javascript/);
+  assert.match(await mathModule.text(), /renderToString/);
+
+  const image = await fetch(`${runtime.url}artifact/history-image?inline=1&sourceClientId=extension%3Atab%3A1`, { headers: { cookie } });
   assert.equal(image.status, 200);
   assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(image.headers.get('content-disposition'), 'inline');
+  const download = await fetch(`${runtime.url}artifact/download-csv?inline=1&stored=1`, { headers: { cookie } });
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('content-disposition'), /^attachment;.*weather\.csv/);
+  const upload = await fetch(`${runtime.url}attachment/file_seed`, { headers: { cookie } });
+  assert.equal(upload.status, 200);
+  assert.match(upload.headers.get('content-disposition'), /attachment; filename="seed\.txt"/);
+  assert.equal(await upload.text(), 'stored attachment');
+  assert.equal(await download.text(), 'dawn,1\n');
 
   const browser = new WebSocket(bootstrap.wsUrl, { headers: { cookie } });
   const browserResponses = [];
@@ -256,4 +291,90 @@ test('chat bubbles display encoded SVG and raster images without enabling raw do
     assert.doesNotMatch(rendered, /<(?:svg|iframe|object|embed)|(?:src|href)="data:text\/html/);
   }
   assert.doesNotMatch(renderMarkdown('`![Diagram](' + svg + ')`'), /<img/);
+});
+
+test('Markdown keeps nested lists, resolves exact artifacts, and opens Library and Space links in ChatGPT', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const artifact = { id: 'weather-csv', phase: 'READY', url: 'sandbox:/mnt/data/weather.csv' };
+  const spaceFile = '/space/file/libfile_fixture';
+  const source = [
+    '3. Parent', '   - Child', '4. Second',
+    '', '[Generated CSV](sandbox:/mnt/data/weather.csv)', '[Library](/library)',
+    `[Open CSV in Space](${spaceFile})`,
+  ].join('\n');
+  const html = renderMarkdown(source, { resolveLink: artifactDownloadLinks([artifact, { ...artifact, id: 'stale-preview', url: spaceFile }]) });
+  assert.match(html, /<ol start="3"><li>Parent<ul><li>Child<\/li><\/ul><\/li><li>Second<\/li><\/ol>/);
+  assert.match(html, /href="\/artifact\/weather-csv\?download=1"/);
+  assert.match(html, /href="https:\/\/chatgpt\.com\/library"/);
+  assert.ok(html.includes(`href="https://chatgpt.com${spaceFile}"`));
+  assert.doesNotMatch(html, /\/artifact\/stale-preview/);
+  const selectedTab = artifactDownloadLinks([artifact], file => `/artifact/${file.id}?download=1&sourceClientId=extension%3Atab%3A1`);
+  assert.match(renderMarkdown(source, { resolveLink: selectedTab }), /download=1&amp;sourceClientId=extension%3Atab%3A1/);
+  const ambiguous = artifactDownloadLinks([artifact, { ...artifact, id: 'different-csv' }]);
+  assert.equal(ambiguous(artifact.url), '');
+  assert.equal(artifactDownloadLinks([{ ...artifact, phase: 'MATERIALIZING' }])(artifact.url), '');
+});
+
+test('Markdown keeps code indentation and position within an answer with lists and tables', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const source = [
+    '## Update sequence', '', '**World update**', '', '    PHASE_A', '',
+    '\tPHASE_B → PHASE_C', '', '| Phase | Result |', '| --- | --- |', '| A | Ready |', '',
+    '3. Apply the update:', '', '   ````text', '     route < active && state', '   ```', '   ````', '',
+    '   Continue after code.', '4. Verify the result.', '', '## Summary', '',
+    '>     quoted_code', '', 'Ordinary prose', '    continuation', '',
+    '   ~~~text', '     two spaces  ', '   ~~~', '',
+    '- ```text', '  started but still streaming',
+  ].join('\n');
+  const html = renderMarkdown(source);
+  assert.match(html, /<strong>World update<\/strong><\/p>\n<pre><code>PHASE_A\n\nPHASE_B → PHASE_C<\/code><\/pre>\n<div class="md-table">/);
+  assert.match(html, /<ol start="3"><li>Apply the update:<pre><code>  route &lt; active &amp;&amp; state\n```<\/code><\/pre>\n<p>Continue after code\.<\/p><\/li><li>Verify the result\.<\/li><\/ol>/);
+  assert.match(html, /<h2>Summary<\/h2>\n<blockquote><pre><code>quoted_code<\/code><\/pre><\/blockquote>/);
+  assert.match(html, /<p>Ordinary prose<br>    continuation<\/p>/);
+  assert.match(html, /<pre><code>  two spaces  <\/code><\/pre>/);
+  assert.match(html, /<li><pre><code>started but still streaming<\/code><\/pre><\/li>/);
+});
+
+test('literal list markers in ChatGPT paragraphs survive the WebUI Markdown round trip', async () => {
+  const { parseAssistantFixture } = await import('./helpers/offlineChatDom.js');
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const { answer } = await parseAssistantFixture(`
+    <article data-testid="conversation-turn-2">
+      <div data-message-author-role="assistant" data-message-id="assistant-fixture">
+        <div class="markdown"><p>- Parent</p><p>3. Plain <strong>paragraph</strong></p><ul><li>Child</li></ul></div>
+      </div>
+    </article>`);
+  assert.equal(renderMarkdown(answer), '<p>- Parent</p>\n<p>3. Plain <strong>paragraph</strong></p>\n<ul><li>Child</li></ul>');
+});
+
+test('ChatGPT formulas and checkbox states reach WebUI without flattening math or changing literal markers', async () => {
+  const { parseAssistantFixture } = await import('./helpers/offlineChatDom.js');
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const { default: katex } = await import('katex');
+  const source = await fs.readFile('test/fixtures/chat-dom/captured/response-with-math-and-checklist/01-final.html', 'utf8');
+  const { answer } = await parseAssistantFixture(source);
+  const render = value => renderMarkdown(value, { renderMath: katex.renderToString });
+  const html = render(answer);
+  assert.equal((html.match(/<math /g) || []).length, 2);
+  assert.match(html, /<mfrac><mi>a<\/mi><mi>b<\/mi><\/mfrac>/);
+  assert.match(html, /<math [^>]+display="block">.*<msubsup>.*<mfrac><mn>1<\/mn><mn>3<\/mn><\/mfrac>/);
+  assert.match(html, /<input type="checkbox" disabled checked aria-label="Complete"> Done/);
+  assert.match(html, /<input type="checkbox" disabled aria-label="Incomplete"> Pending/);
+  assert.match(html, /<li>\[x\] Literal marker<\/li>/);
+  assert.ok(html.includes('<code>$12.00</code>, while the other prices are $15 and $20.'));
+  assert.doesNotMatch(render(String.raw`\(\href{https://example.com}{external}\)`), /href="https:/);
+  assert.doesNotMatch(render('`' + String.raw`\(x^2\)` + '`'), /<math /);
+  assert.match(render(String.raw`\[` + '\n# Visible heading'), /<h1>Visible heading<\/h1>/);
+});
+
+test('CSV previews handle quoted fields and cap the amount displayed', async () => {
+  const { csvPreview, readPreview } = await import('../tools/codex-chat-ui/file-preview.js');
+  const csv = 'type,notes\r\n"cirrus","high, thin"\r\n"stratus","has ""layers""\nnext line"\r\n';
+  assert.deepEqual(csvPreview(csv), {
+    rows: [['type', 'notes'], ['cirrus', 'high, thin'], ['stratus', 'has "layers"\nnext line']],
+    truncated: false,
+  });
+  const preview = await readPreview(new Response('x'.repeat(70_000)));
+  assert.equal(preview.text.length, 64 * 1024);
+  assert.equal(preview.truncated, true);
 });

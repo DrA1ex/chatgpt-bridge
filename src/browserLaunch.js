@@ -13,6 +13,15 @@ export function safeChatGptUrl(value = 'https://chatgpt.com/') {
   return parsed.toString();
 }
 
+export function isChatGptLibraryUrl(value = '') {
+  try {
+    const url = new URL(value);
+    return CHATGPT_ORIGINS.has(url.origin) && /^\/(?:library|space)(?:\/|$)/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function safeBridgeServerUrl(value = '') {
   const parsed = new URL(String(value || ''));
   const hostname = parsed.hostname.toLowerCase();

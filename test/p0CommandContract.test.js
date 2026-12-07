@@ -14,6 +14,7 @@ import {
   handlePayload,
 } from '../tools/chrome-bridge-extension/background/portRouter.js';
 import { handleServerEnvelope } from '../tools/chrome-bridge-extension/background/serverEnvelopeRouter.js';
+import { reconcileSettledDownload } from '../tools/chrome-bridge-extension/background/standaloneCommandRecovery.js';
 
 function memoryStorage() {
   const values = new Map();
@@ -292,6 +293,54 @@ test('a completed persisted download capture proves artifact.fetch success after
   }
 });
 
+test('a download completed after reattachment settles the artifact command without waiting for another DOM observation', async () => {
+  const h = harness(149);
+  try {
+    await initialize(h);
+    const commandId = 'outstanding-csv';
+    await handleServerEnvelope({
+      ...h,
+      envelope: commandEnvelope('artifact.fetch', commandId, 1, {
+        artifact: { id: 'weather-csv', name: 'weather.csv' },
+        preconditions: { commandType: 'artifact.fetch', artifactId: 'weather-csv', expectedName: 'weather.csv' },
+      }),
+    });
+    const capture = { scope: 'standalone', commandId, captureId: 'browser-csv', downloadId: 83 };
+    for (const status of [DownloadStatus.PLANNED, DownloadStatus.ARMED, DownloadStatus.BOUND]) {
+      const outcome = await h.backgroundState.transition(h.state.tabId, {
+        type: 'download.transition', status, ...capture, contentEpoch: h.state.contentEpoch,
+      });
+      assert.equal(outcome.accepted, true, outcome.reason);
+    }
+
+    h.state.contentEpoch = 'content-after-navigation';
+    await initialize(h);
+    await handlePayload(h, null, h.state, { type: 'hello', url: 'https://chatgpt.com/c/conversation-p0' });
+    assert.equal((await h.backgroundState.read(h.state.tabId)).commands[commandId].status, 'dispatched');
+
+    const completed = await h.backgroundState.transition(h.state.tabId, {
+      type: 'download.transition', status: DownloadStatus.COMPLETED, ...capture, contentEpoch: h.state.contentEpoch,
+      result: { name: 'weather.csv', mime: 'text/csv', filePath: '/tmp/weather.csv', size: 31, downloadId: 83 },
+    });
+    assert.equal(completed.accepted, true, completed.reason);
+    await reconcileSettledDownload(h, { ...h.state, contentEpoch: 'content-p0' }, commandId);
+    assert.equal((await h.backgroundState.read(h.state.tabId)).commands[commandId].status, 'dispatched');
+    await reconcileSettledDownload(h, h.state, commandId);
+    await reconcileSettledDownload(h, h.state, commandId);
+
+    const runtime = await h.backgroundState.read(h.state.tabId);
+    assert.equal(runtime.commands[commandId].status, 'succeeded');
+    const terminal = runtime.outbox.filter(entry => entry.commandId === commandId
+      && entry.messageType === ExtensionMessageType.COMMAND_RESULT);
+    assert.equal(terminal.length, 1);
+    assert.equal(terminal[0].body.artifactId, 'weather-csv');
+    assert.equal(terminal[0].body.downloadId, 83);
+    assert.equal(terminal[0].body.reconciliationEvidence.captureId, 'browser-csv');
+  } finally {
+    h.restore();
+  }
+});
+
 test('content executor cannot begin a terminal path for an effect absent from durable background state', async () => {
   const h = harness(145);
   try {
@@ -326,6 +375,9 @@ test('every standalone browser write has an explicit reload recovery class', () 
     'sessions.new': 'typed_uncertainty',
     'sessions.select': 'observation',
     'sessions.delete': 'typed_uncertainty',
+    'response.regenerate': 'typed_uncertainty',
+    'user_message.edit': 'typed_uncertainty',
+    'conversation.version.read': 'typed_uncertainty',
     'browser.tab.open': 'typed_uncertainty',
     'browser.tab.close': 'typed_uncertainty',
     'browser.tab.close-owned': 'typed_uncertainty',
@@ -413,6 +465,9 @@ test('tab reload is proved only by a changed persisted content epoch', async () 
 
 for (const scenario of [
   { type: 'sessions.new', payload: {} },
+  { type: 'response.regenerate', payload: { sessionId: 'native-chat', userMessageId: 'native-user', assistantMessageId: 'native-reply' } },
+  { type: 'user_message.edit', payload: { sessionId: 'native-chat', userMessageId: 'native-user', message: 'A new version' } },
+  { type: 'conversation.version.read', payload: { sessionId: 'native-chat', userMessageId: 'native-user', index: 2 } },
   { type: 'browser.tab.open', payload: {} },
   { type: 'browser.tab.close', payload: {} },
   { type: 'browser.tab.close-owned', payload: {} },
@@ -532,6 +587,9 @@ const standaloneWriteFixtures = Object.freeze([
   ['sessions.new', {}],
   ['sessions.select', { sessionId: 'conversation-target', preconditions: { commandType: 'sessions.select', conversationId: 'conversation-target' } }],
   ['sessions.delete', { sessionId: 'conversation-target', expectedUrl: 'https://chatgpt.com/c/conversation-target', preconditions: { commandType: 'sessions.delete', conversationId: 'conversation-target' } }],
+  ['response.regenerate', { sessionId: 'native-chat', userMessageId: 'native-user', assistantMessageId: 'native-reply' }],
+  ['user_message.edit', { sessionId: 'native-chat', userMessageId: 'native-user', message: 'A new version' }],
+  ['conversation.version.read', { sessionId: 'native-chat', userMessageId: 'native-user', index: 2 }],
   ['browser.tab.open', {}],
   ['browser.tab.close', {}],
   ['browser.tab.close-owned', {}],
@@ -631,7 +689,7 @@ test('duplicate physical delivery of every standalone write dispatches one logic
 });
 
 
-test('direct image reads run during an active request lease while UI downloads remain blocked', async () => {
+test('direct image and historical file reads run during a request lease while UI downloads remain blocked', async () => {
   const h = harness(151);
   try {
     await initialize(h);
@@ -644,11 +702,20 @@ test('direct image reads run during an active request lease while UI downloads r
     assert.equal(runtime.commands['image-read'].scope, 'standalone');
     assert.equal(runtime.lease.requestId, lease.requestId);
     assert.ok(h.posted.some((message) => message.type === 'server.message' && message.payload.commandId === 'image-read'));
-    await handleServerEnvelope({ ...h, envelope: commandEnvelope('artifact.fetch', 'ui-download', 2, { artifact }) });
+    const historical = { id: 'file', kind: 'file', name: 'test.csv', url: 'sandbox:/mnt/data/test.csv',
+      historySource: { sessionId: 'old-session', messageId: 'assistant-id' },
+    };
+    await handleServerEnvelope({ ...h, envelope: commandEnvelope('artifact.history.read', 'history-read', 2, { artifact: historical }) });
+    runtime = await h.backgroundState.read(h.state.tabId);
+    assert.equal(runtime.commands['history-read'].status, 'dispatched');
+    assert.equal(runtime.lease.requestId, lease.requestId);
+    assert.ok(h.posted.some((message) => message.type === 'server.message' && message.payload.commandId === 'history-read'));
+    await handleServerEnvelope({ ...h, envelope: commandEnvelope('artifact.fetch', 'ui-download', 3, { artifact }) });
     runtime = await h.backgroundState.read(h.state.tabId);
     const rejected = runtime.outbox.find((entry) => entry.commandId === 'ui-download' && entry.messageType === ExtensionMessageType.COMMAND_REJECTED);
     assert.equal(rejected.body.code, 'BROWSER_TAB_LEASED');
     assert.equal(runtime.lease.requestId, lease.requestId);
-    assert.throws(() => commandEnvelope('artifact.image.read', 'action-image', 3, { artifact: { id: 'action', kind: 'action' } }), /direct image URL|requires an image/);
+    assert.throws(() => commandEnvelope('artifact.image.read', 'action-image', 4, { artifact: { id: 'action', kind: 'action' } }), /direct image URL|requires an image/);
+    assert.throws(() => commandEnvelope('artifact.history.read', 'wrong-url', 5, { artifact: { ...historical, url: 'https://example.test/test.csv' } }), /sandbox file reference/);
   } finally { h.restore(); }
 });

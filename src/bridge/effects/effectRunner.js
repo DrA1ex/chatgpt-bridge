@@ -129,6 +129,7 @@ export class EffectRunner {
           code: String(error?.code || 'EFFECT_FAILED'),
           message: String(error?.message || error || 'Effect failed'),
           retryable: Boolean(error?.retryable),
+          ...(error?.cancelled === true ? { provenNotExecuted: true } : {}),
           evidence: error?.evidence || null,
         });
     }

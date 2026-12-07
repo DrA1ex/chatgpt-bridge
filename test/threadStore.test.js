@@ -79,6 +79,61 @@ test('CodexRpcServer supports initialize and thread/create', async () => {
   assert.match(created.result.thread.id, /^thread_/);
 });
 
+test('Codex RPC opens a source-bound tab, sends a new chat, and records only confirmed steering', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-rpc-chat-'));
+  const metadataStore = new MetadataStore(dir);
+  let allowCompletion;
+  const finish = new Promise(resolve => { allowCompletion = resolve; });
+  let recordSubmission;
+  const submitted = new Promise(resolve => { recordSubmission = resolve; });
+  const actions = [];
+  const bridge = {
+    async openBrowserTab(options) {
+      actions.push(options);
+      return { tabId: 7, client: { id: 'tab-test', launchToken: 'internal' } };
+    },
+    async sendRequest(request) {
+      recordSubmission(request);
+      await finish;
+      return { answer: 'Confirmed', artifacts: [], session: { id: 'session-new' } };
+    },
+    async steerRequest(turnId, message) {
+      if (message === 'rejected') throw new Error('Browser did not confirm the correction');
+      actions.push([turnId, message]);
+    },
+  };
+  const turnManager = new TurnManager({ bridge, metadataStore, resultResolver: {
+    async resolve() { return { type: 'text', text: 'Confirmed' }; },
+  } });
+  const fileStore = { async get() { return { name: 'weather.txt', mime: 'text/plain', size: 12, path: '/private/file' }; } };
+  const server = new CodexRpcServer({ turnManager, bridge, metadataStore, fileStore });
+  const rpc = (method, params) => server.handleMessage({ id: 1, method, params }, { trusted: true });
+
+  const tab = await rpc('browser/tabs/open', { sourceClientId: 'original-tab' });
+  assert.deepEqual(tab.result, { sourceClientId: 'tab-test', browserTabId: 7 });
+  assert.deepEqual(actions.shift(), { sourceClientId: 'original-tab', allowSystemFallback: true, active: false });
+  const { result: { turn } } = await rpc('turn/start', {
+    message: 'New chat', newSession: true, autoOpenTab: true, attachments: ['weather-upload'],
+  });
+  try {
+    const request = await submitted;
+    assert.equal(request.newSession, true);
+    assert.equal(request.autoOpenTab, true);
+    assert.equal(request.sessionId, '');
+    assert.match((await rpc('turn/steer', { turnId: turn.id, message: 'rejected' })).error.message, /did not confirm/);
+    assert.equal((await rpc('turn/steer', { turnId: turn.id, message: 'Use metric units' })).result.item.type, 'steering_message');
+    assert.deepEqual(actions, [[turn.id, 'Use metric units']]);
+    const { result } = await rpc('turn/get', { turnId: turn.id, view: 'chat' });
+    assert.deepEqual(result.items.find(item => item.type === 'user_message').attachments,
+      [{ fileId: 'weather-upload', name: 'weather.txt', mime: 'text/plain', size: 12 }]);
+    assert.deepEqual(result.items.filter(item => item.type === 'steering_message').map(item => item.content.text),
+      ['Use metric units']);
+  } finally {
+    allowCompletion();
+    await waitForTurnStatus(turnManager, turn.id);
+  }
+});
+
 test('CodexRpcServer reconciles historical artifacts only from the thread session tab', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-rpc-reconcile-'));
   const metadataStore = new MetadataStore(dir);
@@ -193,6 +248,50 @@ test('TurnManager preserves structured response blocks and multiple reasoning ph
   assert.equal(message.content.format, 'markdown');
 });
 
+test('TurnManager publishes the exact completed message sources without delaying turn completion', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-turn-sources-'));
+  const metadataStore = new MetadataStore(dir);
+  const bridge = fakeBridge();
+  const send = bridge.sendRequest;
+  bridge.sendRequest = async (...args) => ({
+    ...await send(...args),
+    parserAudit: { hasCitationControls: true }, messageId: 'native-assistant', sourceClientId: 'source-tab',
+  });
+  let releaseHistory;
+  const historyReady = new Promise(resolve => { releaseHistory = resolve; });
+  const sources = [{ label: 'First source', url: 'https://example.com/source' }];
+  bridge.readConversationHistory = async (sessionId, options) => {
+    assert.equal(sessionId, 'session_test');
+    assert.deepEqual(options, { sourceClientId: 'source-tab', sourceMessageId: 'native-assistant', background: true });
+    await historyReady;
+    return { status: 'available', source: 'conversation-record', conversationId: sessionId, messages: [
+      { id: 'unrelated', role: 'assistant', sources: [{ label: 'Other', url: 'https://example.org' }] },
+      { id: 'native-assistant', role: 'assistant', sources },
+    ] };
+  };
+  const manager = new TurnManager({ bridge, metadataStore, resultResolver: {
+    async resolve(_job, response) { return { type: 'text', text: response.answer }; },
+  } });
+  const { id: threadId } = await manager.createThread();
+  const { turn } = await manager.startTurn({ threadId, input: 'Show sources' });
+  await waitForTurnStatus(manager, turn.id, 'completed');
+  const before = (await manager.getItems({ turnId: turn.id })).find(item => item.type === 'agent_message');
+  assert.equal(before.content.sources, undefined);
+  const published = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Missing sources notification')), 1500);
+    const check = ({ method, params }) => {
+      if (method !== 'item/agentMessage/sources') return;
+      clearTimeout(timer);
+      manager.off('notification', check);
+      resolve(params);
+    };
+    manager.on('notification', check);
+  });
+  releaseHistory();
+  assert.equal((await published).itemId, before.id);
+  assert.deepEqual((await metadataStore.getItem(before.id)).content, { ...before.content, sources });
+});
+
 test('TurnManager serializes rapid answer snapshots into one agent message', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-turn-answer-race-'));
   const metadataStore = new MetadataStore(dir);
@@ -276,6 +375,46 @@ test('attaching an existing chat imports its history once and sends follow-ups t
   const after = await call('thread/get', { threadId, includeItems: true });
   assert.deepEqual(after.result.items.filter(item => ['user_message', 'agent_message'].includes(item.type)).map(item => item.content.text), ['Earlier question', 'Earlier answer', 'Follow up', 'answer']);
   assert.deepEqual(calls, [['history', 'session_test', 'tab'], ['send', 'session_test']]);
+});
+
+test('imported history keeps same-name files with their respective answers', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-history-files-'));
+  const metadataStore = new MetadataStore(dir);
+  const descriptors = new Map();
+  const historyFiles = [{ name: 'result.csv', url: 'sandbox:/mnt/data/result.csv' }];
+  const historyAttachments = [{ name: 'seed.txt', size: 12, mime: 'text/plain', attachmentIndex: 0 }];
+  const bridge = {
+    ...fakeBridge(),
+    health: () => ({ clients: [{ id: 'tab', session: { id: 'session_test' } }] }),
+    async listSessions() { return [{ id: 'session_test', title: 'Existing chat' }]; },
+    async readConversationHistory() {
+      return { status: 'available', source: 'conversation-record', messages: [
+        { id: 'u1', role: 'user', text: '', historyAttachments },
+        { id: 'a1', role: 'assistant', text: 'First file', historyFiles },
+        { id: 'u2', role: 'user', text: 'Again' },
+        { id: 'a2', role: 'assistant', text: 'Second file', historyFiles },
+      ] };
+    },
+    registerObservedArtifacts(files) { for (const file of files) descriptors.set(file.id, file); },
+  };
+  const manager = new TurnManager({ bridge, metadataStore, resultResolver: {} });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  const attached = await call('thread/attach', { sessionId: 'session_test', sourceClientId: 'tab' });
+  const params = { threadId: attached.result.thread.id, includeItems: true, view: 'chat' };
+  const { result: { items } } = await call('thread/get', params);
+  assert.deepEqual(items.map(item => item.type), ['user_message', 'agent_message', 'artifact', 'user_message', 'agent_message', 'artifact']);
+  const [upload] = items[0].attachments;
+  assert.deepEqual(upload, { name: 'seed.txt', size: 12, mime: 'text/plain', artifactId: upload.artifactId });
+  assert.match(upload.artifactId, /^history_upload_/);
+  assert.equal(items[2].turnId, items[1].turnId);
+  assert.equal(items[5].turnId, items[4].turnId);
+  assert.notEqual(items[2].artifactId, items[5].artifactId);
+  assert.deepEqual([...descriptors.values()].map(file => file.historySource), [
+    { sessionId: 'session_test', messageId: 'u1', attachmentIndex: 0 },
+    { sessionId: 'session_test', messageId: 'a1' }, { sessionId: 'session_test', messageId: 'a2' },
+  ]);
+  assert.deepEqual((await call('thread/get', params)).result.items, items);
 });
 
 test('history fallback navigates only an idle tab and refreshes only the imported prefix', async () => {
@@ -450,6 +589,190 @@ test('canonical refresh replaces obsolete six-message DOM import, retains local 
   assert.equal(after.historyLive, null);
   assert.equal(messages.find(item => item.content.text === 'Updated final answer').turnId, started.result.turn.id);
   assert.deepEqual(await manager.getItems({ turnId: started.result.turn.id }), original);
+});
+
+test('ChatGPT history rate limits preserve saved messages and report when the tab can retry', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-rate-limited-history-'));
+  const metadataStore = new MetadataStore(dir);
+  const rateLimit = { source: 'chatgpt', retryAt: Date.now() + 30_000 };
+  const browserRateLimit = { ...rateLimit, sourceClientId: 'tab' };
+  const messages = [
+    { id: 'user', role: 'user', text: 'Saved question' },
+    { id: 'assistant', role: 'assistant', text: 'Saved answer' },
+  ];
+  let history = { source: 'visible-dom', status: 'available', partial: true, messages };
+  const bridge = {
+    ...fakeBridge(),
+    health: () => ({ clients: [{ id: 'tab', session: { id: 'saved' } }] }),
+    async listSessions() { return [{ id: 'saved', title: 'Saved chat' }, { id: 'another', title: 'Another chat' }]; },
+    async readConversationHistory() { return history; },
+    async selectSession() { assert.fail('rate-limited history should not navigate the tab'); },
+  };
+  const manager = new TurnManager({ bridge, metadataStore, resultResolver: {} });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  const attached = await call('thread/attach', { sessionId: 'saved', sourceClientId: 'tab' });
+  const threadId = attached.result.thread.id;
+  const readThread = async () => (await call('thread/get', { threadId, includeItems: true })).result;
+  const original = await readThread();
+  history = { ...history, messages: [messages[1]], rateLimit, reason: 'http_429' };
+  const visible = await call('thread/history/refresh', { threadId, background: true });
+  assert.deepEqual(visible.result.rateLimit, browserRateLimit);
+  assert.equal(visible.result.refreshed, false);
+  assert.deepEqual(await readThread(), original);
+
+  history = { source: 'conversation-record', status: 'unavailable', reason: 'http_429', rateLimit };
+  const unavailable = await call('thread/history/refresh', { threadId });
+  assert.deepEqual(unavailable.result.rateLimit, browserRateLimit);
+  assert.equal(unavailable.result.refreshed, false);
+  assert.deepEqual(await readThread(), original);
+  const another = await call('thread/attach', { sessionId: 'another', sourceClientId: 'tab' });
+  assert.equal(another.error.code, 'CHATGPT_RATE_LIMIT');
+  assert.deepEqual(another.error.data.rateLimit, browserRateLimit);
+
+  history = { source: 'conversation-record', status: 'available', messages: [...messages,
+    { id: 'new', role: 'user', text: 'New question' },
+  ] };
+  const resumed = await call('thread/history/refresh', { threadId });
+  assert.equal(resumed.result.refreshed, true);
+  assert.equal(resumed.result.rateLimit, undefined);
+  assert.deepEqual((await readThread()).items.map(item => item.content.text), ['Saved question', 'Saved answer', 'New question']);
+});
+
+test('regeneration streams the same prompt from the exact tab before fetching the final branch', async () => {
+  const { ExistingChatConnector } = await import('../src/turn/existingChatConnector.js');
+  const user = { id: 'f53a2a3a-6bfb-435a-831d-a64210d61121', role: 'user', text: 'Write a guide' };
+  const original = { id: 'af38aadf-4baa-401c-a8ea-d39723701a27', role: 'assistant', text: 'Original guide' };
+  const replacement = { id: '889cd778-08c4-4649-b54b-c3839a5a584d', role: 'assistant', text: 'New guide' };
+  let thread = { id: 'thread', sessionId: 'native-session', metadata: {} };
+  let reads = 0;
+  let dispatched = 0;
+  const client = { id: 'tab', session: { id: thread.sessionId } };
+  const connector = new ExistingChatConnector({
+    bridge: {
+      health: () => ({ clients: [client] }),
+      async readConversationHistory() {
+        const answer = reads++ ? replacement : original;
+        return { source: 'conversation-record', status: 'available', messages: [user, answer], completedAssistantIds: [answer.id] };
+      },
+      async regenerateResponse(params, options) {
+        assert.deepEqual(params, { sessionId: thread.sessionId, userMessageId: user.id, assistantMessageId: original.id });
+        assert.equal(options.sourceClientId, client.id);
+        dispatched++;
+      },
+    },
+    metadataStore: {
+      async getThread() { return thread; },
+      async listTurns() { return []; },
+      async updateThread(_threadId, change) { thread = { ...thread, ...change }; return thread; },
+    },
+  });
+  await connector.regenerate({ threadId: thread.id, assistantMessageId: original.id, sourceClientId: client.id });
+  assert.equal(dispatched, 1);
+  client.tabObservation = {
+    conversationId: thread.sessionId, turn: { userKey: user.id, messageId: replacement.id },
+    observedAt: Date.now(), generation: { state: 'active' },
+    output: { state: 'streaming', answer: 'First words' },
+  };
+  await connector.refresh({ threadId: thread.id, background: true });
+  assert.equal(reads, 1);
+  const live = await connector.historyView(thread, []);
+  assert.ok(live.historyLive.regenerating);
+  assert.deepEqual(live.items.map(item => [item.status, item.content.text]), [
+    ['completed', user.text], ['in_progress', 'First words'],
+  ]);
+  client.tabObservation.generation = { state: 'stopped' };
+  await connector.refresh({ threadId: thread.id, background: true });
+  const final = await connector.historyView(thread, []);
+  assert.equal(reads, 2);
+  assert.equal(final.historyLive, null);
+  assert.deepEqual(final.items.map(item => item.content.sourceMessageId), [user.id, replacement.id]);
+});
+
+test('editing an earlier native message streams its new branch and preserves the previous local executions', async () => {
+  const { ExistingChatConnector } = await import('../src/turn/existingChatConnector.js');
+  const native = (number, role, text) => ({ id: `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`, role, text });
+  const prefix = [native(1, 'user', 'Introduce the guide'), native(2, 'assistant', 'Introduction')];
+  const oldSuffix = [native(3, 'user', 'Write an amber guide'), native(4, 'assistant', 'Amber guide'),
+    native(5, 'user', 'Give a second example'), native(6, 'assistant', 'Second example')];
+  const oldBranch = [...prefix, ...oldSuffix];
+  const edited = native(7, 'user', 'Write a golden guide');
+  const replacement = native(8, 'assistant', 'Golden guide');
+  let thread = { id: 'thread', sessionId: 'native-session', metadata: {} };
+  const source = { id: 'source', session: { id: thread.sessionId } };
+  const otherSource = { id: 'other', session: { id: thread.sessionId } };
+  const asRecord = messages => ({ source: 'conversation-record', status: 'available', messages,
+    completedAssistantIds: messages.filter(item => item.role === 'assistant').map(item => item.id) });
+  let history = { source: 'visible-dom', status: 'available', partial: true, reason: 'http_429',
+    messages: [{ ...prefix[0], id: 'visible:0' }, ...oldBranch.map(item => ({ ...item, id: `${item.role}:${item.id}` }))],
+  };
+  let reads = 0;
+  let writes = 0;
+  const connector = new ExistingChatConnector({
+    bridge: {
+      health: () => ({ clients: [source, otherSource] }),
+      async readConversationHistory(sessionId, options) {
+        assert.equal(sessionId, thread.sessionId);
+        assert.equal(options.sourceClientId, source.id);
+        reads++;
+        return history;
+      },
+      async editUserMessage(params, options) {
+        assert.deepEqual(params, { sessionId: thread.sessionId, userMessageId: oldSuffix[0].id, message: edited.text });
+        assert.equal(options.sourceClientId, source.id);
+        writes++;
+        return { replacementUserMessageId: edited.id };
+      },
+    },
+    metadataStore: {
+      async getThread() { return thread; },
+      async listTurns() { return []; },
+      async updateThread(_threadId, change) { thread = { ...thread, ...change }; return thread; },
+    },
+  });
+  const localItems = oldBranch.map((message, index) => ({
+    id: `local-${index}`, threadId: thread.id, turnId: `turn-${Math.floor(index / 2)}`,
+    type: message.role === 'user' ? 'user_message' : 'agent_message', status: 'completed',
+    content: { text: message.text, ...(message.role === 'assistant'
+      ? { sourceMessageId: message.id, sourceUserMessageId: oldBranch[index - 1].id } : {}) },
+  }));
+  const savedExecutions = structuredClone(localItems);
+  const extra = { id: 'unsent', threadId: thread.id, turnId: 'no-native-turn', type: 'user_message', delivery: { state: 'not_sent' }, content: { text: 'Not submitted' } };
+  const view = () => connector.historyView(thread, [...localItems, extra]);
+  await connector.editUserMessage({ threadId: thread.id, sourceClientId: source.id, userMessageId: oldSuffix[0].id, message: edited.text });
+  assert.equal(writes, 1);
+  assert.ok(connector.isBranchChanging(thread.id));
+  const observation = {
+    conversationId: thread.sessionId, turn: { userKey: edited.id, messageId: replacement.id },
+    observedAt: Date.now(), generation: { state: 'active' }, output: { state: 'streaming', answer: 'First golden words' },
+  };
+  otherSource.tabObservation = observation;
+  assert.deepEqual((await view()).items.map(item => item.content.text), [prefix[0].text, prefix[1].text, edited.text, 'Not submitted']);
+  source.tabObservation = observation;
+  await connector.refresh({ threadId: thread.id, background: true });
+  assert.equal(reads, 1);
+  const live = await view();
+  assert.equal(live.historyLive.editing, true);
+  assert.deepEqual(live.items.map(item => item.content.text), [prefix[0].text, prefix[1].text, edited.text, 'First golden words', 'Not submitted']);
+  assert.equal(live.items.find(item => item.content.sourceMessageId === replacement.id).status, 'in_progress');
+
+  source.tabObservation = { ...observation, generation: { state: 'stopped' }, output: { state: 'final', answer: replacement.text } };
+  history = asRecord(oldBranch);
+  assert.equal((await connector.refresh({ threadId: thread.id, background: true })).refreshed, false, 'a stale record must not restore the superseded visible branch');
+  const rateLimit = { source: 'chatgpt', retryAt: Date.now() + 30_000 };
+  history = { source: 'visible-dom', status: 'unavailable', reason: 'http_429', rateLimit };
+  const settled = await connector.refresh({ threadId: thread.id, background: true });
+  assert.equal(settled.refreshed, true);
+  assert.deepEqual(settled.rateLimit, { ...rateLimit, sourceClientId: source.id });
+  assert.equal((await view()).historyLive, null);
+  assert.equal(thread.metadata.importedHistory.partial, true);
+  assert.deepEqual((await view()).items.map(item => item.content.text), [prefix[0].text, prefix[1].text, edited.text, replacement.text, 'Not submitted']);
+  assert.deepEqual(localItems, savedExecutions);
+
+  history = asRecord(oldBranch);
+  await connector.refresh({ threadId: thread.id, sourceClientId: source.id, background: true });
+  assert.deepEqual((await view()).items.map(item => item.content.text), [...oldBranch.map(item => item.text), 'Not submitted']);
+  assert.deepEqual(localItems, savedExecutions);
 });
 
 

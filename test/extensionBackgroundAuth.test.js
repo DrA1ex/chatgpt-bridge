@@ -269,6 +269,7 @@ test('extension persists the E2E launch token before navigating the new ChatGPT 
   });
 
   const port = makePort();
+  port.sender.tab.windowId = 29;
   context.chrome.runtime.onConnect.emit(port);
   port.onMessage.emit({
     type: 'bridge.tab.open',
@@ -281,6 +282,7 @@ test('extension persists the E2E launch token before navigating the new ChatGPT 
 
   assert.deepEqual(tabCalls.map((call) => call.type), ['tabs.create', 'storage.set', 'tabs.update']);
   assert.equal(tabCalls[0].options.url, 'about:blank');
+  assert.equal(tabCalls[0].options.windowId, 29);
   assert.equal(tabCalls[1].values['chatgptBridgeLaunchedTab:42'].launchToken, 'token-before-navigation');
   assert.equal(tabCalls[2].options.url, 'https://chatgpt.com/');
   assert.deepEqual(JSON.parse(JSON.stringify(port.messages.at(-1))), {

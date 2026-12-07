@@ -128,10 +128,8 @@
       }
     }
 
-    // The current ChatGPT intelligence picker exposes exactly three ordered
-    // tiers. This positional fallback is deliberately bounded to that shape;
-    // unfamiliar menus are preserved with a stable opaque id instead of being
-    // guessed as a known effort.
+    // Legacy radio menus have three ordered tiers. Keep unfamiliar menus
+    // opaque rather than guessing their choices by position.
     if (Number(total) === 3 && Number(index) >= 0 && Number(index) < 3) {
       return ['instant', 'medium', 'high'][Number(index)];
     }
@@ -164,13 +162,19 @@
     });
   }
 
-  function resolveEffortSliderOptions(currentLabel = '', tickCount = 0) {
-    if ((Number(tickCount) || 0) !== 3) return { efforts: [], current: null };
+  function resolveEffortSliderOptions(currentLabel = '', tickCount = 0, selectedIndex = undefined) {
+    const count = Number(tickCount);
+    if (count !== 3 && count !== 4) return { efforts: [], current: null };
     const ids = ['instant', 'medium', 'high'];
-    const currentId = normalizeText(currentLabel).split('\n')
+    const labels = ['Instant', 'Medium', 'High'];
+    if (count === 4) {
+      ids.push('xhigh');
+      labels.push('Extra High');
+    }
+    const currentId = ids[selectedIndex] || normalizeText(currentLabel).split('\n')
       .map((label) => canonicalEffortId(label))
       .find((id) => ['instant', 'low', 'medium', 'high', 'xhigh', 'auto'].includes(id)) || '';
-    const efforts = normalizeIntelligenceOptions('effort', ['Instant', 'Medium', 'High'].map((label, index) => ({
+    const efforts = normalizeIntelligenceOptions('effort', labels.map((label, index) => ({
       label,
       rawText: label,
       selected: ids[index] === currentId,
@@ -178,6 +182,10 @@
     return { efforts, current: efforts.find((option) => option.selected) || null };
   }
   function intelligenceOptionMatches(option = {}, desired = '') {
+    if (option.kind === 'effort') {
+      const desiredId = canonicalEffortId(desired);
+      if (!desiredId.startsWith('effort-')) return option.id === desiredId;
+    }
     const wanted = normalizeComparable(desired).replace(/[\s_.-]+/g, '');
     if (!wanted) return false;
     const values = [option?.id, option?.value, option?.label, option?.rawText]

@@ -213,13 +213,21 @@
         const session = getCurrentSession();
         if (payload.historySessionId) {
           const sessionId = String(payload.historySessionId);
+          const sourceMessageId = typeof payload.historyMessageId === 'string' ? payload.historyMessageId : '';
+          if (sourceMessageId && (session.id !== sessionId || !/^[a-zA-Z0-9_-]{1,128}$/.test(sourceMessageId))) {
+            throw new Error('Requested message sources are not in the current ChatGPT conversation');
+          }
           if (session.id !== sessionId && !collectSessions?.().some((chat) => chat.id === sessionId)) {
             throw new Error('Requested conversation is not visible in this ChatGPT tab');
           }
-          let history = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId);
+          let history = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId });
           const sourceGenerating = Boolean(isGenerating?.());
           const sourceRequestActive = Boolean(getActiveRequest?.());
           const currentSession = getCurrentSession();
+          if (sourceMessageId) {
+            send({ type: 'response.recovered.list', commandId, session: currentSession, candidates: [], history, sourceGenerating, sourceRequestActive });
+            return;
+          }
           // External generation is observational only. A Bridge-owned turn
           // already has its own lifecycle, deltas and artifact pipeline.
           const externalGenerating = currentSession.id === sessionId && session.id === sessionId
@@ -230,13 +238,13 @@
           if (history.status !== 'available' && currentSession.id === sessionId && session.id === sessionId
             && reason !== 'page_conversation_changed' && readVisibleHistory) {
             const canScroll = () => getCurrentSession().id === sessionId && !isGenerating?.() && !getActiveRequest?.();
-            const messages = readOlderVisibleHistory && canScroll() && !payload.historyBackground
+            const messages = readOlderVisibleHistory && canScroll() && !payload.historyBackground && !history.rateLimit
               ? await readOlderVisibleHistory(canScroll) : readVisibleHistory();
             if (getCurrentSession().id !== sessionId) throw new Error('ChatGPT conversation changed during history import');
             if (messages.length && JSON.stringify(messages).length <= 500_000) {
               history = { status: 'available', source: 'visible-dom', conversationId: sessionId,
                 messages, partial: true, reason, initialStatus: history.initialStatus, authRetry: history.authRetry,
-                stage: history.stage, elapsedMs: history.elapsedMs };
+                stage: history.stage, elapsedMs: history.elapsedMs, ...(history.rateLimit ? { rateLimit: history.rateLimit } : {}) };
             }
           }
           if (history.status === 'available' && currentSession.id === sessionId && (sourceGenerating || sourceRequestActive)) history.partial = true;
@@ -254,6 +262,7 @@
             status: history.status, reason, initialStatus: history.initialStatus,
             authRetry: history.authRetry, stage: history.stage, elapsedMs: history.elapsedMs, partial: Boolean(history.partial),
             messageCount: history.messages?.length || 0, sourceGenerating, sourceRequestActive,
+            ...(history.rateLimit ? { rateLimit: history.rateLimit } : {}),
           });
           send({ type: 'response.recovered.list', commandId, session: currentSession, candidates: [], history, sourceGenerating, sourceRequestActive });
           return;

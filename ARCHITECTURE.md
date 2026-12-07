@@ -6,9 +6,9 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 
 Candidate source versions for this checkout (not a deployment claim):
 
-- bridge package: `6.4.1`;
-- extension package: `2.4.15`;
-- content runtime: `4.4.15`;
+- bridge package: `6.5.0`;
+- extension package: `2.9.0`;
+- content runtime: `4.9.0`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
@@ -119,6 +119,9 @@ Standalone writes use command records rather than request `BrowserEffect` owners
 - tab reload is proved only by a changed persisted content epoch;
 - model/effort application is reconciled by a read probe of the current selection;
 - attachment clearing is reconciled only from a known composer root with an empty attachment set;
+- answer regeneration clicks the Retry action on the latest verified reply once. An ambiguous dispatch returns typed uncertainty. A later history read updates the displayed branch while preserving the original local execution records;
+- message editing opens the exact user turn's native editor and submits the verified draft once. The replacement user identity scopes live observation and the final branch, while superseded native IDs keep the previous executions out of the selected transcript;
+- version preview uses the exact user turn's native versions dialog and reads the requested transcript with the same Markdown parser. It closes the dialog it opened and leaves the active transcript and local execution records intact;
 - artifact fetch is reconciled from the persisted `DownloadCapture`;
 - extension reload is reconciled by the maintenance-operation epoch and the ACK of its durable `command.accepted` envelope; startup may use the deployed extension maintenance page when an older protocol-5 runtime cannot persist its terminal result;
 - session creation and browser tab open/close remain non-reconcilable after ambiguous dispatch and settle as typed uncertainty without a second write.

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "source": { "html": "response.html" },
+  "expected": {
+    "answer": "Deimos was discovered by Asaph Hall.\n\nPhobos was discovered later that month.",
+    "format": "markdown",
+    "parserAudit": { "hasCitationControls": true },
+    "artifacts": []
+  }
+}

@@ -4,7 +4,7 @@ Codex WebUI is the bundled browser interface for ChatGPT Bridge. Use it to send 
 
 ![Development preview of Codex WebUI with a Markdown table, CSV download, and a Loop waiting to continue](../assets/codex-webui.png)
 
-The screenshot shows the upcoming composer layout with an English **Attach** button.
+The composer uses an English **Attach** button and displays the selected filenames before sending.
 
 ## Start the WebUI
 
@@ -26,16 +26,20 @@ The launcher reads `API_TOKEN` from `~/.bridge-data/.env` by default. Export `AP
 ## Send a message
 
 1. In the header, select the ChatGPT tab to control. Use **Auto** when one compatible tab is connected.
-2. To start fresh, open a blank ChatGPT tab in Chrome and select it in WebUI, then choose **New chat** in the sidebar. To continue a saved conversation, open its existing thread instead.
-3. If you want to change the model or reasoning effort for this turn, use the selectors under **Advanced / diagnostics**.
-4. Use the file picker next to the composer to attach local files. Type your message and press **Enter** or click **Send**. Use **Shift+Enter** to add a line break.
-5. Follow the streamed response in the conversation. Replies can include Markdown formatting, tables, code, and links. Generated files and images appear as artifact cards. Keep the source tab available until Bridge captures those artifacts.
+2. To start fresh, choose **New chat** in the sidebar. Use **+ Tab** to open and connect a dedicated ChatGPT tab. If no tab is connected, Bridge opens one when you send the first message.
+3. Use the model and reasoning effort selectors next to the composer to see the options available in the selected tab.
+4. Click **Attach** to add local files. Type your message and press **Enter** or click **Send**. Use **Shift+Enter** to add a line break.
+5. Follow the streamed response in the conversation. Replies can include Markdown formatting, tables, code, links, equations, and read-only task lists that show each item's checked state. For answers with web citations, verified links appear under **Sources** when available. Imported messages show those links inline. Generated files and images appear as artifact cards. Keep the source tab available until Bridge captures those artifacts.
 
-If no compatible tab is connected, open ChatGPT in the browser profile with the configured Bridge extension and sign in. See [browser setup](BROWSER_EXTENSION.md#connect).
+Use **Preview** on a CSV or text artifact to inspect its contents in WebUI. **Download** prepares the complete file, then starts the browser download. WebUI reports an error if Bridge cannot retrieve the file from the source tab. Links to files in ChatGPT Library or Space open the original preview in your signed-in browser.
+
+A tab opened by Bridge uses your browser's signed-in ChatGPT session and needs the configured extension. See [browser setup](BROWSER_EXTENSION.md#connect).
+
+If the last ChatGPT tab disconnects while the chat is idle, sending a message can open a tab again automatically. For a chat already connected to a conversation, Bridge opens that conversation.
 
 ## Steer a running answer
 
-You can send a text correction to an active Bridge request using the [HTTP steering endpoint](API.md#steer-a-running-request). In WebUI, use **Stop** to interrupt the response or to end an active Loop.
+While a local turn is running, enter a text correction and click **Steer**. ChatGPT must expose a steering send control during that response. If the steering window closes, WebUI keeps your draft so you can send it as a follow-up. Use **Stop** to interrupt the response or to end an active Loop.
 
 ## Connect an existing ChatGPT chat
 
@@ -45,9 +49,17 @@ You can send a text correction to an active Bridge request using the [HTTP steer
 
 Bridge can usually read the current branch while ChatGPT is generating. If it has to fall back to the rendered page, an idle tab may navigate to the selected chat. Bridge leaves a generating tab in place. History imported from the rendered page can be incomplete because ChatGPT loads older messages on demand.
 
-Use **Refresh history** to update the imported conversation. The selected connected chat refreshes periodically while WebUI is open and there is no local turn running. Background refresh reads the existing conversation in place. Imported history primarily contains message text. Bridge retains its own saved reasoning and artifacts and can recover missing generated images when the matching ChatGPT tab is available.
+Use **Refresh history** to update the imported conversation. The selected connected chat refreshes periodically while WebUI is open and there is no local turn running. Imported history restores generated file cards and available uploads. Each accessible attachment can be downloaded from its message. WebUI also previews text, CSV, and supported images. The first preview or download of an imported file uses a connected ChatGPT tab signed in to an account with access to the conversation. The tab can stay on its current chat. Bridge retains its saved reasoning and artifacts and can recover missing generated images from the matching tab.
+
+If ChatGPT limits history requests from that tab, WebUI shows when refresh can resume. You can still read saved messages while Bridge waits.
 
 If a local prompt is outlined in red, see [Recover a message](#recover-a-message).
+
+With the same conversation open in the connected Chrome tab, use **Regenerate** below the latest completed reply to ask ChatGPT for another answer to the same message. The reply updates in WebUI as ChatGPT generates it.
+
+Use **Edit message** below a sent message to revise its text. Chrome opens the native editor for that message, and WebUI displays the reply in the new branch. To edit an older message whose button is unavailable in Chrome, scroll to that message in the connected tab first.
+
+Use **View versions** below the original prompt to compare earlier edits or regenerated replies. **Previous** and **Next** move through the versions ChatGPT exposes for that message. The preview leaves the active conversation on its current version.
 
 ## Continue a task with Loop
 

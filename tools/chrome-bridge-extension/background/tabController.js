@@ -66,7 +66,8 @@ export function createTabController({
     const connectionServerUrl = connections.get(port)?.serverUrl || '';
     const bridgeServerUrl = safeBridgeServerUrl(options.bridgeServerUrl || connectionServerUrl);
     const active = options.active !== false;
-    const tab = await createTab({ url: 'about:blank', active });
+    const windowId = port?.sender?.tab?.windowId;
+    const tab = await createTab({ url: 'about:blank', active, ...(Number.isInteger(windowId) && windowId >= 0 ? { windowId } : {}) });
     if (!Number.isInteger(tab?.id)) throw new Error('Chrome did not return a tab id for the new ChatGPT tab');
     try {
       // Persist ownership before navigation so a fast content connection cannot

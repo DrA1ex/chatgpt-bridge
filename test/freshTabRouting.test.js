@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserClientCoordinator } from '../src/bridge/coordinator/browserClientCoordinator.js';
+import { publicClientProjection } from '../src/bridge/hub/clientProjection.js';
 import { normalizeOptions } from '../src/bridge/requestState.js';
 import { extractRequestFromOpenAIPayload } from '../src/openaiPayload.js';
 
@@ -83,4 +84,24 @@ test('freshTab implies a new session across native and OpenAI request parsing', 
   const parsed = extractRequestFromOpenAIPayload({ input: 'hello', fresh_tab: true });
   assert.equal(parsed.freshTab, true);
   assert.equal(parsed.newSession, true);
+});
+
+test('a focused ChatGPT Space file preview is not a prompt destination', async () => {
+  const { coordinator, calls } = makeCoordinator();
+  const chat = { id: 'existing-chat', ready: true, url: 'https://chatgpt.com/c/chat' };
+  const file = {
+    id: 'space-preview', ready: true, selected: true, focused: true,
+    url: 'https://chatgpt.com/space/file/libfile_fixture', connectedAt: 0, lastSeenAt: 0,
+  };
+  coordinator.hub.clients = [chat, file];
+  coordinator.hub.activeClient = file;
+
+  assert.equal(publicClientProjection(file).promptPage, false);
+  const existing = await coordinator.resolvePromptClient({ requestId: 'with-chat' });
+  assert.equal(existing.client.id, chat.id);
+
+  coordinator.hub.clients = [file];
+  const opened = await coordinator.resolvePromptClient({ requestId: 'preview-only' }, { newSession: true, autoOpenTab: true });
+  assert.equal(opened.client.id, 'fresh-client');
+  assert.equal(calls.length, 1);
 });

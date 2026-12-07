@@ -373,7 +373,17 @@ test('current three-stop effort slider resolves to stable effort options', async
   assert.equal(state.current?.id, 'high');
   assert.equal(state.efforts.filter((item) => item.selected).length, 1);
   assert.equal(core.resolveEffortSliderOptions('GPT-5.6 Sol\nВысокий', 3).current?.id, 'high');
-  assert.deepEqual(Array.from(core.resolveEffortSliderOptions('High', 4).efforts), []);
+  assert.deepEqual(Array.from(core.resolveEffortSliderOptions('High', 5).efforts), []);
+});
+
+test('four-stop effort slider keeps Extra High distinct from High', async () => {
+  const core = await loadCore();
+  const state = core.resolveEffortSliderOptions('High', 4, 3);
+
+  assert.deepEqual(Array.from(state.efforts, (option) => option.id), ['instant', 'medium', 'high', 'xhigh']);
+  assert.equal(state.current?.id, 'xhigh');
+  assert.equal(core.intelligenceOptionMatches(state.current, 'High'), false);
+  assert.equal(core.intelligenceOptionMatches(state.current, 'очень высокий'), true);
 });
 
 test('current model is resolved from the transient submenu trigger and models keep annotations', async () => {

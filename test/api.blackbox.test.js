@@ -501,9 +501,27 @@ test('Chat, sessions, models, efforts, artifacts and OpenAI-compatible routes wo
     assert.equal(artifacts.response.status, 200);
     assert.equal(artifacts.body.artifacts[0].id, 'artifact_zip');
 
-    const download = await fetch(`${fx.baseUrl}/artifacts/artifact_zip/download`, { headers: { Authorization: `Bearer ${config.apiToken}` } });
+    const artifactUrl = `${fx.baseUrl}/artifacts/artifact_zip/download`;
+    const headers = { Authorization: `Bearer ${config.apiToken}` };
+    const notStored = await fetch(`${artifactUrl}?stored=1`, { headers });
+    assert.equal(notStored.status, 404);
+    await notStored.arrayBuffer();
+
+    const download = await fetch(artifactUrl, { headers });
     assert.equal(download.status, 200);
     assert.equal(await download.text(), 'zipdata');
+
+    fx.bridge.artifacts = [];
+    const stored = await fetch(`${artifactUrl}?stored=1`, { headers });
+    assert.equal(stored.status, 200);
+    assert.match(stored.headers.get('content-disposition'), /out\.zip/);
+    assert.equal(await stored.text(), 'zipdata');
+
+    await fs.unlink((await fx.fileStore.getReadable('artifact_zip')).absolutePath);
+    const missing = await fetch(`${artifactUrl}?stored=1`, { headers });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.has('content-disposition'), false);
+    assert.match((await missing.json()).detail, /no longer available/);
   } finally {
     await fx.close();
   }

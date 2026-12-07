@@ -17,6 +17,7 @@
       isGenerating,
       isPrimaryChatSurfaceElement,
       isVisible,
+      responseActionBarVisible,
       setRequestPhase,
       turnKey,
       turnRole,
@@ -147,6 +148,20 @@ function restoreComposerText(element, value = '') {
   else setComposerTextByPaste(element, text);
 }
 
+function assertSteerWindowOpen(request, stopVisible) {
+  if (stopVisible) return;
+  const roots = finalizationControlRoots(request);
+  const assistant = findTurnByKey(request?.assistantTurnKey);
+  const responseFinished = responseActionBarVisible?.(assistant) && !findSteerControl(roots);
+  if (!findRegenerateButton(roots) && !responseFinished) return;
+  const error = new Error('STEER_WINDOW_CLOSED: ChatGPT completed the response before the correction could be submitted');
+  error.code = 'STEER_WINDOW_CLOSED';
+  error.retryable = false;
+  error.provenNotExecuted = true;
+  error.cancellationEvidence = { source: 'composer', reason: 'response_finalized_before_steer_submit' };
+  throw error;
+}
+
 async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitReadyTimeoutMs(request)) {
   const started = Date.now();
   const target = findComposerRootStrict() || findChatMain() || document.body || document.documentElement;
@@ -191,13 +206,9 @@ async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitR
     const roots = [findComposerRootStrict()].filter(Boolean);
     const button = findSendButton(roots);
     const stopVisible = Boolean(findStopButton(roots));
-    const responseFinalized = Boolean(!stopVisible && findRegenerateButton(finalizationControlRoots(request)));
-    if (responseFinalized) {
-      const error = new Error('STEER_WINDOW_CLOSED: ChatGPT completed the response before a steering send control became available');
-      error.code = 'STEER_WINDOW_CLOSED';
-      error.retryable = false;
-      error.provenNotExecuted = true;
-      error.cancellationEvidence = { source: 'composer', reason: 'response_finalized_before_steer_submit' };
+    try {
+      assertSteerWindowOpen(request, stopVisible);
+    } catch (error) {
       fail(error);
       return;
     }
@@ -291,10 +302,9 @@ async function enterPrompt(message, request, options = {}) {
   const ackTimeoutMs = resolveSubmissionAckTimeoutMs(request, kind);
   const baselineTurnKeys = new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
 
-  // Passive wakes must be proved by a new user turn. A cleared composer alone
-  // is not enough: the modern ChatGPT form can clear itself after a no-op
-  // submit while no message was actually posted.
-  const evidenceOptions = kind === 'passive' ? { requireUserTurn: true } : {};
+  // Passive wakes and steering require a new user turn even if the modern
+  // ChatGPT composer cleared during the click.
+  const evidenceOptions = { requireUserTurn: kind === 'passive' || kind === 'steer' };
   const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, message, null, evidenceOptions);
   if (existingEvidence.confirmed) {
     diagnostic('prompt.submit.already_confirmed', { requestId: request.requestId, kind, ...existingEvidence });
@@ -390,7 +400,10 @@ function submitComposer(composer, request, options = {}) {
     throw error;
   }
   const composerRoot = findComposerRootStrict();
-  const button = options.button || findSendButton([composerRoot].filter(Boolean));
+  const roots = [composerRoot].filter(Boolean);
+  const stopVisible = kind === 'steer' && Boolean(findStopButton(roots));
+  if (kind === 'steer') assertSteerWindowOpen(request, stopVisible);
+  const button = stopVisible ? null : options.button || findSendButton(roots);
   if (button) {
     diagnostic('send_button.found', { requestId: request.requestId, kind, attempt, label: button.getAttribute('aria-label') || button.getAttribute('title') || button.getAttribute('data-testid') || '' });
     options.onSubmissionBoundary?.();
@@ -645,8 +658,17 @@ function clearComposerElement(element) {
 }
 
 function composerMatchesText(element, text) {
+  if (!element) return false;
   const normalize = value => String(value || '').replace(/\s+/g, ' ').trim();
-  return Boolean(element && normalize(composerTextValue(element)) === normalize(text));
+  const expected = normalize(text);
+  const rendered = normalize(composerTextValue(element));
+  if (rendered === expected) return true;
+  if (!element.isContentEditable || normalize(element.textContent) !== expected) return false;
+
+  // The rich editor's inline link widget adds a rendered space between the
+  // opening parenthesis and its URL. The DOM text must still match exactly.
+  const withoutLinkPadding = value => value.replace(/\]\( (?=https?:\/\/)/gi, '](');
+  return withoutLinkPadding(rendered) === withoutLinkPadding(expected);
 }
 
 function buttonSignalText(element) {

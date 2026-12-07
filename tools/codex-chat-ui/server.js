@@ -5,12 +5,14 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { sendWebSocketFrame } from '../../src/runtime/wsSend.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ENV_FILE = path.join(os.homedir(), '.bridge-data', '.env');
+const require = createRequire(import.meta.url);
 
 function expandHome(value = '') {
   return value === '~' ? os.homedir() : value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value;
@@ -61,12 +63,15 @@ function proxyHttp({ bridgePort, apiToken, req, res, upstreamPath, inline = fals
     host: '127.0.0.1', port: bridgePort, path: upstreamPath, method: 'GET',
     headers: { authorization: `Bearer ${apiToken}` }, timeout: timeoutMs,
   }, (response) => {
+    const type = response.headers['content-type'] || 'application/octet-stream';
+    const inlineImage = inline && /^image\/(?:png|jpeg|gif|webp|avif)(?:\s*;|$)/i.test(type);
     const headers = {
-      'content-type': response.headers['content-type'] || 'application/octet-stream',
-      'cache-control': inline ? 'private, max-age=60' : 'no-store',
+      'content-type': type,
+      'cache-control': inlineImage ? 'private, max-age=60' : 'no-store',
+      'x-content-type-options': 'nosniff',
     };
     if (response.headers['content-length']) headers['content-length'] = response.headers['content-length'];
-    if (inline) headers['content-disposition'] = 'inline';
+    if (inlineImage) headers['content-disposition'] = 'inline';
     else if (response.headers['content-disposition']) headers['content-disposition'] = response.headers['content-disposition'];
     res.writeHead(response.statusCode || 502, headers);
     response.pipe(res);
@@ -135,6 +140,7 @@ export async function startCodexChatUi(options = {}) {
   const bridgePort = Number(options.bridgePort ?? 8080);
   const apiToken = String(options.apiToken || '');
   if (!apiToken) throw new Error('API_TOKEN is required');
+  const mathRenderer = fs.readFileSync(require.resolve('katex/dist/katex.mjs'));
   const session = crypto.randomBytes(32).toString('base64url');
   const wss = new WebSocketServer({ noServer: true });
   const peers = new Set();
@@ -148,15 +154,22 @@ export async function startCodexChatUi(options = {}) {
         'content-security-policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
       });
     }
-    if (['/ui-core.js', '/markdown.js'].includes(url.pathname)) return send(res, 200, 'text/javascript; charset=utf-8', fs.readFileSync(path.join(ROOT, url.pathname.slice(1))));
+    if (['/ui-core.js', '/markdown.js', '/file-preview.js'].includes(url.pathname)) return send(res, 200, 'text/javascript; charset=utf-8', fs.readFileSync(path.join(ROOT, url.pathname.slice(1))));
+    if (url.pathname === '/vendor/katex.mjs') return send(res, 200, 'text/javascript; charset=utf-8', mathRenderer);
     if (url.pathname === '/favicon.ico') return send(res, 204, 'image/x-icon', Buffer.alloc(0));
     if (cookieValue(req, 'bridge_ui_session') !== session) return send(res, 403, 'application/json; charset=utf-8', '{"ok":false,"error":"invalid UI session"}');
     if (url.pathname === '/bootstrap') return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, wsUrl: `ws://${host}:${server.address().port}/codex/ws`, bridgePort, tokenLoaded: true }));
     if (url.pathname === '/setup/status') return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: '/setup/status', timeoutMs: 3_000 });
+    const attachment = url.pathname.match(/^\/attachment\/(file_[a-zA-Z0-9_-]{1,180})$/);
+    if (attachment) return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: `/files/${attachment[1]}/download` });
     if (url.pathname.startsWith('/artifact/')) {
       const artifactId = decodeURIComponent(url.pathname.slice('/artifact/'.length));
       if (!artifactId || artifactId.length > 200 || !/^[a-zA-Z0-9_-]+$/.test(artifactId)) return send(res, 400, 'text/plain; charset=utf-8', 'Invalid artifact id\n');
-      return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: `/artifacts/${encodeURIComponent(artifactId)}/download`, inline: url.searchParams.has('inline') });
+      const params = new URLSearchParams();
+      if (url.searchParams.get('stored') === '1') params.set('stored', '1');
+      else if (url.searchParams.has('sourceClientId')) params.set('sourceClientId', url.searchParams.get('sourceClientId'));
+      const query = params.size ? `?${params}` : '';
+      return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: `/artifacts/${encodeURIComponent(artifactId)}/download${query}`, inline: url.searchParams.has('inline') });
     }
     return send(res, 404, 'text/plain; charset=utf-8', 'Not found\n');
   });

@@ -103,6 +103,142 @@ test('endpoint failure, schema drift and absent identities degrade to unavailabl
   assert.equal(calls, 0);
 });
 
+test('a generated download button resolves through its exact assistant record and interpreter file', async () => {
+  const { readGeneratedFile } = globalThis.ChatGptConversationReconciliation;
+  const data = record();
+  const message = data.mapping['assistant-node'].message;
+  message.content.parts = ['<row><button onClick={()=>GenUI.openUrl("sandbox:/mnt/data/test%20sheet.csv")} variant="outline"><icon name="download"/> Download</button></row>'];
+  const calls = [];
+  const file = 'https://chatgpt.com/backend-api/estuary/content?fn=test+sheet.csv&sig=EXAMPLE';
+  const result = await readGeneratedFile('assistant', 'test sheet.csv', { url, fetch: async (target, options) => {
+    calls.push({ target, options });
+    if (calls.length === 1) return new Response('', { status: 404 });
+    if (calls.length === 2) return Response.json({ accessToken: 'PRIVATE_TOKEN' });
+    if (calls.length === 3) return Response.json(data);
+    return Response.json({ download_url: file });
+  } });
+  assert.deepEqual(result, { status: 'available', url: file, fileReferenced: true });
+  assert.equal(calls.length, 4);
+  const endpoint = new URL(calls.at(-1).target);
+  assert.equal(endpoint.pathname, '/backend-api/conversation/conversation/interpreter/download');
+  assert.deepEqual(Object.fromEntries(endpoint.searchParams), {
+    download_intent: 'true', message_id: 'assistant', sandbox_path: '/mnt/data/test sheet.csv',
+  });
+  assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer PRIVATE_TOKEN');
+  assert.ok(calls.every(call => new URL(call.target).origin === 'https://chatgpt.com' && call.options.redirect === 'error'));
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TOKEN|GenUI/);
+});
+
+test('generated downloads fail closed for unmatched messages, ambiguous paths, and untrusted URLs', async () => {
+  const { readGeneratedFile } = globalThis.ChatGptConversationReconciliation;
+  const data = record();
+  const message = data.mapping['assistant-node'].message;
+  const button = path => `<button onClick={() => GenUI.openUrl("sandbox:${path}")}>Download</button>`;
+  for (const [id, parts] of [
+    ['other', [button('/mnt/data/result.csv')]],
+    ['assistant', [button('/mnt/data/%2e%2e/result.csv')]],
+    ['assistant', [button('/mnt/data/first/result.csv'), button('/mnt/data/second/result.csv')]],
+  ]) {
+    message.content.parts = parts;
+    let calls = 0;
+    const result = await readGeneratedFile(id, 'result.csv', { url, fetch: async () => {
+      calls++;
+      return Response.json(data);
+    } });
+    assert.equal(result.status, 'not_referenced');
+    assert.equal(calls, 1);
+  }
+  message.content.parts = [button('/mnt/data/result.csv')];
+  for (const resolvedUrl of [
+    'https://example.net/backend-api/estuary/content?fn=result.csv',
+    'https://chatgpt.com/backend-api/estuary/content?fn=another.csv',
+    'https://user@chatgpt.com/backend-api/estuary/content?fn=result.csv',
+  ]) {
+    const result = await readGeneratedFile('assistant', 'result.csv', { url, fetch: async target => Response.json(
+      target.includes('/interpreter/') ? { download_url: resolvedUrl } : data,
+    ) });
+    assert.deepEqual(result, { status: 'unavailable', reason: 'unsupported_download', fileReferenced: true });
+  }
+});
+
+test('imported history preserves file cards and upload labels while keeping code examples literal', async () => {
+  const data = record();
+  const user = data.mapping['user-node'].message;
+  user.content = { content_type: 'multimodal_text', parts: [{ asset_pointer: 'private' }] };
+  user.metadata = { attachments: [{ id: 'file_private-fixture', name: 'seed.txt', mimeType: 'text/plain', size: 12 }] };
+  const button = '<button onClick={()=>GenUI.openUrl("sandbox:/mnt/data/card.csv")} variant="outline">Download</button>';
+  const markdown = '[Data](sandbox:/mnt/data/report%20data.csv)';
+  const code = '`[Example](sandbox:/mnt/data/inline.csv)`\n\n```jsx\n' + button.replace('card.csv', 'literal.csv') + '\n```';
+  data.mapping['assistant-node'].message.content.parts = [
+    `Summary\n\n<card gap={2}><row><col>**card.csv** <caption>CSV file</caption></col>${button}</row></card>\n\n${markdown}\n\n${code}`,
+  ];
+  const { projectHistory, readGeneratedFile } = globalThis.ChatGptConversationReconciliation;
+  assert.deepEqual(projectHistory(data, 'conversation'), [
+    { id: 'user', role: 'user', text: '', historyAttachments: [{ name: 'seed.txt', mime: 'text/plain', size: 12, attachmentIndex: 0 }] },
+    { id: 'assistant', role: 'assistant', text: `Summary\n\nCSV file\n\n${markdown}\n\n${code}`,
+      historyFiles: [{ name: 'card.csv', url: 'sandbox:/mnt/data/card.csv' },
+        { name: 'report data.csv', url: 'sandbox:/mnt/data/report%20data.csv' }] },
+  ]);
+  const download = 'https://chatgpt.com/backend-api/estuary/content?fn=report+data.csv';
+  const history = { conversationId: 'conversation', reference: 'sandbox:/mnt/data/report%20data.csv' };
+  const options = { url: 'https://chatgpt.com/c/other', history, fetch: async target => {
+    const request = new URL(target);
+    if (!request.pathname.endsWith('/interpreter/download')) {
+      assert.equal(request.pathname, '/backend-api/conversation/conversation');
+      return Response.json(data);
+    }
+    assert.equal(request.pathname, '/backend-api/conversation/conversation/interpreter/download');
+    assert.equal(request.searchParams.get('message_id'), 'assistant');
+    assert.equal(request.searchParams.get('sandbox_path'), '/mnt/data/report data.csv');
+    return Response.json({ download_url: download });
+  } };
+  assert.equal((await readGeneratedFile('assistant', 'report data.csv', options)).url, download);
+  assert.equal((await readGeneratedFile('assistant', 'report data.csv', { ...options,
+    history: { ...history, reference: 'sandbox:/mnt/data/other/report%20data.csv' },
+  })).status, 'not_referenced');
+  let requests = 0;
+  const wrongConversation = await readGeneratedFile('assistant', 'report data.csv', { ...options, fetch: async () => {
+    requests++;
+    return Response.json({ ...data, conversation_id: 'other' });
+  } });
+  assert.equal(wrongConversation.status, 'not_referenced');
+  assert.equal(requests, 1);
+});
+
+test('historical upload download proves the exact user attachment and scopes its signed URL', async () => {
+  const { readUploadedFile } = globalThis.ChatGptConversationReconciliation;
+  const data = record();
+  data.mapping['user-node'].message.metadata = { attachments: [
+    { id: 'file_first', name: 'seed.txt', size: 10 },
+    { id: 'file_original', name: 'seed.txt', size: 12 },
+  ] };
+  const expectedUpload = { conversationId: 'conversation', userMessageId: 'user', fileName: 'seed.txt', fileSize: 12, attachmentIndex: 1 };
+  const signedUrl = 'https://chatgpt.com/backend-api/estuary/content?id=file_original&sig=EXAMPLE';
+  let signerUrl = signedUrl;
+  let signerCalls = 0;
+  const deps = { url: 'https://chatgpt.com/c/other', fetch: async (target, options) => {
+    const request = new URL(target);
+    assert.equal(request.origin, 'https://chatgpt.com');
+    assert.equal(options.redirect, 'error');
+    if (request.pathname === '/backend-api/conversation/conversation') return Response.json(data);
+    signerCalls++;
+    assert.equal(request.pathname, '/backend-api/files/download/file_original');
+    assert.equal(request.searchParams.get('download_intent'), 'false');
+    assert.equal(request.searchParams.get('check_context_scopes_for_conversation_id'), 'conversation');
+    return Response.json({ download_url: signerUrl });
+  } };
+  assert.equal((await readUploadedFile(expectedUpload, deps)).url, signedUrl);
+  for (const invalid of [{ attachmentIndex: 0 }, { userMessageId: 'assistant' }, { fileName: 'other.txt' }]) {
+    assert.equal((await readUploadedFile({ ...expectedUpload, ...invalid }, deps)).status, 'not_referenced');
+  }
+  assert.equal(signerCalls, 1);
+  for (const url of [signedUrl.replace('file_original', 'file_first'), signedUrl.replace('chatgpt.com', 'example.com'),
+    `${signedUrl}&id=file_first`]) {
+    signerUrl = url;
+    assert.equal((await readUploadedFile(expectedUpload, deps)).reason, 'unsupported_download');
+  }
+});
+
 test('navigation and cancellation invalidate a pending record read', async () => {
   const location = new URL(url);
   const sandbox = vm.createContext({ URL, location, AbortController, setTimeout, clearTimeout,
@@ -199,6 +335,55 @@ test('history import projects only visible text on the selected branch', async (
   assert.equal(projectHistory(data, 'conversation'), null);
 });
 
+test('imported history preserves only citations backed by the same assistant text and public URLs', () => {
+  const data = record();
+  const { projectHistory } = globalThis.ChatGptConversationReconciliation;
+  const first = '<Cite ref="turn1search3"/>';
+  const second = '<Cite ref="turn1search13"/>';
+  const ambiguous = '<Cite ref="turn2search11"/>';
+  const unmatched = '<Cite ref="turn3search22"/>';
+  const assistant = data.mapping['assistant-node'].message;
+  assistant.content.parts = [`First. ${first}\n\nSecond. ${second}\n\n${ambiguous} ${unmatched}`];
+  const result = (turn_index, ref_index, attributes) => ({ ref_id: { turn_index, ref_index, ref_type: 'search' }, ...attributes });
+  assistant.metadata = { search_result_groups: [{ entries: [
+    result(1, 3, { url: 'https://example.com/public(a)', attribution: 'Official [reference]' }),
+    result(1, 13, { url: 'javascript:unsafe', title: 'Invalid' }),
+    result(1, 13, { url: 'https://example.org/article', title: 'Second page' }),
+    result(2, 11, { url: 'https://example.org/conflict-one' }),
+    result(2, 11, { url: 'https://example.org/conflict-two' }),
+    result(2, 12, { url: 'https://example.net/unreferenced', title: 'Unreferenced' }),
+    result(3, 22, { url: 'https://name:password@example.org/private' }),
+  ] }] };
+  data.mapping['user-node'].message.content = { content_type: 'text', parts: [first] };
+  assert.deepEqual(projectHistory(data, 'conversation'), [
+    { id: 'user', role: 'user', text: first },
+    { id: 'assistant', role: 'assistant', text: `First. [Official reference](https://example.com/public%28a%29)\n\nSecond. [Second page](https://example.org/article)\n\n${ambiguous} ${unmatched}` },
+  ]);
+});
+
+test('imported history resolves persisted zero-based result groups only for one marker turn', () => {
+  const { projectHistory } = globalThis.ChatGptConversationReconciliation;
+  const data = record();
+  const assistant = data.mapping['assistant-node'].message;
+  assistant.metadata = { search_result_groups: [{ entries: [
+    { ref_id: { turn_index: 0, ref_index: 3, ref_type: 'search' }, url: 'https://example.com/three' },
+    { ref_id: { turn_index: 0, ref_index: 13, ref_type: 'search' }, url: 'https://example.com/thirteen' },
+  ] }] };
+  const first = '<Cite ref="turn380716search3"/>';
+  assistant.content.parts = [`${first} <Cite ref="turn380716search13"/>`];
+  assert.equal(projectHistory(data, 'conversation').at(-1).text, '[example.com](https://example.com/three) [example.com](https://example.com/thirteen)');
+  assert.deepEqual(projectHistory(data, 'conversation', 'assistant').map(message => message.sources), [[
+    { label: 'example.com', url: 'https://example.com/three' },
+    { label: 'example.com', url: 'https://example.com/thirteen' },
+  ]]);
+  assert.deepEqual(projectHistory(data, 'conversation', 'user'), []);
+  assert.deepEqual(projectHistory(data, 'conversation', 'other-assistant'), []);
+  assistant.content.parts = [`${first} <Cite ref="turn42search13"/>`];
+  assert.equal(projectHistory(data, 'conversation').at(-1).text, assistant.content.parts[0]);
+  assistant.content.parts = [`${first} <Cite ref="turn0search13"/>`];
+  assert.equal(projectHistory(data, 'conversation').at(-1).text, assistant.content.parts[0]);
+});
+
 test('history read retries cookie-only 404 with local authorization without navigating', async () => {
   const { readHistory } = globalThis.ChatGptConversationReconciliation;
   const calls = [];
@@ -217,6 +402,77 @@ test('history read retries cookie-only 404 with local authorization without navi
   assert.equal(calls[2].options.headers.Authorization, 'Bearer PRIVATE_TOKEN');
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TOKEN|mapping/);
   assert.equal(calls[0].target, 'https://chatgpt.com/backend-api/conversation/conversation');
+});
+
+test('ChatGPT history rate limits honor Retry-After and pause reads in the same tab', async () => {
+  const start = Date.UTC(2026, 11, 7);
+  const source = await fs.readFile('tools/chrome-bridge-extension/content/conversationReconciliation.js', 'utf8');
+  for (const { previous, header, delay, stage } of [
+    { previous: [], delay: 30_000, stage: 'conversation_get' },
+    { previous: [401], header: '12', delay: 12_000, stage: 'auth_session' },
+    { previous: [401, 200], header: new Date(start + 48_000).toUTCString(), delay: 48_000, stage: 'authenticated_conversation_get' },
+  ]) {
+    let now = start;
+    const calls = [];
+    const sandbox = vm.createContext({ URL, AbortController, setTimeout, clearTimeout });
+    vm.runInContext(source, sandbox);
+    const { readHistory, read } = sandbox.ChatGptConversationReconciliation;
+    const deps = { url, now: () => now, fetch: async target => {
+      calls.push(target);
+      const index = calls.length - 1;
+      if (previous[index] === 401) return new Response('', { status: 401 });
+      if (previous[index] === 200) return Response.json({ accessToken: 'PRIVATE_TOKEN' });
+      if (index === previous.length) return new Response('', {
+        status: 429, headers: header ? { 'Retry-After': header } : {},
+      });
+      return Response.json(record());
+    } };
+    const limited = await readHistory('conversation', deps);
+    assert.equal(limited.status, 'unavailable');
+    assert.equal(limited.reason, 'http_429');
+    assert.equal(limited.stage, stage);
+    assert.equal(limited.rateLimit.source, 'chatgpt');
+    assert.equal(limited.rateLimit.retryAt, start + delay);
+    assert.doesNotMatch(JSON.stringify(limited), /PRIVATE_TOKEN/);
+    now = start + delay - 1;
+    assert.equal((await readHistory('other-conversation', deps)).stage, 'rate_limit_backoff');
+    assert.equal((await read(expected, 'Answer', deps)).reason, 'http_429');
+    assert.equal(calls.length, previous.length + 1);
+    now += 1;
+    assert.equal((await readHistory('conversation', deps)).status, 'available');
+    assert.equal(calls.length, previous.length + 2);
+  }
+});
+
+test('history recovery on 429 uses the visible chat and skips scrolling', async () => {
+  const sent = [];
+  let fetches = 0;
+  const sandbox = vm.createContext({
+    location: new URL(url), document: { title: 'Chat' }, URL, AbortController, setTimeout, clearTimeout,
+    fetch: async () => { fetches++; return new Response('', { status: 429 }); },
+  });
+  for (const file of ['conversationReconciliation', 'responseRecovery']) {
+    vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/content/${file}.js`, 'utf8'), sandbox);
+  }
+  const api = sandbox.ChatGptResponseRecovery.createResponseRecovery({
+    getCurrentSession: () => ({ id: 'conversation' }), isGenerating: () => false,
+    readVisibleHistory: () => [{ id: 'user', role: 'user', text: 'Question' }],
+    readOlderVisibleHistory: () => assert.fail('rate-limited history should not scroll the tab'),
+    diagnostic() {},
+    send: payload => sent.push(payload),
+  });
+  await api.handleResponseRecoverList({ commandId: 'first', historySessionId: 'conversation' });
+  await api.handleResponseRecoverList({ commandId: 'second', historySessionId: 'conversation' });
+  assert.equal(fetches, 1);
+  for (const { history } of sent) {
+    assert.equal(history.status, 'available');
+    assert.equal(history.source, 'visible-dom');
+    assert.equal(history.reason, 'http_429');
+    assert.equal(history.rateLimit.source, 'chatgpt');
+    assert.equal(history.rateLimit.retryAt, sent[0].history.rateLimit.retryAt);
+    assert.equal(history.messages[0].text, 'Question');
+  }
+  assert.equal(sent.length, 2);
 });
 
 test('history recovery accepts a generating chat and falls back to its visible messages on 404', async () => {

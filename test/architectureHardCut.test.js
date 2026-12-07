@@ -375,6 +375,7 @@ test('dependency graph and physical browser-write boundaries are structurally en
     path.normalize('tools/chrome-bridge-extension/content/attachmentCommands.js'),
     path.normalize('tools/chrome-bridge-extension/content/composerCommands.js'),
     path.normalize('tools/chrome-bridge-extension/content/intelligenceCommands.js'),
+    path.normalize('tools/chrome-bridge-extension/content/conversationBranchActions.js'),
     path.normalize('tools/chrome-bridge-extension/content/sessionCommands.js'),
   ]);
   const physicalWritePattern = /\.click\s*\(|\.dispatchEvent\s*\(|\bDataTransfer\s*\(|document\.execCommand\s*\(|\blocation\.href\s*=|\blocation\.(?:assign|replace|reload)\s*\(|\.submit\s*\(/;

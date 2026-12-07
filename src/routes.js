@@ -165,10 +165,19 @@ function sanitizeFilename(name) {
     .slice(0, 180) || 'download';
 }
 
-function sendStoredFile(res, file) {
+function sendStoredFile(res, file, next) {
   res.setHeader('Content-Type', file.mime || 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(file.name)}"`);
-  file.stream.pipe(res);
+  const stream = file.stream;
+  stream.once('error', (error) => {
+    if (res.destroyed) return;
+    if (res.headersSent) { res.destroy(error); return; }
+    res.removeHeader('Content-Type');
+    res.removeHeader('Content-Disposition');
+    next(error.code === 'ENOENT' ? new HttpError(404, 'The stored file is no longer available.') : error);
+  });
+  res.once('close', () => stream.destroy());
+  stream.pipe(res);
 }
 
 async function streamChatResponse(req, res, bridge, request) {
@@ -620,7 +629,7 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
     try {
       const file = await fileStore.getReadable(req.params.id);
       if (!file) throw new HttpError(404, `File not found: ${req.params.id}`);
-      sendStoredFile(res, file);
+      sendStoredFile(res, file, next);
     } catch (err) { next(err); }
   });
 
@@ -640,10 +649,13 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
 
   router.get('/artifacts/:id/download', async (req, res, next) => {
     try {
-      const stored = await bridge.fetchArtifact(req.params.id);
-      const file = await fileStore.getReadable(stored.id || req.params.id);
-      if (!file) throw new HttpError(404, `Artifact not found: ${req.params.id}`);
-      sendStoredFile(res, file);
+      const artifactId = req.params.id;
+      const storedOnly = req.query.stored === '1';
+      const historySourceClientId = typeof req.query.sourceClientId === 'string' ? req.query.sourceClientId.trim() : '';
+      const stored = storedOnly ? null : await bridge.fetchArtifact(artifactId, { historySourceClientId });
+      const file = await fileStore.getReadable(stored?.id || artifactId);
+      if (!file || (storedOnly && file.kind !== 'artifact')) throw new HttpError(404, `Artifact not found: ${artifactId}`);
+      sendStoredFile(res, file, next);
     } catch (err) { next(err); }
   });
 
@@ -922,7 +934,7 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
       if (!fileId) throw new HttpError(404, `No downloadable result for turn: ${req.params.id}`);
       const file = await fileStore.getReadable(fileId);
       if (!file) throw new HttpError(404, `Result file not found: ${fileId}`);
-      sendStoredFile(res, file);
+      sendStoredFile(res, file, next);
     } catch (err) { next(err); }
   });
 

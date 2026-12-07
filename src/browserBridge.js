@@ -73,6 +73,7 @@ export class BrowserBridge {
       fileStore: this.#fileStore,
       eventBus: this.#eventBus,
       artifacts: this.#artifacts,
+      historyArtifactClient: (sessionId, requested) => this.#historyArtifactClient(sessionId, requested),
     });
     this.#passivePrompts = new PassivePromptService({
       operations: this.#operations,
@@ -395,6 +396,18 @@ export class BrowserBridge {
     return await this.#operations.readConversationHistory(sessionId, options);
   }
 
+  async regenerateResponse(target, options) {
+    return await this.#operations.regenerateResponse(target, options);
+  }
+
+  async editUserMessage(target, options) {
+    return await this.#operations.editUserMessage(target, options);
+  }
+
+  async readConversationVersion(target, options) {
+    return await this.#operations.readConversationVersion(target, options);
+  }
+
   async recoverResponses(options = {}) {
     return await this.#operations.recoverResponses(options);
   }
@@ -528,5 +541,20 @@ export class BrowserBridge {
 
   #sendCommand(type, payload = {}, options = {}) {
     return this.#commandRegistry.send(type, payload, options);
+  }
+
+  #historyArtifactClient(sessionId, requested) {
+    const health = this.health();
+    const clients = health.clients.filter(client => client.ready !== false
+      && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined);
+    const selected = clients.find(client => client.id === health.selectedClientId);
+    const matches = clients.filter(client => client.session?.id === sessionId);
+    const source = requested ? clients.find(client => client.id === requested)
+      : (matches.length === 1 ? matches[0] : null) || selected || (clients.length === 1 ? clients[0] : null);
+    if (!source) {
+      throw new Error(clients.length ? 'Select a connected ChatGPT tab with access to this conversation'
+        : 'Connect a signed-in ChatGPT tab to download this file');
+    }
+    return source.id;
   }
 }

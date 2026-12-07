@@ -11,7 +11,6 @@
       diagnostic,
       emitChatEvent,
       findComposerRoot,
-      findSendButton,
       isUsableButton,
       isVisible,
       send,
@@ -41,10 +40,7 @@ async function attachFiles(attachments, request) {
   diagnostic('file.input.changed', { requestId: request.requestId, count: files.length, names: files.map((file) => file.name) });
   emitChatEvent(request, 'files.attach.changed', { count: files.length, names: files.map((file) => file.name) });
 
-  await waitForAttachmentChips(files, request).catch((err) => {
-    diagnostic('file.upload_wait.warning', { requestId: request.requestId, message: err.message });
-    emitChatEvent(request, 'files.attach.warning', { message: err.message });
-  });
+  await waitForAttachmentChips(files, request);
   emitChatEvent(request, 'files.attach.done', { count: files.length, names: files.map((file) => file.name) });
 }
 
@@ -153,47 +149,67 @@ function findAttachButton() {
   }) || null;
 }
 
-async function waitForAttachmentChips(files, request) {
+function waitForAttachmentChips(files, request) {
   const started = Date.now();
-  const names = files.map((file) => file.name).filter(Boolean);
-  let lastVisibleCount = 0;
+  const names = files.map((file) => file.name);
+  return new Promise((resolve, reject) => {
+    let lastVisibleCount = -1;
+    let lastBusy = null;
+    const observer = new MutationObserver(() => inspect());
+    const timer = setTimeout(() => inspect(true), CONFIG.attachmentUploadTimeoutMs);
+    observer.observe(document.body, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['aria-busy', 'role', 'hidden', 'class', 'style', 'data-testid'],
+    });
 
-  while (Date.now() - started < CONFIG.attachmentUploadTimeoutMs) {
-    const root = findComposerRoot();
-    const rootText = visibleText(root || document.body);
-    const visibleNames = names.filter((name) => rootText.includes(name) || visibleText(document.body).includes(name));
-    lastVisibleCount = visibleNames.length;
-
-    const uploadError = findUploadError(root || document.body);
-    if (uploadError) {
-      diagnostic('file.upload_error', { requestId: request.requestId, message: uploadError });
-      throw new Error(`Attachment upload failed: ${uploadError}`);
+    function inspect(timedOut = false) {
+      try {
+        const { ready, visibleNames, busy, error } = readAttachmentUploadState(names);
+        const visible = visibleNames.length;
+        if (error) {
+          diagnostic('file.upload_error', { requestId: request.requestId, message: error });
+          throw Object.assign(new Error(`Attachment upload failed: ${error}`), { code: 'ATTACHMENT_UPLOAD_FAILED' });
+        }
+        if (ready) {
+          diagnostic('file.upload.complete', { requestId: request.requestId, names, elapsedMs: Date.now() - started });
+          resolve();
+        } else if (timedOut) {
+          throw Object.assign(new Error(`Timed out confirming ChatGPT attachments (${visible}/${names.length} visible)`), {
+            code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
+          });
+        } else {
+          if (visible !== lastVisibleCount || busy !== lastBusy) {
+            lastVisibleCount = visible;
+            lastBusy = busy;
+            emitChatEvent(request, 'files.attach.progress', { visible, total: names.length, busy });
+          }
+          return;
+        }
+      } catch (error) {
+        reject(error);
+      }
+      observer.disconnect();
+      clearTimeout(timer);
     }
-
-    const busy = isAttachmentUploadBusy(root || document.body);
-    const sendButton = findSendButton();
-    if (visibleNames.length === names.length && !busy && sendButton) {
-      diagnostic('file.upload.complete', { requestId: request.requestId, names, elapsedMs: Date.now() - started });
-      return;
-    }
-
-    if (visibleNames.length !== lastVisibleCount || (Date.now() - started) % 3000 < 350) {
-      emitChatEvent(request, 'files.attach.progress', { visible: visibleNames.length, total: names.length, busy });
-    }
-    await delay(350);
-  }
-
-  throw new Error(`Timed out waiting for file attachment upload completion (${lastVisibleCount}/${names.length} visible)`);
+    inspect();
+  });
 }
 
-function findUploadError(root) {
+function readAttachmentUploadState(names) {
+  const root = findComposerRoot();
+  const known = Boolean(root && root !== document.body);
+  if (!known) return { known, ready: false, visibleNames: [], busy: false, error: '' };
   const text = visibleText(root);
-  const match = text.match(/(upload failed|failed to upload|could not upload|unsupported file|file too large|ошибка загрузки|не удалось загрузить|файл слишком большой)/i);
-  return match ? match[0] : '';
+  const visibleNames = names.filter((name) => text.includes(name));
+  const error = text.match(/(upload failed|failed to upload|could not upload|unsupported file|file too large|ошибка загрузки|не удалось загрузить|файл слишком большой)/i)?.[0] || '';
+  const busy = isAttachmentUploadBusy(root);
+  const ready = names.length > 0 && visibleNames.length === names.length && !busy && !error;
+  return { known, ready, visibleNames, busy, error };
 }
 
 function isAttachmentUploadBusy(root) {
-  const candidates = Array.from((root || document.body).querySelectorAll('[aria-busy="true"], [role="progressbar"], progress, [data-testid*="progress" i], [data-testid*="upload" i], svg[class*="spinner" i], div[class*="spinner" i]'));
+  if (root.getAttribute('aria-busy') === 'true') return true;
+  const candidates = Array.from(root.querySelectorAll('[aria-busy="true"], [role="progressbar"], progress, [data-testid*="progress" i], [data-testid*="uploading" i], svg[class*="spinner" i], div[class*="spinner" i]'));
   return candidates.some((element) => isVisible(element) && !/send|submit/i.test(element.getAttribute('data-testid') || ''));
 }
 
@@ -247,7 +263,7 @@ function findAttachmentRemoveButtons(root) {
   });
 }
 
-    return Object.freeze({ attachFiles, handleComposerAttachmentsClear, readComposerAttachmentState });
+    return Object.freeze({ attachFiles, handleComposerAttachmentsClear, readAttachmentUploadState, readComposerAttachmentState });
   }
 
   globalThis.ChatGptAttachmentCommands = Object.freeze({ createAttachmentCommands });

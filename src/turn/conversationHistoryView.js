@@ -55,7 +55,10 @@ function withCanonical(local, remote) {
   return {
     ...local, status: remote.status,
     ...(role(local) === 'user' ? { delivery: { state: 'confirmed' } } : {}),
-    content: { ...local.content, text: remote.content.text, sourceMessageId: remote.content.sourceMessageId, historyCanonical: true },
+    content: { ...local.content, text: remote.content.text, sourceMessageId: remote.content.sourceMessageId, historyCanonical: true,
+      ...(remote.content.historyFiles ? { historyFiles: remote.content.historyFiles } : {}),
+      ...(remote.content.historyAttachments ? { historyAttachments: remote.content.historyAttachments } : {}),
+    },
   };
 }
 
@@ -77,12 +80,17 @@ function localGroups(items) {
   return [...groups.values()];
 }
 
+function localSourceIds(group) {
+  const user = group.find(item => role(item) === 'user');
+  const answer = group.find(item => role(item) === 'assistant');
+  return [identity(answer?.content?.sourceUserMessageId || user?.content?.sourceMessageId), sourceId(answer)];
+}
+
 function matchLocal(group, remoteGroups, exactOnly = false) {
   const user = group.find(item => role(item) === 'user');
   const answer = group.find(item => role(item) === 'assistant');
   if (!user || user.delivery?.state === 'not_sent') return -1;
-  const userId = identity(answer?.content?.sourceUserMessageId || user.content?.sourceMessageId);
-  const answerId = sourceId(answer);
+  const [userId, answerId] = localSourceIds(group);
   const candidates = remoteGroups.map((items, index) => ({ items, index }));
   const exact = candidates.filter(({ items }) => items.some(item =>
     (role(item) === 'user' && native(userId) && sourceId(item) === userId)
@@ -98,7 +106,7 @@ function matchLocal(group, remoteGroups, exactOnly = false) {
   return pairs.length === 1 ? pairs[0].index : -1;
 }
 
-function mergeLive(imported, messages, threadId) {
+function mergeLive(imported, messages, threadId, regenerating) {
   if (!messages.length) return imported;
   const lastUser = messages.findLastIndex(message => message.role === 'user');
   if (lastUser < 0) return imported;
@@ -117,8 +125,10 @@ function mergeLive(imported, messages, threadId) {
   // The live snapshot owns only the tail, not previous completed messages.
   // Never replace a completed canonical answer with a progress fragment.
   if (same) {
-    const completedAnswer = imported.slice(lastImportedUser + 1).some(item => role(item) === 'assistant' && terminal(item));
-    if (completedAnswer) return imported;
+    const completedAnswer = imported.slice(lastImportedUser + 1).find(item => role(item) === 'assistant' && terminal(item));
+    if (completedAnswer && !(regenerating?.userMessageId === identity(user.id)
+      && regenerating.assistantMessageId === sourceId(completedAnswer)
+      && items.slice(1).some(item => sourceId(item) !== sourceId(completedAnswer)))) return imported;
     return [...imported.slice(0, lastImportedUser + 1), ...items.slice(1)];
   }
   // Identical Loop text is normal. Distinct native IDs prove that this is
@@ -136,9 +146,9 @@ function visibleUnmatchedGroup(group) {
   return user?.content?.historyDismissed ? group.filter(item => item.type === 'artifact') : group;
 }
 
-export function mergeConversationItems(imported, local, live = [], canonical = true) {
+export function mergeConversationItems(imported, local, live = [], canonical = true, regenerating = null, superseded = new Set()) {
   const threadId = imported[0]?.threadId || local[0]?.threadId || '';
-  const remote = mergeLive(imported, live, threadId);
+  const remote = mergeLive(imported, live, threadId, regenerating);
   if (!canonical) return [...remote, ...localGroups(local).flatMap(visibleUnmatchedGroup)].map((item, index) => ({ ...item, historyOrder: index }));
   const groups = groupByUser(remote);
   const used = new Set();
@@ -161,7 +171,7 @@ export function mergeConversationItems(imported, local, live = [], canonical = t
     const index = proposed[i];
     if (index < 0 || used.has(index) || counts.get(index) !== 1
       || (exact[i] < 0 && exactClaims.has(index))) {
-      unmatched.push(...visibleUnmatchedGroup(group));
+      if (!localSourceIds(group).some(id => superseded.has(id))) unmatched.push(...visibleUnmatchedGroup(group));
       continue;
     }
     used.add(index);
@@ -170,8 +180,13 @@ export function mergeConversationItems(imported, local, live = [], canonical = t
     const answer = group.find(item => role(item) === 'assistant');
     const remoteUser = messages.find(item => role(item) === 'user');
     const remoteAnswers = messages.filter(item => role(item) === 'assistant');
-    const extra = group.filter(item => !role(item));
-    const renderedAnswers = remoteAnswers.map((item, i) => answer && i === remoteAnswers.length - 1
+    const latestAnswer = remoteAnswers.at(-1);
+    const localAnswerId = sourceId(answer);
+    const remoteAnswerId = sourceId(latestAnswer);
+    const replaced = native(localAnswerId) && localAnswerId !== remoteAnswerId
+      && (native(remoteAnswerId) || (regenerating?.assistantMessageId === localAnswerId && latestAnswer?.status === 'in_progress'));
+    const extra = replaced ? [] : group.filter(item => !role(item));
+    const renderedAnswers = remoteAnswers.map((item, i) => !replaced && answer && i === remoteAnswers.length - 1
       ? (item.status === 'in_progress' && answer.status === 'in_progress' ? answer : withCanonical(answer, item)) : item);
     groups[index] = [
       ...(remoteUser ? [user ? withCanonical(user, remoteUser) : remoteUser] : []),

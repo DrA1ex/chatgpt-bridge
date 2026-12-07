@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "html": "01-final.html",
+    "notes": "Sanitized and shortened excerpts of the synthetic math and task-list response in headed Chrome, with one added literal list marker."
+  },
+  "expected": {
+    "answer": "The formula is \\(x_1=\\frac{a}{b}\\).\n\n\\[\n\\int_0^1 x^2\\,dx=\\frac{1}{3}\n\\]\n\n- [x] Done\n- [ ] Pending\n- \\[x] Literal marker\n\nThe recorded price is `$12.00`, while the other prices are $15 and $20.",
+    "format": "structured",
+    "codeBlocks": [],
+    "parserAudit": {
+      "coverage": { "unknownLeaves": 0, "duplicateLeaves": 0 }
+    }
+  }
+}

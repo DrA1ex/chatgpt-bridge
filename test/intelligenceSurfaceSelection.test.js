@@ -38,6 +38,7 @@ async function loadRuntime({
   documentQueries = {},
   delay = async () => {},
   isVisible = () => true,
+  clock = Date,
 }) {
   class TestEvent {
     constructor(type, init = {}) {
@@ -46,6 +47,7 @@ async function loadRuntime({
     }
   }
   const context = {
+    Date: clock,
     Node: { ELEMENT_NODE: 1 },
     KeyboardEvent: TestEvent,
     MouseEvent: TestEvent,
@@ -317,17 +319,21 @@ test('startup discovery waits for the intelligence control instead of opening an
   assert.ok(scans >= 2);
 });
 
-test('current Radix trigger opens through HTMLElement click before synthetic pointer fallbacks', async () => {
+async function checkRadixPickerActivation({ background = false } = {}) {
   const composer = element({ rect: { left: 250, right: 900, top: 650, bottom: 750, width: 650, height: 100 } });
   const trigger = element({ signal: 'High', rect: { left: 300, right: 390, top: 700, bottom: 740, width: 90, height: 40 } });
   trigger.id = 'radix-effort-trigger';
   let opened = false;
+  let clicked = false;
+  let syntheticActivations = 0;
+  let now = 100;
   trigger.getAttribute = (name) => {
     if (name === 'aria-haspopup') return 'menu';
     if (name === 'aria-expanded') return opened ? 'true' : 'false';
     return '';
   };
-  trigger.click = () => { opened = true; };
+  trigger.click = () => { clicked = true; opened = !background; };
+  trigger.dispatchEvent = () => { syntheticActivations += 1; };
   const radio = element({ signal: 'High' });
   const model = element({ signal: 'GPT-5.6 Sol' });
   const menu = element({ signal: 'High GPT-5.6 Sol' });
@@ -349,6 +355,13 @@ test('current Radix trigger opens through HTMLElement click before synthetic poi
     roots: [composerRoot],
     composer,
     composerRoot,
+    ...(background ? {
+      clock: { now: () => now },
+      delay: async () => {
+        now += 1_000;
+        if (clicked) opened = true;
+      },
+    } : {}),
     documentQueries: {
       querySelectorAll: (selector) => selector.includes('[role="menu"]') && opened ? [menu] : [],
       getElementById: (id) => id === trigger.id ? trigger : null,
@@ -357,10 +370,19 @@ test('current Radix trigger opens through HTMLElement click before synthetic poi
 
   assert.equal(await commands.openIntelligencePicker(), menu);
   assert.equal(opened, true);
+  assert.equal(syntheticActivations, 0);
+}
+
+test('current Radix trigger opens through HTMLElement click before synthetic pointer fallbacks', async () => {
+  await checkRadixPickerActivation();
+});
+
+test('intelligence picker confirms an observed menu when the background tab delivers its next timer late', async () => {
+  await checkRadixPickerActivation({ background: true });
 });
 
 
-test('model listing reads mounted inactive advanced-view options without opening it', async () => {
+async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIndex = 2, expectedEffort }) {
   const composer = element({ rect: { left: 250, right: 900, top: 650, bottom: 750, width: 650, height: 100 } });
   const trigger = element({ signal: 'Высокий', rect: { left: 700, right: 790, top: 700, bottom: 740, width: 90, height: 40 } });
   trigger.id = 'radix-intelligence-trigger';
@@ -375,19 +397,23 @@ test('model listing reads mounted inactive advanced-view options without opening
   const toggle = element({ signal: 'Высокий' });
   toggle.innerText = 'Высокий';
   toggle.textContent = 'Высокий';
-  toggle.hasAttribute = (name) => name === 'aria-expanded';
-  toggle.getAttribute = (name) => name === 'aria-expanded' ? 'false' : '';
+  toggle.hasAttribute = (name) => tagged && name === 'aria-expanded';
+  toggle.getAttribute = (name) => {
+    if (name === 'aria-label') return 'Выбрать модель';
+    return tagged && name === 'aria-expanded' ? 'false' : '';
+  };
   let toggleClicks = 0;
   toggle.click = () => { toggleClicks += 1; };
   toggle.querySelector = () => null;
 
-  function radio(label, selected, { hidden = false } = {}) {
+  function radio(label, selected, annotation = '') {
     const item = element({ signal: label });
-    item.hidden = hidden;
-    item.innerText = label;
-    item.textContent = label;
-    item.children = [];
-    item.querySelectorAll = () => [];
+    item.hidden = true;
+    item.innerText = [label, annotation].filter(Boolean).join('\n');
+    item.textContent = item.innerText;
+    item.children = [label, annotation].filter(Boolean).map((textContent) => ({ textContent, hidden: true }));
+    item.querySelectorAll = () => item.children;
+    item.closest = (selector) => selector === '[data-active]' ? advanced : null;
     item.getAttribute = (name) => {
       if (name === 'aria-checked') return selected ? 'true' : 'false';
       if (name === 'data-state') return selected ? 'checked' : 'unchecked';
@@ -396,8 +422,8 @@ test('model listing reads mounted inactive advanced-view options without opening
     return item;
   }
 
-  const sol = radio('GPT-5.6 Sol', true, { hidden: true });
-  const legacy = radio('GPT-5.5', false, { hidden: true });
+  const sol = radio('GPT-5.6 Sol', true);
+  const legacy = radio('GPT-5.5', false, 'Будет недоступна с 23 декабря');
   const advanced = element();
   advanced.hidden = true;
   advanced.hasAttribute = (name) => name === 'inert';
@@ -406,8 +432,11 @@ test('model listing reads mounted inactive advanced-view options without opening
   advanced.querySelectorAll = (selector) => selector === '[role="menuitemradio"]' ? [sol, legacy] : [];
 
   const slider = element();
+  slider.hidden = !tagged;
   slider.getAttribute = (name) => {
-    if (name === 'aria-valuenow') return '2';
+    if (name === 'aria-valuenow') return String(currentIndex);
+    if (name === 'aria-valuemin') return tagged ? '' : '0';
+    if (name === 'aria-valuemax') return tagged ? '' : String(maxIndex);
     if (name === 'role') return 'slider';
     return '';
   };
@@ -425,15 +454,19 @@ test('model listing reads mounted inactive advanced-view options without opening
   const sliderRoot = element({ rect: { left: 0, right: 100, top: 0, bottom: 24, width: 100, height: 24 } });
   sliderRoot.querySelectorAll = (selector) => selector === 'span' ? ticks : [];
   const sliderControl = element({ signal: 'Power' });
+  sliderControl.querySelector = (selector) => selector === '[role="slider"]' ? slider : null;
   const simple = element();
   simple.querySelector = (selector) => selector === '[role="slider"]' ? slider : null;
 
   const picker = element({ signal: 'Высокий Power GPT-5.6 Sol GPT-5.5' });
   picker.children = [];
+  picker.contains = (candidate) => candidate === advanced;
   picker.getAttribute = (name) => name === 'role' ? 'group' : '';
   picker.querySelector = (selector) => {
-    if (selector === '[data-testid="composer-model-picker-slider-advanced-view"]') return advanced;
-    if (selector === '[data-testid="composer-model-picker-slider-simple-view"]') return simple;
+    if (selector === '[data-testid="composer-model-picker-slider-advanced-view"]') return tagged ? advanced : null;
+    if (selector === '[data-testid="composer-model-picker-slider-simple-view"]') return tagged ? simple : null;
+    if (selector === '[role="slider"][aria-valuemin][aria-valuemax]') return slider;
+    if (selector === '[role="menuitemradio"]') return sol;
     return null;
   };
   picker.querySelectorAll = (selector) => {
@@ -444,6 +477,8 @@ test('model listing reads mounted inactive advanced-view options without opening
   picker.closest = (selector) => selector === '[role="menu"]' ? menu : null;
 
   const menu = element({ signal: picker.signal });
+  menu.contains = picker.contains;
+  menu.querySelectorAll = picker.querySelectorAll;
   menu.getAttribute = (name) => {
     if (name === 'role') return 'menu';
     if (name === 'aria-labelledby') return trigger.id;
@@ -451,7 +486,7 @@ test('model listing reads mounted inactive advanced-view options without opening
   };
   menu.querySelector = (selector) => {
     if (selector.includes('[role="slider"]')) return slider;
-    return null;
+    return picker.querySelector(selector);
   };
 
   const composerRoot = {
@@ -470,7 +505,7 @@ test('model listing reads mounted inactive advanced-view options without opening
     isVisible: (candidate) => !candidate?.hidden,
     documentQueries: {
       querySelectorAll: (selector) => {
-        if (selector === '[data-testid="composer-intelligence-picker-content"]') return [picker];
+        if (selector === '[data-testid="composer-intelligence-picker-content"]') return tagged ? [picker] : [];
         if (selector.includes('[role="menu"]')) return [menu];
         return [];
       },
@@ -480,7 +515,22 @@ test('model listing reads mounted inactive advanced-view options without opening
 
   const state = await commands.readIntelligenceState({ includeModels: true });
   assert.deepEqual(Array.from(state.models, (model) => model.label), ['GPT-5.6 Sol', 'GPT-5.5']);
+  assert.equal(state.models[1].annotation, 'Будет недоступна с 23 декабря');
   assert.equal(state.selectedModel?.label, 'GPT-5.6 Sol');
-  assert.equal(state.selectedEffort?.id, 'high');
+  const expectedOptions = ['instant', 'medium', 'high', 'xhigh'].slice(0, maxIndex + 1);
+  assert.deepEqual(Array.from(state.efforts, (effort) => effort.id), expectedOptions);
+  assert.equal(state.selectedEffort?.id, expectedEffort);
   assert.equal(toggleClicks, 0, 'read-only model discovery must not open an already mounted inactive advanced view');
+}
+
+test('model listing reads mounted inactive advanced-view options without opening it', async () => {
+  await assertReadsMountedInactiveModelView({ tagged: true, currentIndex: 2, expectedEffort: 'high' });
+});
+
+test('the composer picker reads the ARIA effort and mounted models without test IDs', async () => {
+  await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 1, expectedEffort: 'medium' });
+});
+
+test('a four-position ARIA range exposes Extra High without test IDs', async () => {
+  await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 3, maxIndex: 3, expectedEffort: 'xhigh' });
 });

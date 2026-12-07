@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "html": "01-final.html",
+    "notes": "Sanitized reproduction using ChatGPT's wrapped answer, list and code widget shapes with synthetic text."
+  },
+  "expected": {
+    "answer": "## Update sequence\n\n1. Prepare the snapshot.\n\n   ```text\n   load <snapshot>\n     use cache\n   ```\n\n   Compare the result with `expected`.\n   - Record the checksum.\n2.\n\n   ```text\n   finish\n   ```\n\nEnd of report.",
+    "format": "markdown",
+    "parserAudit": {
+      "coverage": { "unknownLeaves": 0, "duplicateLeaves": 0 }
+    }
+  }
+}

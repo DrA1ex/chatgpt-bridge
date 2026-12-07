@@ -193,6 +193,7 @@
       DOM_PARSER,
       EXTENSION_API,
       armPageArtifactCapture,
+      artifactActionSelector: artifactDom.artifactActionSelector,
       artifactFileName: artifactDom.artifactFileName,
       artifactLocatorMeta: artifactDom.artifactLocatorMeta,
       closeArtifactPreview: previewApi.closeArtifactPreview,
@@ -204,6 +205,7 @@
       extensionRequest,
       findTurnByKey,
       getActiveRequest,
+      getFinalAssistantNode: turnApi.getFinalAssistantNode,
       getExtensionPort,
       guessMime: responseDom.guessMime,
       guessNameFromUrl: responseDom.guessNameFromUrl,
@@ -215,10 +217,18 @@
       materializeArtifactPreview: previewApi.materializeArtifactPreview,
       normalizeComparable,
       queryAllWithSelf: artifactDom.queryAllWithSelf,
+      resourceRowDownloadName: artifactDom.resourceRowDownloadName,
       runObservedRequestEffect,
       send,
       visibleArtifactPreviewContainers: previewApi.visibleArtifactPreviewContainers,
       waitForLateArtifactPreview: previewApi.waitForLateArtifactPreview,
+    });
+    const branchActions = globalThis.ChatGptConversationBranchActions.createConversationBranchActions({
+      getCurrentSession: sessionApi.getCurrentSession, getTurnNodes: turnApi.getTurnNodes,
+      getFinalAssistantNode: turnApi.getFinalAssistantNode, turnRole: turnApi.turnRole, turnKey: turnApi.turnKey,
+      isGenerating, getActiveRequest, isUsableButton, isVisible, readUserTurnPromptText: turnApi.readUserTurnPromptText,
+      extractFinalAnswer: turnApi.extractFinalAnswer,
+      schedulePageStatus, send, delay,
     });
     return Object.freeze({
       ...responseDom,
@@ -229,6 +239,7 @@
       ...intelligenceApi,
       ...preparationApi,
       ...recoveryApi,
+      ...branchActions,
       ...transferApi,
       handleIntelligenceApply,
       isGenerating,

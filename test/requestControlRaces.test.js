@@ -53,6 +53,25 @@ test('concurrent steering cannot alias distinct messages to one response epoch',
   assert.equal(calls[0].payload.message, 'first instruction');
 });
 
+test('Stop during a canonically active response admits one scoped steer effect before assistant text arrives', async () => {
+  const { coordinator, state, canonical, calls, events, finish } = harness();
+  state.thinking = '';
+  state.progress = { stopButtonVisible: true };
+  const pending = coordinator.steerRequest(state.requestId, 'use weather stations');
+  await flush();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].type, 'prompt.steer');
+  assert.equal(calls[0].payload.responseEpoch, 1);
+  assert.equal(canonical.response.epoch, 0);
+  assert.equal(events.some((event) => event.type === 'prompt.steer.accepted'), false);
+
+  finish();
+  await pending;
+  assert.equal(canonical.response.epoch, 1);
+  assert.equal(events.filter((event) => event.type === 'prompt.steer.accepted').length, 1);
+});
+
 for (const action of ['finish', 'abort']) {
   test(`${action} between readiness and dispatch prevents steering`, async () => {
     const { coordinator, state, calls } = harness();

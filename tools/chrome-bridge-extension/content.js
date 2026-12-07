@@ -6,7 +6,7 @@
   if (!EXTENSION_API || !RUNTIME_CONFIG) throw new Error('ChatGPT extension runtime modules were not loaded before content.js');
   const { DEFAULT_CONFIG, readBrowserLaunchMetadataFromUrl, safeLaunchBridgeServerUrl } = RUNTIME_CONFIG;
   const INSTANCE_KEY = '__chatgptBrowserBridgeCompanionInstance';
-  const CONTENT_SCRIPT_VERSION = '4.4.21';
+  const CONTENT_SCRIPT_VERSION = '4.9.0';
   const EXTENSION_PROTOCOL_VERSION = 5;
   const EXTENSION_BUNDLE_ID = String(globalThis.ChatGptBridgeBuildIdentity?.bundleId || '');
   const CONTENT_EPOCH = `content-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -253,7 +253,6 @@
     conversationIdFromUrl: (...args) => conversationIdFromUrl(...args),
     delay,
     diagnostic,
-    domPathForNode: (...args) => domPathForNode(...args),
     emitChatEvent,
     emitRequestProgress,
     getActiveRequest,
@@ -261,14 +260,14 @@
     isGenerating,
     isPrimaryChatSurfaceElement,
     isVisible,
-    normalizeComparable,
+    responseActionBarVisible: (...args) => featureRuntime?.responseActionBarVisible(...args),
     setRequestPhase,
     turnKey: (...args) => turnKey(...args),
     turnRole: (...args) => turnRole(...args),
     visibleText,
     waitForChatPageReady: (...args) => waitForChatPageReady(...args),
   });
-  const { attachFiles, handleComposerAttachmentsClear, readComposerAttachmentState } = ATTACHMENT_COMMANDS_FACTORY.createAttachmentCommands({
+  const { attachFiles, handleComposerAttachmentsClear, readAttachmentUploadState, readComposerAttachmentState } = ATTACHMENT_COMMANDS_FACTORY.createAttachmentCommands({
     CONFIG,
     EXTENSION_API,
     delay,
@@ -282,7 +281,6 @@
         || composer?.parentElement?.parentElement?.parentElement
         || document.body;
     },
-    findSendButton,
     isUsableButton,
     isVisible,
     send,
@@ -312,7 +310,7 @@
     handleBrowserTabOpen, handleBrowserTabClose, handleBrowserOwnedTabClose, handleBrowserTabIdentify, handleBrowserTabReload, handleExtensionReload,
     applyModelOptions, applySessionOptions, chatPageReadiness, waitForChatPageReady, waitForDocumentReady, readIntelligenceState, handleModelsList,
     handleEffortsList, handleIntelligenceApply, handleResponseRecoverLatest, handleResponseRecoverList,
-    handleResponseRecoverTurnKey, handleResponseSnapshotRequest, handleArtifactFetch,
+    handleResponseRecoverTurnKey, handleResponseSnapshotRequest, handleResponseRegenerate, handleUserMessageEdit, handleConversationVersion, handleArtifactFetch,
   } = featureRuntime;
   const PAGE_RUNTIME_OBSERVERS_FACTORY = globalThis.ChatGptPageRuntimeObservers;
   if (!PAGE_RUNTIME_OBSERVERS_FACTORY) throw new Error('ChatGPT page runtime observer module was not loaded before content.js');
@@ -376,6 +374,7 @@
     isGenerating,
     markRequestProgress,
     normalizeText,
+    readAttachmentUploadState,
     refreshRequestTurnAnchors,
     registerPassivePromptBoundary,
     releaseRequest,
@@ -474,8 +473,8 @@
     handleEffectReconcile,
     handleResponseRecoverLatest,
     handleResponseRecoverList,
-    handleResponseRecoverTurnKey,
-    handleResponseSnapshotRequest,
+    handleResponseRecoverTurnKey, handleResponseSnapshotRequest,
+    handleResponseRegenerate, handleUserMessageEdit, handleConversationVersion,
     handleSessionsDelete,
     handleSessionsList,
     handleSessionsNew,

@@ -41,6 +41,12 @@ Prefer semantic attributes in this order:
 
 Visible localized text is suitable only as a secondary signal. It must never be the sole selector for model menus, deletion actions, completion controls, or artifact identity.
 
+The reasoning effort and model picker stays scoped to the composer trigger. When
+product test IDs are missing, the extension reads the slider's ARIA range and the
+mounted model radio group from that menu. The slider's current ARIA value takes
+precedence over the translated effort label for the three- and four-position
+controls.
+
 ## 4. Composer readiness and submission
 
 Before submission, require:
@@ -61,6 +67,11 @@ The content script records:
 - the submitted normalized prompt text.
 
 The DOM observer may be installed before submission, but turn capture remains disarmed until the baseline has been recorded. After Send, the parser accepts only a new matching user turn. A mutation observed during click confirmation must be consumed immediately rather than waiting for a second mutation.
+
+On the current ChatGPT composer, typing a correction can replace Stop with Send
+while generation is active. The extension stages the correction, checks the
+anchored response's completion controls before clicking, and requires a new
+matching user turn to confirm submission.
 
 ## 5. Turn anchoring
 
@@ -149,6 +160,8 @@ The final answer starts at the element carrying `data-message-author-role="assis
 
 Parse and audit this entire message root in one pass. `.markdown` and `MarkdownRoot` wrappers indicate formatting, not ownership boundaries: sibling prose, code widgets and tables remain part of the answer, and nested wrappers must not duplicate content.
 
+Keep code-block controls within the same final response root as the code they belong to. A code block in adjacent tool output must never classify the final prose, table, or list as code interface.
+
 Exclude:
 
 - reasoning/tool/status siblings;
@@ -159,6 +172,8 @@ Exclude:
 - satisfaction surveys and page-level UI outside the final Markdown root.
 
 Never use the whole assistant turn's `innerText` as the final answer. It mixes reasoning, tool output, code headers, actions, and final prose.
+
+Web citations rendered as source buttons do not carry a link in the visible DOM. A source button within the final answer marks that message for a read-only source lookup by conversation and assistant message ID. The lookup resolves cited search result IDs from the same completed message and leaves the parsed DOM answer intact. Imported history renders verified citations inline. When a record resets result turn indexes to zero, resolve them only if all markers of that type belong to one turn.
 
 ## 9. Lossless response ownership
 
@@ -186,6 +201,10 @@ A visible leaf with no known adapter is represented as an explicit `unknown` blo
 ## 10. Semantic response blocks
 
 The final answer is represented both as Markdown and as one ordered semantic block list. Markdown is generated from that same list; it is not reconstructed by a second DOM scan.
+
+Escape literal list markers at the start of paragraph lines so that WebUI preserves the paragraph alongside any real lists.
+
+For rendered KaTeX formulas, read the TeX annotation once. Use `\(...\)` for inline formulas and `\[ ... \]` on separate lines for display equations. Serialize the checked state of a list item's own visible checkbox as `[x]` or `[ ]`.
 
 Known block types include:
 

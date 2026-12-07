@@ -134,16 +134,20 @@ for (const scenario of [
   test(`URL attachment ${scenario.name}`, async () => {
     const inputEvents = [];
     const input = { dispatchEvent(event) { inputEvents.push(event.type); } };
+    const root = { getAttribute: () => null, querySelectorAll: () => [] };
     const sandbox = vm.createContext({ File, Blob, Event: class { constructor(type) { this.type = type; } },
       fetch: async () => new Response(scenario.content),
-      document: { querySelectorAll: () => [input] },
+      document: { body: {}, querySelectorAll: () => [input] },
+      setTimeout, clearTimeout,
+      MutationObserver: class { observe() {} disconnect() {} },
       DataTransfer: class {
         constructor() { this.files = []; this.items = { add: (file) => this.files.push(file) }; }
       },
     });
     vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/attachmentCommands.js', 'utf8'), sandbox);
     const api = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
-      CONFIG: { attachmentUploadTimeoutMs: 0 }, emitChatEvent() {}, diagnostic() {},
+      CONFIG: { attachmentUploadTimeoutMs: 50 }, emitChatEvent() {}, diagnostic() {},
+      findComposerRoot: () => root, visibleText: () => 'payload',
     });
     const pending = api.attachFiles([{ name: 'payload', url: 'https://example.test/file', ...scenario.attachment }], { requestId: 'request' });
     if (scenario.accepted) {
@@ -154,5 +158,69 @@ for (const scenario of [
       await assert.rejects(pending, /Attachment size mismatch/);
       assert.deepEqual(inputEvents, []);
     }
+  });
+}
+
+const uploadFixture = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/attachment-upload-observations.json', import.meta.url), 'utf8'));
+
+for (const outcome of ['ready', 'timeout', 'error']) {
+  test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
+    let state = uploadFixture.uploading;
+    let notify;
+    let expire;
+    let disconnected = false;
+    const events = [];
+    const root = {
+      getAttribute: name => name === 'aria-busy' && state.busy ? 'true' : null,
+      querySelectorAll: () => [],
+    };
+    const body = {};
+    const input = { dispatchEvent() {} };
+    const sandbox = vm.createContext({ File, Blob, Event: class {},
+      document: { body, querySelectorAll: () => [input] },
+      setTimeout(callback) { expire = callback; return 1; },
+      clearTimeout() { expire = null; },
+      MutationObserver: class {
+        constructor(callback) { notify = callback; }
+        observe(node) { assert.equal(node, body); }
+        disconnect() { disconnected = true; }
+      },
+      DataTransfer: class {
+        constructor() { this.files = []; this.items = { add: file => this.files.push(file) }; }
+      },
+    });
+    vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/attachmentCommands.js', 'utf8'), sandbox);
+    const api = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
+      CONFIG: { attachmentUploadTimeoutMs: 90_000 },
+      emitChatEvent(_request, name, data) { events.push([name, data]); }, diagnostic() {},
+      findComposerRoot: () => root,
+      findSendButton: () => state.sendEnabled ? {} : null,
+      visibleText: node => (node === body || state.visibleFiles ? uploadFixture.name : '') + (state.error || ''),
+    });
+    const pending = api.attachFiles([{ name: uploadFixture.name, content: 'fixture' }], { requestId: 'upload' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(events.some(([name, data]) => name === 'files.attach.progress' && data.visible === 1 && data.busy));
+    assert.ok(!disconnected);
+
+    if (outcome === 'ready') {
+      state = uploadFixture.settled;
+      notify();
+      await pending;
+      assert.equal(events.at(-1)[0], 'files.attach.done');
+    } else {
+      const code = outcome === 'timeout' ? 'ATTACHMENT_UPLOAD_UNCONFIRMED' : 'ATTACHMENT_UPLOAD_FAILED';
+      const rejected = assert.rejects(pending, { code });
+      if (outcome === 'timeout') {
+        state = { visibleFiles: 0, busy: false, sendEnabled: true };
+        expire();
+      } else {
+        state = { ...uploadFixture.settled, error: ' Upload failed' };
+        notify();
+      }
+      await rejected;
+      assert.ok(!events.some(([name]) => name === 'files.attach.done'));
+    }
+    assert.equal(disconnected, true);
+    assert.equal(expire, null);
   });
 }

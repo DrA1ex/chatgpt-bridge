@@ -216,6 +216,18 @@ async function reconcileArtifactFetch(deps, state, runtime, command, payload) {
   return false;
 }
 
+export async function reconcileSettledDownload(deps, state, commandId) {
+  if (!state.reloadReconciliationCommandIds?.has(commandId)) return;
+  const runtime = await deps.backgroundState.read(state.tabId);
+  const command = runtime.commands?.[commandId];
+  if (command?.commandType !== 'artifact.fetch' || command.status !== 'dispatched'
+    || !command.dispatchedContentEpoch || command.dispatchedContentEpoch === state.contentEpoch) return;
+  if (await reconcileArtifactFetch(deps, state, runtime, command, { type: 'download.capture.settled' })) {
+    completeReloadCommand(state, commandId);
+    await deps.flushCriticalOutbox(state);
+  }
+}
+
 async function reconcileSessionCommand(deps, state, command, payload) {
   const current = observedConversationIdentity(payload);
   if (!current.id && !current.url) return false;

@@ -268,11 +268,18 @@
       content.editorPre
       || contentSource.closest?.('[class*="cm-editor" i], [id*="code-block" i], [data-code-block-content], [data-testid*="code-content" i]')
     );
+    const structuralEvidence = /(?:code[-_ ]?block|codeblock|cm-editor|code-viewer|syntax|highlight)/i.test(signal);
+    // Inline code and action text in the same response do not form an editor.
+    if (tag !== 'pre' && !structuralEvidence && !editorEvidence) {
+      pass.ownerCandidates.set(element, null);
+      return null;
+    }
     let chromeEvidence = false;
     let actionEvidence = false;
     let languageEvidence = false;
     for (const leaf of visibleTextLeafNodes(element, pass)) {
       if (contentSource === leaf || contentSource.contains?.(leaf)) continue;
+      if (closestWithin(leaf, 'a, [role="link"], [class~="group/resource-row"]', element)) continue;
       const parent = leaf.parentElement;
       const text = normalizeText(leaf.textContent || '');
       const interactive = Boolean(closestWithin(leaf, 'button, [role="button"], [data-testid*="copy" i], [data-testid*="run" i]', element));
@@ -285,7 +292,6 @@
       if (classified?.kind === 'language') languageEvidence = true;
       if (actionEvidence || languageEvidence) chromeEvidence = true;
     }
-    const structuralEvidence = /(?:code[-_ ]?block|codeblock|cm-editor|code-viewer|syntax|highlight)/i.test(signal);
     if (tag !== 'pre' && !actionEvidence && !structuralEvidence && !(languageEvidence && editorEvidence)) {
       pass.ownerCandidates.set(element, null);
       return null;

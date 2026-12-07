@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { createPromptExecutionPlan, resumePromptExecutionPlan } from '../src/bridge/requestExecutionPlan.js';
 
 const REQUEST_COMMAND_FILES = [
+  'tools/chrome-bridge-extension/content/attachmentCommands.js',
   'tools/chrome-bridge-extension/content/requestCommandSupport.js',
   'tools/chrome-bridge-extension/content/requestResumeCommands.js',
   'tools/chrome-bridge-extension/content/requestResponseRetry.js',
@@ -32,10 +33,11 @@ function makeHarness({
   composerText = '',
   composerRootText = '',
   attachmentNodes = [],
+  uploadBusy = false,
   generating = false,
 } = {}) {
   const sent = [];
-  const context = { console };
+  const context = { console, document: { body: {} } };
   context.globalThis = context;
   vm.createContext(context);
   for (const source of sources) vm.runInContext(source, context);
@@ -49,8 +51,14 @@ function makeHarness({
   const composerRoot = {
     innerText: composerRootText,
     textContent: composerRootText,
+    getAttribute: name => name === 'aria-busy' && uploadBusy ? 'true' : null,
     querySelectorAll: () => attachmentNodes,
   };
+  const { readAttachmentUploadState } = context.ChatGptAttachmentCommands.createAttachmentCommands({
+    findComposerRoot: () => composerRoot,
+    visibleText: element => element.innerText,
+    isVisible: () => true,
+  });
 
   const commands = context.ChatGptRequestCommands.createRequestCommands({
     DOM_PARSER: {
@@ -69,6 +77,7 @@ function makeHarness({
     readIntelligenceState: async () => intelligence,
     findComposer: () => composer,
     findComposerRootStrict: () => composerRoot,
+    readAttachmentUploadState,
     findStopButton: () => (generating ? {} : null),
     isGenerating: () => generating,
     send: (message) => sent.push(structuredClone(message)),
@@ -124,7 +133,13 @@ const cases = [
     name: 'attachment upload succeeds from exact visible names',
     options: { composerRootText: 'alpha.txt beta.zip' },
     payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }, { name: 'beta.zip' }] } },
-    outcome: 'succeeded', reason: 'expected_attachment_names_visible_in_composer',
+    outcome: 'succeeded', reason: 'expected_attachments_ready_in_composer',
+  },
+  {
+    name: 'attachment upload remains uncertain while the visible file is uploading',
+    options: { composerRootText: 'alpha.txt', uploadBusy: true },
+    payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }] } },
+    outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
   },
   {
     name: 'attachment upload is not started before its stage with an empty composer',

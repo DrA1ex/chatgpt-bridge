@@ -1,0 +1,6 @@
+{
+  "source": "Sanitized browser observation of a background upload. The settled state models the expected composer change.",
+  "name": "sample.txt",
+  "uploading": { "visibleFiles": 1, "busy": true, "sendEnabled": false },
+  "settled": { "visibleFiles": 1, "busy": false, "sendEnabled": false }
+}

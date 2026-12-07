@@ -130,6 +130,8 @@ GET /artifacts/:id/download
 
 Artifact capture is source-turn scoped. The extension proves a matching artifact action or URL before starting the browser-side download and Node stores the result under the Bridge data directory.
 
+Add `?stored=1` to download a file Bridge has already captured. This returns `404` if the stored bytes are unavailable and leaves the browser tab idle.
+
 ## OpenAI-compatible chat completions
 
 Non-streaming and streaming requests use:

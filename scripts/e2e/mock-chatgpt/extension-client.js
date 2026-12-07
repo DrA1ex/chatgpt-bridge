@@ -430,7 +430,7 @@ export class MockExtensionTab extends EventEmitter {
         const html = renderMockChatPage(this.state.publicState());
         return await this.#result(envelope, 'page.layout.captured', { type: 'page.layout.captured', ...describeTransfer(Buffer.from(html), html.length, 1, 'utf8'), html, htmlLength: html.length, chunked: false, url: this.state.url, title: 'ChatGPT' });
       }
-      if (type === 'artifact.fetch' || type === 'artifact.image.read') return await this.#artifactFetch(envelope);
+      if (['artifact.fetch', 'artifact.image.read', 'artifact.history.read'].includes(type)) return await this.#artifactFetch(envelope);
       if (type === 'models.list') return await this.#result(envelope, 'models.list', modelsListResult(this.state.intelligence()));
       if (type === 'efforts.list') return await this.#result(envelope, 'efforts.list', effortsListResult(this.state.intelligence()));
       if (type === 'intelligence.apply') {
@@ -461,6 +461,15 @@ export class MockExtensionTab extends EventEmitter {
         return await this.#result(envelope, 'response.recovered.turnKey', this.#recoveredCandidate(text(body.turnKey)) || {
           answer: '', artifacts: [], turnKey: text(body.turnKey), session: this.state.sessionProjection(), url: this.state.url, title: 'ChatGPT', reason: 'turn_not_found',
         });
+      }
+      if (type === 'response.regenerate') {
+        return await this.#reject(envelope, 'CHATGPT_REGENERATE_UNAVAILABLE', 'The fixture has no native ChatGPT answer branch');
+      }
+      if (type === 'user_message.edit') {
+        return await this.#reject(envelope, 'CHATGPT_EDIT_UNAVAILABLE', 'The fixture has no native ChatGPT message editor');
+      }
+      if (type === 'conversation.version.read') {
+        return await this.#result(envelope, 'conversation.version', { sessionId: body.sessionId, userMessageId: body.userMessageId, version: null });
       }
       if (type === 'command.cancel') return await this.#result(envelope, 'command.cancelled', { targetCommandId: body.targetCommandId, cancelled: true });
       await this.#reject(envelope, 'MOCK_COMMAND_UNSUPPORTED', `Mock ChatGPT does not implement command ${type}`);

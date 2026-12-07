@@ -82,10 +82,10 @@ function visibleIntelligencePickerContent() {
     }) || null;
 }
 
-function intelligenceOptionFromElement(element) {
+function intelligenceOptionFromElement(element, { visibleOnly = true } = {}) {
   const fallbackText = normalizeText(element?.innerText || element?.textContent || element?.getAttribute?.('aria-label') || '');
   const leafTexts = Array.from(element?.querySelectorAll?.('*') || [])
-    .filter((node) => !node.children?.length && isVisible(node))
+    .filter((node) => !node.children?.length && (!visibleOnly || isVisible(node)))
     .map((node) => normalizeText(node.innerText || node.textContent || ''))
     .filter(Boolean);
   const uniqueLeafTexts = unique(leafTexts);
@@ -101,35 +101,28 @@ function intelligenceOptionFromElement(element) {
   };
 }
 
-async function waitForVisibleElement(getter, timeoutMs = 1500, pollMs = 80) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    const value = getter();
-    if (value) return value;
-    await delay(pollMs);
-  }
-  return null;
-}
-
 async function waitForStableVisibleElement(getter, timeoutMs, stableMs = INTELLIGENCE_UI_TIMING.pickerStableMs) {
   const started = Date.now();
   let candidate = null;
   let candidateSince = 0;
-  while (Date.now() - started < timeoutMs) {
+  for (;;) {
+    const now = Date.now();
     const value = getter();
     if (value) {
       if (value !== candidate) {
         candidate = value;
-        candidateSince = Date.now();
+        candidateSince = now;
       }
-      if (Date.now() - candidateSince >= stableMs) return value;
+      if (now - candidateSince >= stableMs) return value;
     } else {
       candidate = null;
       candidateSince = 0;
     }
+    // Chrome can defer a background tab's next timer past the deadline.
+    // Recheck the previously observed control before declaring a timeout.
+    if (now - started >= timeoutMs) return null;
     await delay(80);
   }
-  return null;
 }
 
 function intelligencePickerCandidateRoots() {
@@ -283,14 +276,24 @@ async function openIntelligencePicker() {
   return null;
 }
 
+function embeddedModelView(pickerContent) {
+  const tagged = pickerContent?.querySelector?.('[data-testid="composer-model-picker-slider-advanced-view"]');
+  if (tagged) return tagged;
+  if (!pickerContent?.querySelector?.('[role="slider"][aria-valuemin][aria-valuemax]')) return null;
+  const view = pickerContent.querySelector('[role="menuitemradio"]')?.closest?.('[data-active]');
+  return view && pickerContent.contains(view) ? view : null;
+}
+
 function modelSubmenuOpener(pickerContent) {
-  const embeddedModelView = pickerContent?.querySelector?.('[data-testid="composer-model-picker-slider-advanced-view"]') || null;
+  const embedded = embeddedModelView(pickerContent);
   const candidates = Array.from(pickerContent?.querySelectorAll?.('[role="menuitem"]') || []).filter(isVisible);
-  if (embeddedModelView) {
-    return candidates.find((element) => (
+  if (embedded) {
+    const controlsOutsideModelView = candidates.filter((element) => (
+      !embedded.contains?.(element) && !element.querySelector?.('[role="slider"]')
+    ));
+    return controlsOutsideModelView.find((element) => (
       element.hasAttribute?.('aria-expanded')
-      && !element.querySelector?.('[role="slider"]')
-    )) || null;
+    )) || (controlsOutsideModelView.length === 1 ? controlsOutsideModelView[0] : null);
   }
   return [...candidates].reverse().find((element) => (
     element.hasAttribute('data-has-submenu')
@@ -307,7 +310,7 @@ function effortOptionsRoot(pickerContent) {
 }
 
 function mountedEmbeddedModelView(pickerContent) {
-  const view = pickerContent?.querySelector?.('[data-testid="composer-model-picker-slider-advanced-view"]') || null;
+  const view = embeddedModelView(pickerContent);
   if (!view) return null;
   return view.querySelector?.('[role="menuitemradio"]') ? view : null;
 }
@@ -321,15 +324,17 @@ function visibleEmbeddedModelView(pickerContent) {
 
 function effortSliderSurface(pickerContent) {
   const panel = pickerContent?.querySelector?.('[data-testid="composer-model-picker-slider-simple-view"]') || null;
-  const slider = panel?.querySelector?.('[role="slider"]') || null;
-  if (!panel || !slider) return null;
+  const slider = panel?.querySelector?.('[role="slider"]')
+    || pickerContent?.querySelector?.('[role="slider"][aria-valuemin][aria-valuemax]');
+  if (!slider) return null;
   const control = slider.closest?.('[role="menuitem"]') || panel;
+  if (!control || !isVisible(control)) return null;
   const root = slider.closest?.('[aria-disabled]') || slider.parentElement || control;
   const toggle = modelSubmenuOpener(pickerContent);
-  return { panel, slider, control, root, toggle };
+  return { slider, control, root, toggle };
 }
 
-function effortSliderTickPoints(surface) {
+function effortSliderTickPoints(surface, count) {
   const root = surface?.root;
   const rootRect = root?.getBoundingClientRect?.() || null;
   if (!rootRect || !Number.isFinite(rootRect.left) || !Number.isFinite(rootRect.width) || rootRect.width <= 0) return [];
@@ -343,11 +348,11 @@ function effortSliderTickPoints(surface) {
     .map((rect) => ({ x: rect.left + (rect.width / 2), y: rect.top + (rect.height / 2) }))
     .sort((left, right) => left.x - right.x);
   const uniquePoints = candidates.filter((point, index, all) => !index || Math.abs(point.x - all[index - 1].x) > 2);
-  if (uniquePoints.length === 3) return uniquePoints;
+  if (uniquePoints.length === count) return uniquePoints;
   const inset = Math.min(rootRect.width / 4, Math.max(1, rootRect.height / 2));
   const usableWidth = Math.max(0, rootRect.width - (2 * inset));
-  return [0, 1, 2].map((index) => ({
-    x: rootRect.left + inset + ((usableWidth * index) / 2),
+  return Array.from({ length: count }, (_, index) => ({
+    x: rootRect.left + inset + ((usableWidth * index) / (count - 1)),
     y: rootRect.top + (rootRect.height / 2),
   }));
 }
@@ -362,8 +367,13 @@ function effortSliderOptions(pickerContent) {
     triggerDescriptor?.rawText || triggerDescriptor?.label || '',
     toggleDescriptor?.rawText || toggleDescriptor?.label || '',
   ].filter(Boolean).join('\n');
-  const points = effortSliderTickPoints(surface);
-  const resolved = DOM_PARSER.resolveEffortSliderOptions(currentLabel, points.length);
+  const min = surface.slider.getAttribute?.('aria-valuemin');
+  const max = surface.slider.getAttribute?.('aria-valuemax');
+  const hasRange = min === '0' && (max === '2' || max === '3');
+  if ((min || max) && !hasRange) return { surface, options: [] };
+  const points = effortSliderTickPoints(surface, hasRange ? Number(max) + 1 : 3);
+  const selectedIndex = hasRange ? Number.parseInt(surface.slider.getAttribute('aria-valuenow'), 10) : undefined;
+  const resolved = DOM_PARSER.resolveEffortSliderOptions(currentLabel, points.length, selectedIndex);
   const options = resolved.efforts.map((option, index) => ({ ...option, element: surface.root, point: points[index] }));
   return { surface, options };
 }
@@ -462,7 +472,7 @@ async function openModelSubmenu(pickerContent) {
   if (!opener) return { submenu: null, opener: null };
   const trigger = intelligenceOptionFromElement(opener).rawText || '';
   diagnostic('model.submenu.search.started', { trigger });
-  if (pickerContent?.querySelector?.('[data-testid="composer-model-picker-slider-advanced-view"]')) {
+  if (embeddedModelView(pickerContent)) {
     const existingEmbedded = visibleEmbeddedModelView(pickerContent);
     if (existingEmbedded) return { submenu: existingEmbedded, opener };
     diagnostic('model.submenu.activation', { method: 'embedded-view-toggle', trigger });
@@ -530,7 +540,7 @@ function collectRadioOptions(root, kind, { visibleOnly = true } = {}) {
   const descriptors = [];
   const candidates = Array.from(root.querySelectorAll('[role="menuitemradio"]'));
   for (const element of visibleOnly ? candidates.filter(isVisible) : candidates) {
-    const descriptor = intelligenceOptionFromElement(element);
+    const descriptor = intelligenceOptionFromElement(element, { visibleOnly });
     const key = normalizeComparable(descriptor.rawText || descriptor.label);
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -540,8 +550,6 @@ function collectRadioOptions(root, kind, { visibleOnly = true } = {}) {
   return DOM_PARSER.normalizeIntelligenceOptions(kind, descriptors)
     .map((option, index) => ({ ...option, element: elements[index] }));
 }
-
-
 async function waitForStableRadioOptions(rootGetter, kind, timeoutMs = 1_200) {
   const started = Date.now();
   diagnostic('intelligence.options.wait.started', { kind, timeoutMs });
@@ -744,8 +752,6 @@ async function trySelectIntelligenceOption(label, kind, request) {
     await closeIntelligenceMenus(beforeActive);
   }
 }
-
-
 async function handleModelsList(payload) {
   try {
     const state = await readIntelligenceState({ includeModels: true });
@@ -763,10 +769,6 @@ async function handleEffortsList(payload) {
     send({ type: 'command.error', commandId: payload.commandId, message: err.message || String(err) });
   }
 }
-
-
-
-
     return Object.freeze({
       INTELLIGENCE_UI_TIMING,
       readIntelligenceState,

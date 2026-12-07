@@ -54,7 +54,9 @@ export function createDownloadCoordinator({ backgroundState, onStateChanged = nu
       error: extra.error ? { code: String(extra.error.code || ''), message: String(extra.error.message || extra.error) } : null,
       contentEpoch: runtime.contentEpoch,
     });
-    if (result.accepted && typeof onStateChanged === 'function') await onStateChanged(state.tabId, result.state);
+    if (result.accepted && typeof onStateChanged === 'function') {
+      await onStateChanged(state.tabId, result.state.downloads[state.captureId]);
+    }
     return result;
   }
 

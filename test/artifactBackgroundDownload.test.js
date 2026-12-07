@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
+import { parseCapturedHtml } from './helpers/offlineChatDom.js';
 
 async function loadArtifactParserCore() {
   const source = await fs.readFile(path.resolve('tools/chrome-bridge-extension/artifactParserCore.js'), 'utf8');
@@ -13,7 +14,7 @@ async function loadArtifactParserCore() {
   return context.ChatGptArtifactParserCore;
 }
 
-async function loadArtifactTransfer() {
+async function loadArtifactTransfer(overrides = {}) {
   const source = await fs.readFile(path.resolve('tools/chrome-bridge-extension/content/artifactTransfer.js'), 'utf8');
   const context = {
     URL,
@@ -21,6 +22,7 @@ async function loadArtifactTransfer() {
     Response,
     Uint8Array,
     ArrayBuffer,
+    TextDecoder,
     TextEncoder,
     location: new URL('https://chatgpt.com/c/session-test'),
     document: { body: {} },
@@ -30,46 +32,146 @@ async function loadArtifactTransfer() {
     setTimeout,
     clearTimeout,
     console,
+    crypto: globalThis.crypto,
     globalThis: null,
+    ...overrides,
   };
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(await fs.readFile(path.resolve('tools/chrome-bridge-extension/shared/artifactImage.js'), 'utf8'), context);
+  vm.runInContext(await fs.readFile(path.resolve('tools/chrome-bridge-extension/shared/transferIntegrity.js'), 'utf8'), context);
+  for (const module of ['turnDom.js', 'artifactDom.js']) {
+    vm.runInContext(await fs.readFile(path.resolve('tools/chrome-bridge-extension/content', module), 'utf8'), context);
+  }
   vm.runInContext(source, context, { filename: 'artifactTransfer.js' });
-  return context.ChatGptArtifactTransfer;
+  return { ...context.ChatGptArtifactTransfer, ...context.ChatGptArtifactDom };
 }
 
-test('artifact transfer starts an exact HTTPS download through the background without clicking the same-tab anchor', async () => {
-  const factory = await loadArtifactTransfer();
-  const root = {};
+async function assertExactBrowserDownload({ roleLink = false, resourceRow = false, previewOnly = false, buttonOnly = false, generatedCard = false } = {}) {
+  const parserCore = await loadArtifactParserCore();
+  let fileName = 'workflow-fixed.zip';
+  let root = {};
+  const generatedUrl = 'https://chatgpt.com/backend-api/estuary/content?fn=bridge-generic-card-qa.csv&sig=EXAMPLE';
+  const csv = 'name,value\nNorth,14\nSouth,27\n';
+  const fileLookups = [];
+  const factory = await loadArtifactTransfer(generatedCard ? {
+    ChatGptConversationReconciliation: {
+      async readGeneratedFile(messageId, name) {
+        fileLookups.push({ messageId, name });
+        return { status: 'available', fileReferenced: true, url: generatedUrl };
+      },
+    },
+    fetch: async url => {
+      assert.equal(url, generatedUrl);
+      return new Response(csv, { headers: { 'content-type': 'text/csv' } });
+    },
+  } : {});
+  if (resourceRow) {
+    fileName = 'parity-layout.csv';
+    const fixture = await fs.readFile('test/fixtures/chat-dom/captured/artifact-resource-row/01-final.html', 'utf8');
+    root = parseCapturedHtml(previewOnly ? fixture.replace(/<p><span aria-label="Download [^\n]+<\/p>\n/, '') : fixture);
+  }
+  if (buttonOnly) {
+    fileName = 'bridge-weather-proof.csv';
+    root = parseCapturedHtml(`<section><p><strong>${fileName}</strong></p><span>CSV · 3 rows · Verified</span><button><span>Download</span></button></section>`);
+  }
+  if (generatedCard) {
+    fileName = 'bridge-generic-card-qa.csv';
+    const fixture = await fs.readFile('test/fixtures/chat-dom/captured/artifact-generated-card/01-final.html', 'utf8');
+    root = parseCapturedHtml(fixture);
+  }
+  const finalResponse = {};
   const url = 'https://chatgpt.com/backend-api/estuary/content?id=file-test&fn=workflow-fixed.zip&cd=attachment';
-  let clicks = 0;
-  const anchor = {
-    href: url,
-    getAttribute(name) { return name === 'href' ? url : null; },
-    matches(selector) { return selector === 'a[href]'; },
-    closest(selector) { return selector === 'a[href]' ? this : null; },
-    click() { clicks += 1; },
+  const actionSelector = 'button, [role="button"], a[href], [role="link"][aria-label]';
+  const actionRole = roleLink ? 'link' : '';
+  const actionLabel = previewOnly ? `Открыть предпросмотр файла ${fileName}` : buttonOnly || generatedCard ? 'Download' : `Download ${fileName}`;
+  let locator = {
+    blockStart: 0, blockEnd: 1, blockTestId: 'artifact-card', actionOrdinal: 0,
+    actionTag: previewOnly ? 'button' : roleLink ? 'span' : 'a', actionRole, actionTestId: '', actionAriaLabel: actionLabel,
   };
   const requests = [];
   const sent = [];
   let resolveDownload;
   const download = new Promise((resolve) => { resolveDownload = resolve; });
+  const completeDownload = () => resolveDownload({
+    id: 41,
+    filename: `/Downloads/${fileName}`,
+    name: fileName,
+    state: 'complete',
+    fileSize: 512,
+    expectedNames: [fileName],
+  });
+  let clicks = 0;
+  const action = buttonOnly || generatedCard ? root.querySelector('button') : {
+    tagName: roleLink ? 'SPAN' : 'A',
+    href: roleLink ? '' : url,
+    getAttribute(name) { return { href: this.href, role: actionRole, 'aria-label': actionLabel }[name] ?? null; },
+    matches(selector) { return !roleLink && selector === 'a[href]'; },
+    closest(selector) { return this.matches(selector) ? this : null; },
+  };
+  action.click = () => {
+    assert.equal(generatedCard, false, 'A verified generated file must be read without clicking its UI button');
+    assert.ok(requests.some((entry) => entry.type === 'bridge.download.capture.activate'));
+    assert.equal(resourceRow, false, 'The same-file native download button takes precedence');
+    clicks += 1;
+    completeDownload();
+  };
+  const preview = {
+    getAttribute(name) { return name === 'role' ? 'button' : null; },
+    click() { assert.fail('The companion preview must not be clicked'); },
+  };
+  let nativeDownload = null;
+  let resourceFocused = false;
+  if (resourceRow) {
+    const row = root.querySelector('[class~="group/resource-row"]');
+    const otherRow = parseCapturedHtml(row.outerHTML.replaceAll(fileName, 'parity-layout-copy.csv'));
+    otherRow.querySelector('button[aria-label="Скачать файл"]').click = () => assert.fail('A different file must never be clicked');
+    for (const button of root.querySelectorAll('button')) {
+      if (button.getAttribute('aria-label') === 'Скачать файл') {
+        nativeDownload = button;
+        button.focus = () => { resourceFocused = true; };
+      }
+      button.click = () => {
+        assert.ok(requests.some((entry) => entry.type === 'bridge.download.capture.activate'));
+        assert.equal(button.getAttribute('aria-label'), 'Скачать файл');
+        assert.ok(resourceFocused, 'The hidden download button must become visible on focus');
+        clicks += 1;
+        completeDownload();
+      };
+    }
+    row.parentElement.appendChild(otherRow);
+  }
+  const isVisible = (element) => element !== nativeDownload || resourceFocused;
+  const artifactDom = factory.createArtifactDom({
+    DOM_PARSER: parserCore,
+    guessNameFromUrl: () => '',
+    normalizeText: (value) => String(value).trim(),
+    visibleText: (element) => element?.textContent || '',
+    isUsableButton: isVisible,
+    isVisible,
+  });
+  if (buttonOnly || generatedCard) {
+    assert.equal(artifactDom.artifactFileName(action, root), fileName);
+    locator = artifactDom.artifactLocatorMeta(action, root);
+  }
+  let turnRootReads = 0;
   const transfer = factory.createArtifactTransfer({
     CONFIG: { artifactDownloadTimeoutMs: 15_000, artifactChunkSize: 1024 },
     DOM_PARSER: {
-      selectArtifactActionCandidate() {
-        return { ok: true, index: 0, score: 500, exactName: true, locatorIdentity: true };
+      ...parserCore,
+      selectArtifactActionCandidate(artifact, candidates) {
+        if (!previewOnly) assert.equal(candidates.length, 1);
+        return parserCore.selectArtifactActionCandidate(artifact, candidates);
       },
-      shouldWaitForLateArtifactPreview() { return false; },
     },
     EXTENSION_API: {},
+    artifactActionSelector: actionSelector,
     async armPageArtifactCapture() {
       return { captureId: 'page-capture', wait: new Promise(() => {}), cancel() {}, addExpectedNames() {} };
     },
-    artifactFileName() { return 'workflow-fixed.zip'; },
-    artifactLocatorMeta() {
-      return { blockStart: 0, blockEnd: 1, blockTestId: 'artifact-card', actionOrdinal: 0, actionTag: 'a', actionRole: '', actionTestId: '', actionAriaLabel: '' };
+    artifactFileName(element, scope) { return previewOnly || buttonOnly || generatedCard ? artifactDom.artifactFileName(element, scope) : fileName; },
+    artifactLocatorMeta(element) {
+      return previewOnly ? { ...locator, actionAriaLabel: element.getAttribute('aria-label') } : locator;
     },
     async closeArtifactPreview() {},
     async closeVisibleArtifactPreviewsBeforeAction() {},
@@ -86,32 +188,39 @@ test('artifact transfer starts an exact HTTPS download through the background wi
       }
       if (type === 'bridge.download.capture.start') {
         assert.equal(payload.url, url);
-        resolveDownload({
-          id: 41,
-          filename: '/Downloads/workflow-fixed.zip',
-          name: 'workflow-fixed.zip',
-          state: 'complete',
-          fileSize: 512,
-          expectedNames: ['workflow-fixed.zip'],
-        });
+        completeDownload();
         return { captureId: 'download-capture', downloadId: 41, bound: true };
       }
       if (type === 'bridge.download.capture.release') return { captureId: 'download-capture', bound: false, cancelled: true };
       if (type === 'bridge.download.capture.cancel') return { captureId: 'download-capture', cancelled: true };
       throw new Error(`Unexpected extension request: ${type}`);
     },
-    findTurnByKey() { return root; },
+    findTurnByKey() {
+      if (generatedCard && turnRootReads++ === 0) return null;
+      return root;
+    },
+    getFinalAssistantNode() {
+      if (generatedCard) return root.querySelector('[data-response-body]');
+      return roleLink ? finalResponse : null;
+    },
     getExtensionPort() { return {}; },
-    guessMime() { return 'application/zip'; },
-    guessNameFromUrl() { return 'workflow-fixed.zip'; },
+    guessMime() { return fileName.endsWith('.csv') ? 'text/csv' : 'application/zip'; },
+    guessNameFromUrl() { return fileName; },
     isBrowserOnlyArtifactUrl() { return true; },
     isCurrentPageNavigationUrl(candidate) { return candidate === 'https://chatgpt.com/c/session-test'; },
     isExcludedArtifactAction() { return false; },
-    isUsableButton() { return true; },
-    isVisible() { return true; },
+    isUsableButton: isVisible,
+    isVisible,
     materializeArtifactPreview() { return new Promise(() => {}); },
     normalizeComparable(value) { return String(value || '').trim().toLowerCase(); },
-    queryAllWithSelf(_node, selector) { return selector === 'button, [role="button"], a[href]' ? [anchor] : []; },
+    queryAllWithSelf(node, selector) {
+      assert.ok(node === root || (roleLink && node === finalResponse));
+      if (selector !== actionSelector) return [];
+      if (previewOnly) return root.querySelectorAll('button');
+      if (!roleLink) return [action];
+      return node === finalResponse ? [action] : (resourceRow ? root.querySelectorAll('button') : [preview]);
+    },
+    resourceRowDownloadName: artifactDom.resourceRowDownloadName,
     send(payload) { sent.push(payload); },
     visibleArtifactPreviewContainers() { return []; },
     async waitForLateArtifactPreview() { return null; },
@@ -122,18 +231,53 @@ test('artifact transfer starts an exact HTTPS download through the background wi
     artifact: {
       id: 'artifact-direct-download',
       kind: 'action',
-      name: 'workflow-fixed.zip',
+      name: fileName,
       sourceTurnKey: 'assistant-turn',
+      ...locator,
+      actionLabel,
     },
   });
 
-  assert.equal(clicks, 0);
-  assert.ok(requests.some((entry) => entry.type === 'bridge.download.capture.start'));
+  if (generatedCard) {
+    assert.deepEqual(fileLookups, [{ messageId: 'message-test', name: fileName }]);
+    assert.deepEqual(requests, []);
+    assert.equal(clicks, 0);
+    const error = sent.find(entry => entry.type === 'command.error');
+    assert.equal(error, undefined, error?.message);
+    const done = sent.find(entry => entry.type === 'artifact.data.done');
+    const encoded = sent.filter(entry => entry.type === 'artifact.data.chunk').map(entry => entry.contentBase64).join('');
+    assert.equal(done?.captureSource, 'chatgpt-interpreter-file');
+    assert.equal(Buffer.from(encoded, 'base64').toString('utf8'), csv);
+    return;
+  }
+
+  const expectsClick = roleLink || previewOnly || buttonOnly;
+  assert.equal(clicks, expectsClick ? 1 : 0,
+    sent.find((entry) => entry.type === 'command.error')?.message);
+  assert.equal(requests.some((entry) => entry.type === 'bridge.download.capture.start'), !expectsClick);
   const done = sent.find((entry) => entry.type === 'artifact.data.done');
-  assert.equal(done?.filePath, '/Downloads/workflow-fixed.zip');
+  assert.equal(done?.filePath, `/Downloads/${fileName}`);
   assert.equal(done?.captureSource, 'chrome-downloads');
   assert.equal(sent.some((entry) => entry.type === 'command.error'), false);
-});
+}
+
+test('artifact transfer starts an exact HTTPS download through the background without clicking the same-tab anchor',
+  () => assertExactBrowserDownload());
+
+test('artifact transfer clicks the exact turn-bound download link without an href',
+  () => assertExactBrowserDownload({ roleLink: true }));
+
+test('artifact transfer uses the exact native resource-row download when a link has a companion card',
+  () => assertExactBrowserDownload({ roleLink: true, resourceRow: true }));
+
+test('artifact transfer downloads the exact resource-row file when only a preview action is exposed',
+  () => assertExactBrowserDownload({ previewOnly: true, resourceRow: true }));
+
+test('artifact transfer clicks a scoped Download button and imports the exact CSV reported by Chrome',
+  () => assertExactBrowserDownload({ buttonOnly: true }));
+
+test('a late-mounted generated Download card retrieves CSV bytes using its final message identity',
+  () => assertExactBrowserDownload({ generatedCard: true }));
 
 test('artifact transfer resolves a generic ChatGPT ZIP action label without an exposed filename', async () => {
   const factory = await loadArtifactTransfer();

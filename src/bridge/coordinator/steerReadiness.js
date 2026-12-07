@@ -3,21 +3,20 @@ import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
 
 /**
  * Waits until the canonical request proves that a prompt was submitted,
- * generation is active, and the page has exposed either semantic assistant
- * progress or an explicit steering/send control. Generation-start alone is
- * too early on current ChatGPT pages because the composer still contains only
- * the stop button at that point.
+ * generation is active. The scoped Stop control also allows the browser to
+ * stage the draft on pages that reveal Send only after typing. The browser
+ * still waits for the enabled Send control and confirms a new native user turn.
  */
 export async function waitForSteerReadiness({
   requestId,
   state,
   lifecycle,
   signal = null,
-  timeoutMs = 30_000,
-  steerReadyTimeoutMs = 90_000,
+  timeoutMs,
+  steerReadyTimeoutMs = 30_000,
   pollMs = 50,
 } = {}) {
-  const limit = Math.max(1_000, Math.min(Number(steerReadyTimeoutMs) || 90_000, Number(timeoutMs) || 120_000));
+  const limit = Math.max(1_000, Math.min(Number(steerReadyTimeoutMs) || 30_000, Number(timeoutMs) || 120_000));
   const deadline = Date.now() + limit;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw abortError(signal.reason || 'Steer cancelled');
@@ -35,12 +34,14 @@ export async function waitForSteerReadiness({
       || Number(progress.answerLength || 0) > 0
       || Number(progress.progressLength || 0) > 0;
     const explicitControl = progress.sendButtonVisible === true || progress.steerControlVisible === true;
-    if (canonical?.submission === 'submitted' && canonical?.generation === 'active' && (semanticProgress || explicitControl)) {
-      return { ...canonical, steerReadiness: { semanticProgress, explicitControl } };
+    const stopControl = progress.stopButtonVisible === true;
+    if (canonical?.submission === 'submitted' && canonical?.generation === 'active'
+      && (semanticProgress || explicitControl || stopControl)) {
+      return { ...canonical, steerReadiness: { semanticProgress, explicitControl, stopControl } };
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
-  const error = new Error(`Request ${requestId} did not expose assistant progress or a steering send control before the steer deadline`);
+  const error = new Error(`Request ${requestId} did not expose assistant progress or active composer controls before the steer deadline`);
   error.code = 'STEER_UI_NOT_READY';
   throw error;
 }

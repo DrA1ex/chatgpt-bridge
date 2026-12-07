@@ -79,9 +79,12 @@ test('content layout capture preserves selector evidence while redacting convers
     'aria-label': 'Model selector',
     'aria-expanded': 'false',
   }, [text('GPT-5.6 Thinking')], { interactive: true, rect: { left: 300, top: 700, width: 120, height: 40 } });
-  const answer = element('div', { 'data-message-author-role': 'assistant' }, [text('PRIVATE ANSWER BODY')], { sensitive: true });
+  const answer = element('div', { 'data-message-author-role': 'assistant', 'data-response-body': 'private-answer-id' },
+    [text('PRIVATE ANSWER BODY')], { sensitive: true });
+  const turn = element('div', { 'data-chatgpt-search-unit-key': 'private-turn-id:assistant',
+    'data-chatgpt-search-message-ids': 'fallback-turn-0 private-answer-id', 'data-talvt-turn-state': 'in_progress' }, [answer]);
   const image = element('img', { src: 'https://private.invalid/avatar.png?token=secret', alt: 'Alexander private avatar' });
-  const body = element('body', {}, [sidebar, modelButton, answer, image]);
+  const body = element('body', {}, [sidebar, modelButton, turn, image]);
   const factory = await loadLayoutCaptureFactory(body);
   const sent = [];
   const runtime = factory.createLayoutCapture({
@@ -95,6 +98,11 @@ test('content layout capture preserves selector evidence while redacting convers
   assert.match(capture.html, /GPT-5\.6 Thinking/);
   assert.match(capture.html, /\/c\/&lt;conversation&gt;|\/c\/<conversation>/);
   assert.match(capture.html, /data-cgb-rect="300,700,120,40"/);
+  const scrubbedId = capture.html.match(/data-response-body="(id-[a-z0-9]+)"/)?.[1];
+  assert.ok(scrubbedId);
+  assert.ok(capture.html.includes(`data-chatgpt-search-message-ids="fallback-turn-0 ${scrubbedId}"`));
+  assert.match(capture.html, /data-chatgpt-search-unit-key="id-[a-z0-9]+:assistant"/);
+  assert.doesNotMatch(capture.html, /private-answer-id|private-turn-id/);
   assert.doesNotMatch(capture.html, /private-conversation|Secret private chat title|PRIVATE ANSWER BODY|Alexander private avatar|token=secret|avatar\.png/i);
   assert.ok(capture.metadata.redactedTextNodes >= 2);
 

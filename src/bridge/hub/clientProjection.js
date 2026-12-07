@@ -1,3 +1,5 @@
+import { isChatGptLibraryUrl } from '../../browserLaunch.js';
+
 export function activeRequestFromPayload(payload = {}, existing = null) {
   const requestId = String(payload.requestId || existing?.requestId || '').trim();
   if (!requestId) return existing || null;
@@ -90,6 +92,7 @@ export function publicClientProjection(client, { selectedClientId = '', serverIn
     chatMainReady: Boolean(client.chatMainReady),
     composerReady: Boolean(client.composerReady),
     pageReady: Boolean(client.pageReady),
+    promptPage: !isChatGptLibraryUrl(client.url),
     activeRequest: client.activeRequest || null,
     quarantined: Boolean(client.quarantined),
     quarantineReason: String(client.quarantineReason || ''),

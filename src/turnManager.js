@@ -118,6 +118,7 @@ export class TurnManager extends EventEmitter {
       sessionId: clean(input.sessionId || input.conversationId || thread.sessionId),
       sessionPolicy: clean(input.sessionPolicy) || (input.newSession ? 'new_per_turn' : 'reuse'),
       sourceClientId: clean(input.sourceClientId || input.clientId),
+      ...(typeof input.autoOpenTab === 'boolean' ? { autoOpenTab: input.autoOpenTab } : {}),
       project: input.project && typeof input.project === 'object' ? input.project : null,
       output: input.output && typeof input.output === 'object' ? input.output : { expected: clean(input.outputFormat) || 'text', required: false },
       metadata: input.metadata && typeof input.metadata === 'object' ? input.metadata : {},
@@ -166,6 +167,24 @@ export class TurnManager extends EventEmitter {
     await this.#record(id, status === 'cancelled' ? 'turn/cancelled' : 'turn/interrupted', { reason });
     this.#pump();
     return publicTurn(updated);
+  }
+
+  async steerTurn(id, message) {
+    const turnId = clean(id);
+    const text = clean(message);
+    if (!turnId || !text) throw new Error('A turn ID and steering message are required');
+    const turn = await this.getTurn(turnId);
+    if (turn?.status !== 'running' || !this.isTurnActive(turnId)) {
+      throw new Error('This turn must be running to accept a steering message');
+    }
+
+    await this.bridge.steerRequest(turnId, text, { steerReadyTimeoutMs: 45_000, submitTimeoutMs: 45_000 });
+    const item = await this.metadataStore.createItem({
+      id: compactId('item'), threadId: turn.threadId, turnId,
+      type: 'steering_message', status: 'completed', content: { text },
+    });
+    await this.#record(turnId, 'item/steering/created', { item });
+    return { item };
   }
 
   async recoverTurnFromLatestResponse(id = '', options = {}) {
@@ -380,7 +399,10 @@ export class TurnManager extends EventEmitter {
       normalDoneReceived = true;
 
       await reasoningTracker.finalize(response);
-      await answerWriter.finish(response);
+      const answerItemId = await answerWriter.finish(response);
+      if (answerItemId && response.parserAudit?.hasCitationControls && response.messageId && response.session?.id && response.sourceClientId) {
+        void this.#publishResponseSources(turn, answerItemId, response).catch(() => {});
+      }
       if (response.session?.id) await this.metadataStore.updateThread(turn.threadId, { sessionId: response.session.id });
       if (projectPack?.shouldAttach && projectPack.file?.id) {
         await this.projectService.markSnapshotUploaded({
@@ -439,6 +461,21 @@ export class TurnManager extends EventEmitter {
     } finally {
       this.#clearTurnRuntime(turnId, controller);
     }
+  }
+
+  async #publishResponseSources(turn, itemId, response) {
+    const history = await this.bridge.readConversationHistory(response.session.id, {
+      sourceClientId: response.sourceClientId,
+      sourceMessageId: response.messageId,
+      background: true,
+    });
+    if (history.status !== 'available' || history.source !== 'conversation-record' || history.conversationId !== response.session.id) return;
+    const { sources } = history.messages.find(message => message.id === response.messageId && message.role === 'assistant') || {};
+    if (!Array.isArray(sources) || !sources.length) return;
+    const item = await this.metadataStore.getItem(itemId);
+    if (item?.status !== 'completed' || item.content?.sourceMessageId !== response.messageId) return;
+    await this.metadataStore.updateItem(itemId, { content: { ...item.content, sources } });
+    await this.#record(turn.id, 'item/agentMessage/sources', { itemId, threadId: turn.threadId });
   }
 
   async #record(turnId, type, data = {}) {

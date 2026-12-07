@@ -10,7 +10,8 @@ const routerHandlerDependencies = [
   'handleSessionsNew', 'handleSessionsSelect', 'handleSessionsDelete', 'handleBrowserTabOpen',
   'handleBrowserTabIdentify', 'handleBrowserTabClose', 'handleBrowserOwnedTabClose', 'handleBrowserTabReload', 'handleLayoutCapture',
   'handleExtensionReload', 'handleArtifactFetch', 'handleResponseSnapshotRequest', 'handleResponseRecoverLatest',
-  'handleResponseRecoverTurnKey', 'handleResponseRecoverList', 'handleModelsList', 'handleEffortsList',
+  'handleResponseRecoverTurnKey', 'handleResponseRecoverList', 'handleResponseRegenerate', 'handleUserMessageEdit',
+  'handleConversationVersion', 'handleModelsList', 'handleEffortsList',
   'handleIntelligenceApply', 'handleComposerAttachmentsClear',
 ];
 

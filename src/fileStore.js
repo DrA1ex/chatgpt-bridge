@@ -265,9 +265,11 @@ export class FileStore {
     const buffer = decodeContent({ contentBase64, content });
     if (isImageArtifact(metadata) || isImageArtifact({ mime })) {
       const normalized = normalizeImageArtifact(buffer, { ...metadata, kind: 'image', name, mime });
-      name = normalized.name;
       mime = normalized.mime;
-      metadata = { ...metadata, kind: 'image', phase: 'READY', mime, name, size: buffer.length };
+      if (!Number.isInteger(metadata.historySource?.attachmentIndex)) {
+        name = normalized.name;
+        metadata = { ...metadata, kind: 'image', phase: 'READY', mime, name, size: buffer.length };
+      }
     }
     const fileName = safeName(name || artifactId || 'artifact');
     const id = artifactId || `artifact_${crypto.randomBytes(10).toString('hex')}`;

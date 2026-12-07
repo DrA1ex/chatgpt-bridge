@@ -460,8 +460,10 @@ async function waitForSteerWindow(options, turnId, timeoutMs = 90_000) {
       || Boolean(active?.sawGenerating);
     const semanticProgress = Number(active?.thinkingLength || 0) > 0 || Number(active?.answerLength || 0) > 0
       || Number(active?.progressTextLength || 0) > 0;
-    const explicitSteerControl = active?.lastProgressEvent?.sendButtonVisible === true || active?.lastProgressEvent?.steerControlVisible === true;
-    if (accepted && promptSubmitted && generationActive && (semanticProgress || explicitSteerControl) && active && !active.done) {
+    const composerControl = active?.lastProgressEvent?.sendButtonVisible === true
+      || active?.lastProgressEvent?.steerControlVisible === true
+      || active?.lastProgressEvent?.stopButtonVisible === true;
+    if (accepted && promptSubmitted && generationActive && (semanticProgress || composerControl) && active && !active.done) {
       return { terminal: false, ...last };
     }
     return null;

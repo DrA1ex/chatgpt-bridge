@@ -75,6 +75,8 @@ turn/start
 turn/get
 turn/list
 turn/interrupt
+turn/steer
+browser/tabs/open
 models/list
 efforts/list
 file/upload
@@ -83,6 +85,12 @@ project/open
 project/scan
 project/pack
 ```
+
+- `turn/start` accepts `newSession: true` to submit to a new ChatGPT chat. Set `autoOpenTab: true` to let the server open the target ChatGPT tab if no eligible tab is connected.
+- `browser/tabs/open` opens ChatGPT and waits for that exact tab to connect. An optional `sourceClientId` selects which connected extension client opens the tab. When there is no connected client, Bridge uses the system browser. The result contains `sourceClientId` for the newly connected tab and its `browserTabId`.
+- `turn/steer` takes `{ turnId, message }` for a running local turn. It uses that request's existing browser lease and adds a `steering_message` item after ChatGPT confirms the correction. The turn ID remains the same.
+- `models/list` and `efforts/list` accept an optional `sourceClientId` to read the selected ChatGPT tab.
+- With `initialize({ view: 'chat' })`, `item/agentMessage/delta` carries a full current text snapshot for its `itemId`. Replace the previous text for that item. Use `turn/get` or `thread/get` to reconcile after reconnecting.
 
 Example:
 
@@ -152,9 +160,34 @@ Do not create transport-specific turn completion logic, retry rules, or artifact
 It refreshes an attached conversation without changing local execution records.
 Background reads never navigate or scroll. `thread/get` includes the current
 canonical presentation and optional `historyLive` external-generation state.
+When the selected ChatGPT tab receives HTTP 429 on a history read, Bridge
+preserves saved messages and returns `rateLimit: { source: "chatgpt", retryAt,
+sourceClientId }`. The timestamp is in Unix milliseconds. The extension
+honors `Retry-After` or waits 30 seconds if the header is missing or invalid.
+A first attach with no readable history returns `CHATGPT_RATE_LIMIT` and the
+same fields in `error.data.rateLimit`.
 
 `thread/history/dismiss` and `thread/history/retry` accept `{ threadId, turnId }`
 for an unresolved terminal local prompt. Retry additionally accepts
 `confirmUncertain: true` and an optional `sourceClientId`. They preserve the
 remote conversation and local execution records. Retry creates one new turn
 with an idempotency key and dismisses the old attempt from the history view.
+
+`thread/history/regenerate` takes `{ threadId, assistantMessageId, sourceClientId? }`
+and returns `{ thread }`. It asks ChatGPT to regenerate the latest completed
+reply in the same conversation. The selected tab must show that conversation.
+Poll `thread/history/refresh` and `thread/get` while `historyLive.regenerating`
+is set. If ChatGPT does not confirm the action, refresh history to check the
+current answer before requesting another regeneration.
+
+`thread/history/edit` takes `{ threadId, userMessageId, message, sourceClientId? }`
+and returns `{ thread }`. It edits the identified user message in the connected
+conversation. Read `thread/get` while `historyLive.editing` is active for the
+replacement prompt and reply, and call `thread/history/refresh` to settle the
+branch. Stored local runs remain available through `turn/get`.
+
+`thread/history/version` takes `{ threadId, userMessageId, sourceClientId?, index? }`
+and returns `{ version: { index, current, hasNext, messages } | null }`. The index
+starts at 1. Each message contains `{ role, text }` with the preview's Markdown
+text. Bridge reads the native versions dialog for the identified user message
+in the idle source tab. It keeps the active branch and stored execution intact.

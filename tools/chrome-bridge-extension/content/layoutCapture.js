@@ -2,7 +2,8 @@
   'use strict';
 
   const SKIPPED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK']);
-  const BOOLEAN_ATTRIBUTES = new Set(['disabled', 'checked', 'selected', 'hidden', 'open', 'multiple', 'required']);
+  const BOOLEAN_ATTRIBUTES = new Set(['disabled', 'checked', 'selected', 'hidden', 'open', 'multiple', 'required',
+    'data-chatgpt-agent-turn-start', 'data-streaming-response-status']);
   const SAFE_ATTRIBUTES = new Set([
     'role', 'type', 'name', 'contenteditable', 'tabindex', 'draggable',
     'aria-expanded', 'aria-haspopup', 'aria-selected', 'aria-checked', 'aria-disabled',
@@ -10,6 +11,7 @@
     'data-testid', 'data-sidebar-item', 'data-message-author-role', 'data-turn',
     'data-state', 'data-fill', 'data-size', 'data-active', 'data-revealed',
     'data-scrolled-from-end', 'data-scrolled-from-top', 'data-trailing-button',
+    'data-talvt-turn-state', 'data-conversation-role', 'data-markdown-text-style',
   ]);
   const SENSITIVE_SELECTOR = [
     '[data-message-author-role]',
@@ -72,6 +74,16 @@
         return classes ? { name, value: classes } : null;
       }
       if (name === 'id') return { name, value: semanticId(rawValue) };
+      // Keep relationships between turn and response nodes visible, while
+      // replacing native message and conversation identifiers.
+      if (['data-message-id', 'data-response-body', 'data-turn-key', 'data-chatgpt-search-message-ids'].includes(name)) {
+        return { name, value: rawValue.trim().split(/\s+/).slice(0, 20)
+          .map(id => /^fallback-turn-\d+$/.test(id) ? id : semanticId(id)).join(' ') };
+      }
+      if (name === 'data-chatgpt-search-unit-key') {
+        const role = rawValue.match(/:(user|assistant)$/)?.[0] || '';
+        return { name, value: `${semanticId(rawValue)}${role}` };
+      }
       if (name === 'href' || name === 'action') {
         const value = safePath(rawValue);
         return value ? { name, value } : null;
