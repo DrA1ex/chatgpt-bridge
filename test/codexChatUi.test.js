@@ -284,6 +284,26 @@ test('safe Markdown renders chat formatting and escapes untrusted HTML and unsaf
   assert.doesNotMatch(html, /<script>|href="javascript:/);
 });
 
+test('stored ChatGPT card markup renders a safe grid outside code blocks', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const card = [
+    '<card gap={3}>', '<grid columns={2}>', '<grid-item>', '<caption>Регрессионные тесты</caption>',
+    '<title size="2xl" color="success" tabularNums={true}>748 / 748</title>', '<caption>34 набора</caption>',
+    '</grid-item>', '</grid>', '<divider/>',
+    '<row><icon name="check-circle-filled" color="success"/><text size="sm">Все файлы проверены</text></row>',
+    '</card>',
+  ];
+  const escaped = card.map(line => line.replaceAll('<', '\\<').replaceAll('>', '\\>') + '\\');
+  const normal = renderMarkdown(card.join('\n'));
+  assert.equal(renderMarkdown(escaped.join('\n')), normal);
+  assert.match(normal, /<section class="assistant-card"><div class="card-grid card-columns-2">/);
+  assert.match(normal, /<strong class="card-title card-title-large card-tabular card-success">748 \/ 748<\/strong>/);
+  assert.match(normal, /aria-hidden="true">✓<\/span><span class="card-text">Все файлы проверены<\/span>/);
+  assert.match(renderMarkdown(['~~~jsx', ...card, '~~~'].join('\n')), /^<pre><code>&lt;card/);
+  assert.doesNotMatch(renderMarkdown('<card><text><img src="https://example.com/image" onerror="alert(1)"></text></card>'), /<img\b/);
+  assert.doesNotMatch(renderMarkdown('<card><grid columns={2}>'), /<section\b/);
+});
+
 test('chat bubbles display encoded SVG and raster images without enabling raw document media', async () => {
   const { renderMarkdown, renderPlainTextWithImages } = await import('../tools/codex-chat-ui/markdown.js');
   const svg = 'data:image/svg+xml;charset=utf-8,%3Csvg%20style%3D%22color%3Argb(13%2C13%2C13)%22%2F%3E';

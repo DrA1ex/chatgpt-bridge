@@ -650,6 +650,20 @@
     .markdown-body .task-list-item { list-style:none; }
     .markdown-body .task-list-item input { margin-inline:0 0.4em; vertical-align:middle; }
     .markdown-body hr { border:0; border-top:1px solid var(--border); margin:1em 0; }
+    .markdown-body .assistant-card { display:grid; gap:12px; margin:.85em 0; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--panel); }
+    .card-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+    .card-columns-2 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .card-columns-3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .card-columns-4 { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .card-grid-item { display:grid; align-content:start; gap:3px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
+    .card-caption { color:var(--muted); }
+    .card-title-large { font-size:clamp(1.25rem,3vw,1.65rem); line-height:1.2; }
+    .card-tabular { font-variant-numeric:tabular-nums; }
+    .card-success, .card-check { color:#56d39a; }
+    .card-row { display:flex; align-items:baseline; gap:8px; font-size:.9em; }
+    .card-check { flex:none; }
+    .markdown-body .assistant-card hr { margin:0; }
+    @media (max-width:560px) { .card-grid { grid-template-columns:minmax(0,1fr); } }
     .chat-sidebar .thread-list { flex:1; min-height:0; max-height:none; border:0; overflow-y:auto; background:transparent; }
     .chat-sidebar .thread-row {
       display:block; width:100%; margin:0 0 3px; padding:9px 10px; background:transparent;

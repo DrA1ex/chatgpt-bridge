@@ -190,12 +190,12 @@ export function mergeConversationItems(imported, local, live = [], canonical = t
       ? (item.status === 'in_progress' && answer.status === 'in_progress' ? answer : withCanonical(answer, item)) : item);
     groups[index] = [
       ...(remoteUser ? [user ? withCanonical(user, remoteUser) : remoteUser] : []),
-      ...extra.filter(item => item.type === 'reasoning'),
+      ...extra.filter(item => item.type === 'reasoning' || item.type === 'progress'),
       ...renderedAnswers,
       // API can lag an active/local response; keep only genuinely local
       // output while no authoritative answer has appeared.
       ...(!remoteAnswers.length && answer ? [answer] : []),
-      ...extra.filter(item => item.type !== 'reasoning'),
+      ...extra.filter(item => item.type !== 'reasoning' && item.type !== 'progress'),
     ];
   }
   return [...groups.flat(), ...unmatched].map((item, index) => ({ ...item, historyOrder: index }));

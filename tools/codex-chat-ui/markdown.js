@@ -80,6 +80,75 @@ const isTable = (line, separator) => line?.includes('|') && separator?.includes(
   cells(separator).every(cell => /^:?-{3,}:?$/.test(cell)) &&
   cells(line).length === cells(separator).length;
 
+const cardStart = /^ {0,3}\\?<card(?=[\s>\\])/;
+const cardClosing = /\\?<\/card\\?>\\?\s*$/;
+const cardTags = {
+  card: ['grid', 'row', 'caption', 'title', 'text', 'divider'],
+  grid: ['grid-item'],
+  'grid-item': ['caption', 'title', 'text'],
+  row: ['icon', 'caption', 'title', 'text'],
+  caption: [], title: [], text: [], icon: [], divider: [],
+};
+
+function renderAssistantCard(lines, start, renderInline) {
+  const source = [];
+  let length = 0;
+  for (let index = start; index < Math.min(lines.length, start + 120); index++) {
+    const line = lines[index];
+    if (fence.test(line) || (index > start && cardStart.test(line))) return null;
+    length += line.length + 1;
+    if (length > 32_000) return null;
+    source.push(line.replace(/\\</g, '<').replace(/\\>\\?\s*$/g, '>').replace(/\\>/g, '>'));
+    if (cardClosing.test(line)) {
+      const html = renderCardTree(source.join('\n'), renderInline);
+      return html ? { html, index: index + 1 } : null;
+    }
+  }
+  return null;
+}
+
+function renderCardTree(source, renderInline) {
+  const stack = [];
+  const leaf = new Set(['caption', 'title', 'text']);
+  const tagPattern = /<(\/?)([a-z-]+)((?:\s+[A-Za-z]+=(?:"[^"<>\n]*"|\{(?:\d+|true|false)\}))*)\s*(\/?)>/g;
+  let end = 0;
+  let result = '';
+  for (const match of source.matchAll(tagPattern)) {
+    const [, closing, tag, rawProps, selfClosing] = match;
+    const between = source.slice(end, match.index).trim();
+    end = match.index + match[0].length;
+    if (!Object.hasOwn(cardTags, tag)) return '';
+    const parent = stack.at(-1);
+    if (between && (!leaf.has(parent?.tag) || between.includes('<'))) return '';
+    if (between) result += renderInline(between);
+    if (closing) {
+      if (parent?.tag !== tag || rawProps || selfClosing) return '';
+      result += `</${stack.pop().element}>`;
+      if (!stack.length) return source.slice(end).trim() ? '' : result;
+      continue;
+    }
+    if (parent ? !cardTags[parent.tag].includes(tag) : tag !== 'card') return '';
+    const props = Object.fromEntries([...rawProps.matchAll(/([A-Za-z]+)=(?:"([^"<>\n]*)"|\{(\d+|true|false)\})/g)]
+      .map(([, key, quoted, literal]) => [key, quoted ?? literal]));
+    if (tag === 'divider' || tag === 'icon') {
+      if (!selfClosing) return '';
+      if (tag === 'divider') result += '<hr>';
+      else if (props.name === 'check-circle-filled') result += '<span class="card-check" aria-hidden="true">✓</span>';
+      continue;
+    }
+    if (selfClosing) return '';
+    const element = ({ card: 'section', caption: 'small', title: 'strong', text: 'span' })[tag] || 'div';
+    const classes = [tag === 'card' ? 'assistant-card' : `card-${tag}`];
+    if (tag === 'grid' && /^[1-4]$/.test(props.columns || '')) classes.push(`card-columns-${props.columns}`);
+    if (tag === 'title' && props.size === '2xl') classes.push('card-title-large');
+    if (tag === 'title' && props.tabularNums === 'true') classes.push('card-tabular');
+    if (leaf.has(tag) && props.color === 'success') classes.push('card-success');
+    result += `<${element} class="${classes.join(' ')}">`;
+    stack.push({ tag, element });
+  }
+  return '';
+}
+
 function renderList(lines, index, options, depth) {
   const [, indent, marker] = lines[index].match(listItem);
   const ordered = /^\d/.test(marker);
@@ -134,11 +203,13 @@ export function renderMarkdown(value, options = {}, depth = 0) {
   let i = 0;
   const lineToHtml = source => inline(source, options);
   const boundary = index => !lines[index]?.trim() || fence.test(lines[index]) || heading.test(lines[index])
-    || rule.test(lines[index]) || displayMathOpen.test(lines[index]) || isListStart(lines[index]) || /^\s*>/.test(lines[index])
+    || rule.test(lines[index]) || cardStart.test(lines[index]) || displayMathOpen.test(lines[index]) || isListStart(lines[index]) || /^\s*>/.test(lines[index])
     || isTable(lines[index], lines[index + 1]);
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
+    const card = cardStart.test(line) && renderAssistantCard(lines, i, lineToHtml);
+    if (card) { blocks.push(card.html); i = card.index; continue; }
     const opening = line.match(fence);
     if (opening) {
       const code = [];
