@@ -51,6 +51,43 @@ test('MetadataStore stores threads, turns, and items', async () => {
   assert.equal((await store.listItems({ turnId: turn.id })).length, 1);
 });
 
+test('JSON metadata updates preserve legacy history without rewriting the snapshot', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-json-history-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const basePath = path.join(dir, 'metadata.json');
+  const base = JSON.stringify({
+    threads: { original: { id: 'original', title: 'Imported chat' } },
+    turnEvents: { first: [{ type: 'turn/queued', data: {} }] },
+  });
+  await fs.writeFile(basePath, base);
+  await fs.writeFile(path.join(dir, 'metadata.sqlite'), 'A pre-existing database with an unsupported format');
+  const store = new MetadataStore(dir);
+  await store.ready;
+  assert.equal(store.mode, 'json');
+  await store.createTurn({ id: 'first', threadId: 'original', idempotencyKey: 'submit-1' });
+  await store.createItem({ id: 'answer', turnId: 'first', threadId: 'original', type: 'agent_message' });
+  await Promise.all([
+    store.addTurnEvent('first', { type: 'prompt.sent', data: { accepted: true } }),
+    store.addTurnEvent('first', { type: 'turn/completed' }),
+    store.updateItem('answer', { content: { text: 'Ready' } }),
+  ]);
+  assert.equal(await fs.readFile(basePath, 'utf8'), base);
+
+  const eventsDirectory = path.join(dir, 'metadata-records');
+  const journal = (await fs.readdir(eventsDirectory)).find(name => name.endsWith('.jsonl'));
+  await fs.appendFile(path.join(eventsDirectory, journal), '{"unfinished":');
+  const reopened = new MetadataStore(dir);
+  await reopened.ready;
+  assert.equal((await reopened.getThread('original')).title, 'Imported chat');
+  assert.equal((await reopened.getTurnByIdempotencyKey('submit-1')).id, 'first');
+  assert.equal((await reopened.getItem('answer')).content.text, 'Ready');
+  assert.deepEqual((await reopened.listTurnEvents('first')).map(event => event.type), ['turn/queued', 'prompt.sent', 'turn/completed']);
+  await reopened.addTurnEvent('first', { type: 'test/reopened' });
+  const next = new MetadataStore(dir);
+  await next.ready;
+  assert.equal((await next.listTurnEvents('first')).at(-1).type, 'test/reopened');
+});
+
 test('TurnManager creates a queued turn and completes it through the bridge', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-turn-'));
   const metadataStore = new MetadataStore(dir);

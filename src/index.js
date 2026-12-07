@@ -178,7 +178,9 @@ if (isDebugClient) {
   log(`Extension WebSocket: ws://127.0.0.1:${config.port}/extension/ws`);
   log(`Codex-like WebSocket: ws://127.0.0.1:${config.port}/codex/ws`);
   log(`Data directory: ${config.dataDir}`);
-  log(`Metadata store: ${metadataStore.dbPath || metadataStore.jsonPath}`);
+  void metadataStore.ready.then(() => {
+    log(`Metadata store: ${metadataStore.mode === 'sqlite' ? metadataStore.dbPath : metadataStore.jsonStore.directory}`);
+  }).catch((error) => logError('Metadata store could not be opened:', error));
   if (setupInfo.generated.length) log(`[setup] Generated ${setupInfo.generated.join(', ')} in ${setupInfo.path}`);
   log(`[setup] Open ${config.publicBaseUrl}/setup to configure the browser extension.`);
 

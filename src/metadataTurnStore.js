@@ -11,9 +11,8 @@ function parse(raw, fallback = null) {
 export class MetadataTurnStore {
   #jsonMutation = Promise.resolve();
 
-  constructor(store, saveJson) {
+  constructor(store) {
     this.store = store;
-    this.saveJson = saveJson;
   }
 
   async createTurn(turn = {}) {
@@ -37,10 +36,7 @@ export class MetadataTurnStore {
       await store.db.run(`INSERT INTO turns (id, thread_id, idempotency_key, status, created_at, updated_at, started_at, completed_at, input_json, output_json, error_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, record.id, record.threadId, record.idempotencyKey || null, record.status, record.createdAt, record.updatedAt, record.startedAt || null, record.completedAt || null, json(record.input), json(record.output), json(record.error));
     } else {
-      store.state.turns[record.id] = clone(record);
-      if (record.idempotencyKey) store.state.turns[`idempotency:${record.idempotencyKey}`] = { ref: record.id };
-      store.state.turnEvents[record.id] = store.state.turnEvents[record.id] || [];
-      await this.saveJson();
+      await store.jsonStore.put('turns', record.id, record);
     }
     return clone(record);
   }
@@ -80,10 +76,7 @@ export class MetadataTurnStore {
     return await this.#withJsonMutation(async () => {
       const existing = await this.getTurnByIdempotencyKey(idempotencyKey);
       if (existing) return { created: false, turn: existing };
-      store.state.turns[record.id] = clone(record);
-      store.state.turns[`idempotency:${idempotencyKey}`] = { ref: record.id };
-      store.state.turnEvents[record.id] = store.state.turnEvents[record.id] || [];
-      await this.saveJson();
+      await store.jsonStore.put('turns', record.id, record);
       return { created: true, turn: clone(record) };
     });
   }
@@ -134,8 +127,7 @@ export class MetadataTurnStore {
         output: patch.output !== undefined ? patch.output : current.output,
         error: patch.error !== undefined ? patch.error : current.error,
       };
-      store.state.turns[ref] = clone(next);
-      await this.saveJson();
+      await store.jsonStore.put('turns', ref, next);
       return clone(next);
     });
   }
@@ -200,8 +192,7 @@ export class MetadataTurnStore {
     if (store.mode === 'sqlite') {
       await store.db.run('UPDATE turns SET status = ?, updated_at = ?, started_at = ?, completed_at = ?, input_json = ?, output_json = ?, error_json = ? WHERE id = ?', next.status, next.updatedAt, next.startedAt || null, next.completedAt || null, json(next.input), json(next.output), json(next.error), id);
     } else {
-      store.state.turns[id] = clone(next);
-      await this.saveJson();
+      await store.jsonStore.put('turns', id, next);
     }
     if (next.threadId) await store.updateThread(next.threadId, { updatedAt: next.updatedAt }).catch(() => null);
     return clone(next);

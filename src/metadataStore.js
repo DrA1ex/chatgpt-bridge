@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
+import { MetadataJsonStore } from './metadataJsonStore.js';
 import { MetadataTurnStore } from './metadataTurnStore.js';
 
 function nowIso() { return new Date().toISOString(); }
@@ -14,27 +15,32 @@ export class MetadataStore {
   constructor(rootDir = config.dataDir) {
     this.rootDir = rootDir;
     this.dbPath = path.join(rootDir, 'metadata.sqlite');
-    this.jsonPath = path.join(rootDir, 'metadata.json');
+    this.jsonStore = new MetadataJsonStore(rootDir);
     this.mode = 'pending';
     this.db = null;
-    this.state = { downloads: {}, threads: {}, turns: {}, items: {}, turnEvents: {} };
+    this.state = null;
     this.ready = this.#init();
-    this.turnStore = new MetadataTurnStore(this, () => this.#saveJson());
+    this.turnStore = new MetadataTurnStore(this);
   }
 
   async #init() {
     await fs.mkdir(this.rootDir, { recursive: true });
-    try {
-      const sqlite = await import('sqlite');
-      const sqlite3 = await import('sqlite3');
-      const driver = sqlite3.default?.Database || sqlite3.Database;
-      this.db = await sqlite.open({ filename: this.dbPath, driver });
-      this.mode = 'sqlite';
-      await this.#initSqlite();
-    } catch {
-      this.mode = 'json';
-      await this.#initJson();
+    if (!await this.jsonStore.hasOverlays()) {
+      try {
+        const sqlite = await import('sqlite');
+        const sqlite3 = await import('sqlite3');
+        const driver = sqlite3.default?.Database || sqlite3.Database;
+        this.db = await sqlite.open({ filename: this.dbPath, driver });
+        await this.#initSqlite();
+        this.mode = 'sqlite';
+        return;
+      } catch {
+        await this.db?.close().catch(() => {});
+        this.db = null;
+      }
     }
+    this.state = await this.jsonStore.load();
+    this.mode = 'json';
   }
 
   async #initSqlite() {
@@ -111,26 +117,6 @@ export class MetadataStore {
     }
   }
 
-  async #initJson() {
-    try {
-      const raw = await fs.readFile(this.jsonPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      this.state = {
-        downloads: parsed.downloads && typeof parsed.downloads === 'object' ? parsed.downloads : {},
-        threads: parsed.threads && typeof parsed.threads === 'object' ? parsed.threads : {},
-        turns: parsed.turns && typeof parsed.turns === 'object' ? parsed.turns : {},
-        items: parsed.items && typeof parsed.items === 'object' ? parsed.items : {},
-        turnEvents: parsed.turnEvents && typeof parsed.turnEvents === 'object' ? parsed.turnEvents : {},
-      };
-    } catch {
-      await this.#saveJson();
-    }
-  }
-
-  async #saveJson() {
-    await fs.writeFile(this.jsonPath, JSON.stringify(this.state, null, 2), 'utf8');
-  }
-
   async createDownload(download) {
     await this.ready;
     const record = {
@@ -151,8 +137,7 @@ export class MetadataStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, record.id, record.ownerId, record.artifactId, record.fileId, record.name, record.mime, record.size, record.sha256, record.path, record.createdAt, json(record.metadata));
 
     } else {
-      this.state.downloads[record.id] = clone(record);
-      await this.#saveJson();
+      await this.jsonStore.put('downloads', record.id, record);
     }
     return clone(record);
   }
@@ -199,8 +184,7 @@ export class MetadataStore {
       await this.db.run(`INSERT INTO threads (id, title, cwd, session_id, status, archived, created_at, updated_at, metadata_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, record.id, record.title, record.cwd, record.sessionId, record.status, record.archived ? 1 : 0, record.createdAt, record.updatedAt, json(record.metadata));
     } else {
-      this.state.threads[record.id] = clone(record);
-      await this.#saveJson();
+      await this.jsonStore.put('threads', record.id, record);
     }
     return clone(record);
   }
@@ -248,8 +232,7 @@ export class MetadataStore {
     if (this.mode === 'sqlite') {
       await this.db.run('UPDATE threads SET title = ?, cwd = ?, session_id = ?, status = ?, archived = ?, updated_at = ?, metadata_json = ? WHERE id = ?', next.title, next.cwd || '', next.sessionId || '', next.status || 'active', next.archived ? 1 : 0, next.updatedAt, json(next.metadata || {}), id);
     } else {
-      this.state.threads[id] = clone(next);
-      await this.#saveJson();
+      await this.jsonStore.put('threads', id, next);
     }
     return clone(next);
   }
@@ -288,8 +271,7 @@ export class MetadataStore {
       await this.db.run(`INSERT INTO items (id, thread_id, turn_id, type, status, created_at, updated_at, content_json, artifact_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, record.id, record.threadId, record.turnId, record.type, record.status, record.createdAt, record.updatedAt, json(record.content), record.artifactId || null);
     } else {
-      this.state.items[record.id] = clone(record);
-      await this.#saveJson();
+      await this.jsonStore.put('items', record.id, record);
     }
     return clone(record);
   }
@@ -327,8 +309,7 @@ export class MetadataStore {
     if (this.mode === 'sqlite') {
       await this.db.run('UPDATE items SET status = ?, updated_at = ?, content_json = ?, artifact_id = ? WHERE id = ?', next.status, next.updatedAt, json(next.content || {}), next.artifactId || null, id);
     } else {
-      this.state.items[id] = clone(next);
-      await this.#saveJson();
+      await this.jsonStore.put('items', id, next);
     }
     return clone(next);
   }
@@ -344,9 +325,7 @@ export class MetadataStore {
     if (this.mode === 'sqlite') {
       await this.db.run('INSERT INTO turn_events (turn_id, time, type, level, data_json) VALUES (?, ?, ?, ?, ?)', turnId, normalized.time, normalized.type, normalized.level, json(normalized.data));
     } else {
-      this.state.turnEvents[turnId] = this.state.turnEvents[turnId] || [];
-      this.state.turnEvents[turnId].push(clone(normalized));
-      await this.#saveJson();
+      await this.jsonStore.appendEvent(turnId, normalized);
     }
     return clone(normalized);
   }
