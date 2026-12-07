@@ -3,8 +3,8 @@
 ## Current source versions
 
 - Bridge package: `6.5.0`.
-- Extension manifest: `2.9.0`.
-- Content runtime: `4.9.0`.
+- Extension manifest: `2.9.1`.
+- Content runtime: `4.9.1`.
 - Extension protocol: `5` only.
 - Background persistence schema: `6` only.
 - Workflow runtime schema: `3` only.

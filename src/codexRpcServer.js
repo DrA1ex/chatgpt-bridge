@@ -173,8 +173,15 @@ export class CodexRpcServer extends EventEmitter {
       case 'turn/interrupt': return this.#turnInterrupt(params);
       case 'turn/steer': return this.turnManager.steerTurn(params.turnId, params.message);
       case 'browser/tabs/open': return this.#openBrowserTab(params);
-      case 'models/list': return await this.bridge.listModels({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000 });
+      case 'models/list': return await this.bridge.listModels({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000, allowPartial: params.allowPartial === true });
       case 'efforts/list': return await this.bridge.listEfforts({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000 });
+      case 'intelligence/apply': {
+        const sourceClientId = String(params.sourceClientId || '').trim();
+        const model = String(params.model || '').trim();
+        const effort = String(params.effort || '').trim();
+        if (!sourceClientId || (!model && !effort)) throw new Error('Choose a ChatGPT tab and a model or reasoning effort');
+        return await this.#turnStarts.runExclusive(() => this.bridge.applyIntelligence({ model, effort }, { sourceClientId }));
+      }
       case 'file/upload': return this.#fileUpload(params);
       case 'artifact/download': return this.#artifactDownload(params);
       case 'project/open': return this.#projectOpen(params);

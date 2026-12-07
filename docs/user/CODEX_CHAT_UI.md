@@ -27,7 +27,7 @@ The launcher reads `API_TOKEN` from `~/.bridge-data/.env` by default. Export `AP
 
 1. In the header, select the ChatGPT tab to control. Use **Auto** when one compatible tab is connected.
 2. To start fresh, choose **New chat** in the sidebar. Use **+ Tab** to open and connect a dedicated ChatGPT tab. If no tab is connected, Bridge opens one when you send the first message.
-3. Use the model and reasoning effort selectors next to the composer to see the options available in the selected tab.
+3. Use the model and reasoning effort selectors next to the composer to change the settings in the selected tab. WebUI also reflects changes made in ChatGPT.
 4. Click **Attach** to add local files. Type your message and press **Enter** or click **Send**. Use **Shift+Enter** to add a line break.
 5. Follow the streamed response in the conversation. Replies can include Markdown formatting, tables, code, links, equations, and read-only task lists that show each item's checked state. For answers with web citations, verified links appear under **Sources** when available. Imported messages show those links inline. Generated files and images appear as artifact cards. Keep the source tab available until Bridge captures those artifacts.
 

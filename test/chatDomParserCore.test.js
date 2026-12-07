@@ -414,6 +414,18 @@ test('model trigger remains authoritative when a transient submenu check is stal
   assert.equal(state.checkedModel.label, 'GPT-5.6 Thinking');
 });
 
+test('model matching preserves the boundary between GPT-6 and GPT-6.2', async () => {
+  const core = await loadCore();
+  const [gpt62, gpt6] = core.normalizeIntelligenceOptions('model', [
+    { label: 'GPT-6.2', checked: true },
+    { label: 'GPT-6' },
+  ]);
+  assert.equal(core.intelligenceOptionMatches(gpt62, 'GPT-6'), false);
+  assert.equal(core.intelligenceOptionMatches(gpt6, gpt62.id), false);
+  assert.equal(core.intelligenceOptionMatches(gpt62, gpt62.id), true);
+  assert.equal(core.resolveCurrentModel([gpt62, gpt6], { label: 'GPT-6' }).current.id, gpt6.id);
+});
+
 test('localized intelligence fixture preserves top-level efforts and portal model submenu structure', async () => {
   const html = await fs.readFile(path.resolve('test/fixtures/chat-dom/intelligence-picker-ru.html'), 'utf8');
   assert.match(html, /data-testid="composer-intelligence-picker-content"/);

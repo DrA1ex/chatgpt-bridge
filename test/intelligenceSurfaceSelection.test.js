@@ -272,6 +272,13 @@ test('current slider picker finds the embedded model-view toggle without submenu
 
   const { commands } = await loadRuntime({ roots: [composerRoot], composer, composerRoot });
   assert.equal(commands.modelSubmenuOpener(picker), viewToggle);
+
+  const reset = element({ signal: 'Сбросить настройки' });
+  viewToggle.hasAttribute = () => false;
+  viewToggle.getAttribute = (name) => name === 'aria-label' ? 'Выбрать модель' : '';
+  reset.querySelector = () => null;
+  picker.querySelectorAll = (selector) => selector === '[role="menuitem"]' ? [powerControl, viewToggle, reset] : [];
+  assert.equal(commands.modelSubmenuOpener(picker), viewToggle);
 });
 
 test('High slider selection waits for each keyboard step to commit', async () => {
@@ -358,7 +365,7 @@ async function checkRadixPickerActivation({ background = false } = {}) {
     ...(background ? {
       clock: { now: () => now },
       delay: async () => {
-        now += 1_000;
+        now += 1_400;
         if (clicked) opened = true;
       },
     } : {}),
@@ -382,7 +389,7 @@ test('intelligence picker confirms an observed menu when the background tab deli
 });
 
 
-async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIndex = 2, expectedEffort }) {
+async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIndex = 2, expectedEffort, verifyPointer = false }) {
   const composer = element({ rect: { left: 250, right: 900, top: 650, bottom: 750, width: 650, height: 100 } });
   const trigger = element({ signal: 'Высокий', rect: { left: 700, right: 790, top: 700, bottom: 740, width: 90, height: 40 } });
   trigger.id = 'radix-intelligence-trigger';
@@ -453,6 +460,15 @@ async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIn
   });
   const sliderRoot = element({ rect: { left: 0, right: 100, top: 0, bottom: 24, width: 100, height: 24 } });
   sliderRoot.querySelectorAll = (selector) => selector === 'span' ? ticks : [];
+  let sliderClicks = 0;
+  sliderRoot.dispatchEvent = (event) => {
+    if (event.type === 'click') {
+      sliderClicks += 1;
+      currentIndex = 2;
+    }
+    return true;
+  };
+  slider.dispatchEvent = () => assert.fail('The confirmed pointer selection must not send keyboard events');
   const sliderControl = element({ signal: 'Power' });
   sliderControl.querySelector = (selector) => selector === '[role="slider"]' ? slider : null;
   const simple = element();
@@ -521,6 +537,12 @@ async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIn
   assert.deepEqual(Array.from(state.efforts, (effort) => effort.id), expectedOptions);
   assert.equal(state.selectedEffort?.id, expectedEffort);
   assert.equal(toggleClicks, 0, 'read-only model discovery must not open an already mounted inactive advanced view');
+  if (verifyPointer) {
+    const option = commands.effortSliderOptions(menu).options.find(entry => entry.id === 'high');
+    assert.equal(await commands.selectEffortSliderOption({ root: sliderRoot, slider, control: sliderControl }, option), true);
+    assert.equal(sliderClicks, 1);
+    assert.equal(commands.readObservedIntelligence().selectedEffort.id, 'high');
+  }
 }
 
 test('model listing reads mounted inactive advanced-view options without opening it', async () => {
@@ -533,4 +555,8 @@ test('the composer picker reads the ARIA effort and mounted models without test 
 
 test('a four-position ARIA range exposes Extra High without test IDs', async () => {
   await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 3, maxIndex: 3, expectedEffort: 'xhigh' });
+});
+
+test('one confirmed pointer selection updates the observed effort without a keyboard replay', async () => {
+  await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 1, expectedEffort: 'medium', verifyPointer: true });
 });

@@ -966,8 +966,7 @@ import katex from './vendor/katex.mjs';
   let steeringTurn = false;
   let selectedFiles = [];
   let answerRevision = 0;
-  let intelligenceRevision = 0;
-  let intelligenceSource = null;
+  let intelligenceTab = null;
   let previewRequest = null;
   let pendingSubmission = null;
 
@@ -1177,7 +1176,7 @@ import katex from './vendor/katex.mjs';
         await loadBrowserClients();
         startBrowserClientPolling();
         if (currentThreadId) await loadThreadConversation({ id: currentThreadId }, { quiet: true });
-        void Promise.allSettled([loadThreads(), loadIntelligence()]);
+        void loadThreads();
       } catch (err) {
         toast(err.message, true);
       }
@@ -1218,6 +1217,8 @@ import katex from './vendor/katex.mjs';
       logLine('·', `socket closed (${event.code})${reason}`, event.code === 1000 ? '' : 'log-err');
       ws = null;
       rejectPending(new Error(`WebSocket closed (${event.code})${reason}`));
+      intelligenceTab = null;
+      renderIntelligence();
       setStatus('', 'Disconnected');
       setConnectedUi(false);
       stopPolling();
@@ -1527,11 +1528,8 @@ import katex from './vendor/katex.mjs';
       chosen = chooseSuggestedBrowserClient(clients, data?.activeClient || null);
     }
     select.value = chosen;
-    if (isOpen() && intelligenceSource !== null && chosen !== intelligenceSource && !currentTurnIsActive() && !submittingTurn) {
-      void loadIntelligence({ reset: true });
-    }
-
     const selected = clients.find(client => client.id === select.value);
+    if (!openingTab) syncIntelligence(selected);
     if (!clients.length) {
       const quarantined = (data?.clients || []).filter(client => client?.quarantined);
       $('browserClientHint').textContent = quarantined.length
@@ -1590,23 +1588,98 @@ import katex from './vendor/katex.mjs';
     browserClientTimer = null;
   }
 
-  async function loadIntelligence({ reset = false } = {}) {
-    const revision = ++intelligenceRevision;
-    const sourceClientId = $('browserClientSelect').value || undefined;
-    intelligenceSource = sourceClientId || '';
-    const fields = [['effort', 'efforts', 'Current effort'], ['model', 'models', 'Current model']];
-    if (reset) for (const [id, , label] of fields) fillSelect($(id), [], label);
-    for (const [id, key, label] of fields) {
+  function renderIntelligence() {
+    const state = intelligenceTab?.state;
+    for (const [id, choices, current, label] of [
+      ['effort', state?.efforts, state?.selectedEffort, 'Reasoning effort'],
+      ['model', state?.models, state?.selectedModel, 'Model'],
+    ]) {
+      const selected = normalizeOption(current);
+      const options = choices || [];
       const select = $(id);
-      try {
-        const result = await rpc(`${key}/list`, { sourceClientId });
-        if (revision !== intelligenceRevision) return;
-        const current = normalizeOption(result?.current);
-        fillSelect(select, result?.[key], current ? `Current: ${current.label}` : label);
-      } catch (err) {
-        if (revision !== intelligenceRevision) return;
-        logLine('!', `${key}/list: ${err.message}`, 'log-err');
+      fillSelect(select, selected && !options.some(option => normalizeOption(option)?.value === selected.value)
+        ? [...options, current] : options, label);
+      select.value = selected?.value || '';
+    }
+    updateInterruptButton();
+  }
+
+  function syncIntelligence(client = browserClients.find(tab => tab.id === $('browserClientSelect').value), { refresh = false } = {}) {
+    const key = client ? `${client.id}:${client.contentEpoch || client.tabObservation?.observerId || ''}` : '';
+    if (key !== (intelligenceTab?.key || '')) {
+      intelligenceTab = client ? { key, clientId: client.id, state: null, reading: null, applying: null, requested: {} } : null;
+      renderIntelligence();
+    }
+    const tab = intelligenceTab;
+    if (!tab || !isOpen() || tab.reading || tab.applying || currentTurnIsActive() || submittingTurn
+      || loopIsRunning() || client.activeRequest?.requestId || client.releasePending || client.pageReady === false) return;
+    const observation = client.tabObservation;
+    const observed = observation?.intelligence;
+    const modelRevision = observed?.modelRevision || 0;
+    const observedNewModel = observed?.selectedModel && observation.observedAt > (tab.state?.capturedAt || 0)
+      && normalizeOption(observed.selectedModel)?.value !== normalizeOption(tab.state?.selectedModel)?.value;
+    if (tab.modelRevision === undefined || refresh || (modelRevision > tab.modelRevision && !observedNewModel)) {
+      tab.modelRevision = modelRevision;
+      tab.reading = readIntelligence(tab);
+      updateInterruptButton();
+      return;
+    }
+    tab.modelRevision = modelRevision;
+    if (!tab.state || !observed || observation.observedAt <= (tab.state.capturedAt || 0)) return;
+    const changed = [
+      ['selectedEffort', observed.selectedEffort, 'effort'],
+      ['selectedModel', observed.selectedModel, 'model'],
+    ].filter(([field, value]) => value && normalizeOption(value)?.value !== normalizeOption(tab.state[field])?.value);
+    if (!changed.length) return;
+    for (const [field, value, kind] of changed) {
+      tab.state[field] = value;
+      delete tab.requested[kind];
+    }
+    renderIntelligence();
+  }
+
+  async function readIntelligence(tab) {
+    try {
+      // The model snapshot already contains the effort options and selection
+      // from the very same opening of the browser picker.
+      const { models, current, intelligence } = await rpc('models/list', { sourceClientId: tab.clientId, allowPartial: true });
+      if (tab === intelligenceTab) {
+        if (normalizeOption(current)?.value !== normalizeOption(tab.state?.selectedModel)?.value) delete tab.requested.model;
+        if (normalizeOption(intelligence?.selectedEffort)?.value !== normalizeOption(tab.state?.selectedEffort)?.value) delete tab.requested.effort;
+        tab.state = { ...intelligence, models, selectedModel: current };
       }
+    } catch (error) {
+      if (tab === intelligenceTab) logLine('!', `models/list: ${error.message}`, 'log-err');
+    } finally {
+      tab.reading = null;
+      if (tab === intelligenceTab) renderIntelligence();
+    }
+  }
+
+  async function applyIntelligence(kind) {
+    const tab = intelligenceTab;
+    const select = $(kind);
+    if (!tab || tab.reading || tab.applying || select.disabled || !select.value) return;
+    const value = select.value;
+    tab.applying = rpc('intelligence/apply', { sourceClientId: tab.clientId, [kind]: value });
+    updateInterruptButton();
+    try {
+      const result = await tab.applying;
+      if (tab !== intelligenceTab) return;
+      const snapshot = result.intelligence;
+      if (snapshot) {
+        tab.state = { ...tab.state, capturedAt: snapshot.capturedAt };
+        for (const field of ['selectedModel', 'models', 'selectedEffort', 'efforts']) {
+          if (snapshot[field] != null && (!Array.isArray(snapshot[field]) || snapshot[field].length)) tab.state[field] = snapshot[field];
+        }
+      }
+      if (result[`${kind}Applied`]) tab.requested[kind] = value;
+      else toast(result.warnings?.[0] || 'ChatGPT did not confirm the change.', true);
+    } catch (error) {
+      if (tab === intelligenceTab) toast(error.message, true);
+    } finally {
+      tab.applying = null;
+      if (tab === intelligenceTab) renderIntelligence();
     }
   }
 
@@ -1623,13 +1696,13 @@ import katex from './vendor/katex.mjs';
       if (!browserClients.some(client => client.id === sourceClientId)) throw new Error('The new ChatGPT tab disconnected');
       browserClientSelectionManual = true;
       $('browserClientSelect').value = sourceClientId;
-      void loadIntelligence({ reset: true });
       toast('New ChatGPT tab connected');
     } catch (err) {
       toast(err.message, true);
     } finally {
       openingTab = false;
       $('openTabBtn').disabled = !isOpen();
+      syncIntelligence();
     }
   }
 
@@ -1646,6 +1719,7 @@ import katex from './vendor/katex.mjs';
     const empty = document.createElement('option');
     empty.value = '';
     empty.textContent = defaultLabel;
+    empty.disabled = true;
     select.appendChild(empty);
 
     const list = Array.isArray(values) ? values : Object.values(values || {});
@@ -2067,7 +2141,7 @@ import katex from './vendor/katex.mjs';
   }
 
   async function startTurn() {
-    if (submittingTurn || steeringTurn || loopIsRunning() || branchChangeBusy()) return;
+    if (submittingTurn || steeringTurn || loopIsRunning() || branchChangeBusy() || intelligenceTab?.applying) return;
     if (currentTurnIsActive()) return steerCurrentTurn();
     const draft = $('prompt').value;
     const prompt = draft.trim();
@@ -2109,16 +2183,20 @@ import katex from './vendor/katex.mjs';
 
       const sessionId = $('sessionId').value.trim();
       const sourceClientId = $('browserClientSelect').value.trim();
+      const newSession = !importedHistoryActive && ($('newSession').checked || !sessionId);
+      const target = browserClients.find(client => client.id === sourceClientId);
+      const switchingSession = newSession || (sessionId && sessionId !== clientSessionId(target));
+      const requested = switchingSession && intelligenceTab?.clientId === sourceClientId ? intelligenceTab.requested : {};
       const params = {
         message: prompt,
-        model: $('model').value,
-        effort: $('effort').value,
+        model: requested.model,
+        effort: requested.effort,
         attachments: uploadedFiles.map(file => file.id),
         output: {
           expected: $('outputExpected').value || 'text',
           required: $('outputRequired').checked
         },
-        newSession: !importedHistoryActive && ($('newSession').checked || !sessionId),
+        newSession,
         autoOpenTab: !sourceClientId && !browserClients.length,
         metadata: {
           source: 'codex-ws-html-client',
@@ -3515,8 +3593,12 @@ import katex from './vendor/katex.mjs';
     const looping = loopIsRunning();
     const branchBusy = branchChangeBusy();
     const canSteer = active && !looping && currentTurn?.status === 'running';
+    const pickerBusy = Boolean(intelligenceTab?.applying);
     $('sendBtn').textContent = canSteer ? 'Steer' : 'Send';
-    $('sendBtn').disabled = !isOpen() || submittingTurn || steeringTurn || looping || branchBusy || (active && !canSteer);
+    $('sendBtn').disabled = !isOpen() || submittingTurn || steeringTurn || looping || branchBusy || pickerBusy || (active && !canSteer);
+    const settingsDisabled = !isOpen() || !intelligenceTab?.state || intelligenceTab.reading || pickerBusy || active || submittingTurn || looping || branchBusy;
+    $('model').disabled = Boolean(settingsDisabled || $('model').options.length < 2);
+    $('effort').disabled = Boolean(settingsDisabled || $('effort').options.length < 2);
     $('attachFilesBtn').disabled = !isOpen() || active || submittingTurn || looping || branchBusy;
     $('interruptBtn').disabled = !isOpen() || (!looping && !active);
     const historyBusy = looping || active;
@@ -3648,14 +3730,18 @@ import katex from './vendor/katex.mjs';
     }
   });
 
-  $('refreshClientsBtn').addEventListener('click', () => loadBrowserClients());
+  $('refreshClientsBtn').addEventListener('click', async () => {
+    if (await loadBrowserClients()) syncIntelligence(undefined, { refresh: true });
+  });
   $('openTabBtn').addEventListener('click', openBrowserTab);
+  $('model').addEventListener('change', () => void applyIntelligence('model'));
+  $('effort').addEventListener('change', () => void applyIntelligence('effort'));
 
   $('browserClientSelect').addEventListener('change', () => {
     browserClientSelectionManual = Boolean($('browserClientSelect').value);
     renderHistoryRateLimit();
     renderItems();
-    void loadIntelligence({ reset: true });
+    syncIntelligence();
     const selected = browserClients.find(client => client.id === $('browserClientSelect').value);
     if (selected) {
       const session = clientSessionId(selected);

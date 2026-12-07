@@ -88,12 +88,12 @@ test('candidate package and extension versions match the release compatibility p
   assert.equal(packageMetadata.version, '6.5.0');
   assert.equal(packageLock.version, packageMetadata.version);
   assert.equal(packageLock.packages[''].version, packageMetadata.version);
-  assert.equal(EXTENSION_COMPATIBILITY.minExtensionVersion, '2.9.0');
-  assert.equal(EXTENSION_COMPATIBILITY.recommendedExtensionVersion, '2.9.0');
-  assert.equal(EXTENSION_COMPATIBILITY.minContentVersion, '4.9.0');
-  assert.equal(manifest.version, '2.9.0');
-  assert.equal(manifest.version_name, '2.9.0');
-  assert.equal(contentVersion, '4.9.0');
+  assert.equal(EXTENSION_COMPATIBILITY.minExtensionVersion, '2.9.1');
+  assert.equal(EXTENSION_COMPATIBILITY.recommendedExtensionVersion, '2.9.1');
+  assert.equal(EXTENSION_COMPATIBILITY.minContentVersion, '4.9.1');
+  assert.equal(manifest.version, '2.9.1');
+  assert.equal(manifest.version_name, '2.9.1');
+  assert.equal(contentVersion, '4.9.1');
   assert.equal(manifest.version, EXTENSION_COMPATIBILITY.recommendedExtensionVersion);
   assert.equal(manifest.version, EXTENSION_COMPATIBILITY.minExtensionVersion);
   assert.equal(contentVersion, EXTENSION_COMPATIBILITY.minContentVersion);

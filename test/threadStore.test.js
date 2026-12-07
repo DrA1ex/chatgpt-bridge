@@ -79,6 +79,27 @@ test('CodexRpcServer supports initialize and thread/create', async () => {
   assert.match(created.result.thread.id, /^thread_/);
 });
 
+test('Codex RPC applies reasoning effort immediately to the selected ChatGPT tab', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-rpc-intelligence-'));
+  const metadataStore = new MetadataStore(dir);
+  const calls = [];
+  const bridge = {
+    ...fakeBridge(),
+    async applyIntelligence(settings, target) {
+      calls.push({ settings, target });
+      return { effortApplied: true, intelligence: { selectedEffort: { id: settings.effort } } };
+    },
+  };
+  const turnManager = new TurnManager({ bridge, metadataStore });
+  const server = new CodexRpcServer({ turnManager, bridge, metadataStore });
+  const apply = params => server.handleMessage({ id: 1, method: 'intelligence/apply', params }, { trusted: true });
+
+  assert.match((await apply({ effort: 'medium' })).error.message, /Choose a ChatGPT tab/);
+  assert.equal((await apply({ sourceClientId: 'target-tab', effort: 'medium' })).result.intelligence.selectedEffort.id, 'medium');
+  assert.deepEqual(calls, [{ settings: { model: '', effort: 'medium' }, target: { sourceClientId: 'target-tab' } }]);
+  assert.deepEqual(await turnManager.listTurns({}), []);
+});
+
 test('Codex RPC opens a source-bound tab, sends a new chat, and records only confirmed steering', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-rpc-chat-'));
   const metadataStore = new MetadataStore(dir);

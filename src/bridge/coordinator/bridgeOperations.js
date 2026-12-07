@@ -56,7 +56,7 @@ export class BridgeOperations {
   }
 
   async listModels(options = {}) {
-    const response = await this.#sendCommand('models.list', {}, options);
+    const response = await this.#sendCommand('models.list', options.allowPartial ? { allowPartial: true } : {}, options);
     return { models: response.models || [], current: response.current || null, intelligence: response.intelligence || null };
   }
 

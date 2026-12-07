@@ -9,6 +9,7 @@
       getActiveRequest,
       getCurrentSession,
       getTurnNodes,
+      observeNativeIntelligence,
       removeFloatingPanel,
       readUserTurnPromptText,
       scheduleCollect,
@@ -174,6 +175,11 @@
       window.addEventListener('popstate', handlePageLocationChange);
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', handleDomReady, { once: true });
       document.addEventListener('visibilitychange', handleVisibilityChange);
+      if (observeNativeIntelligence) {
+        document.addEventListener('click', observeNativeIntelligence, true);
+        document.addEventListener('keydown', observeNativeIntelligence, true);
+        document.addEventListener('pointerup', observeNativeIntelligence, true);
+      }
       window.addEventListener('focus', handleFocus);
       window.addEventListener('pageshow', handlePageShow);
       window.addEventListener('blur', handleBlur);
@@ -194,6 +200,11 @@
       window.removeEventListener('popstate', handlePageLocationChange);
       document.removeEventListener('DOMContentLoaded', handleDomReady);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (observeNativeIntelligence) {
+        document.removeEventListener('click', observeNativeIntelligence, true);
+        document.removeEventListener('keydown', observeNativeIntelligence, true);
+        document.removeEventListener('pointerup', observeNativeIntelligence, true);
+      }
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('blur', handleBlur);

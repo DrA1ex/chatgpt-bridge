@@ -124,7 +124,7 @@
     });
     const intelligenceApi = INTELLIGENCE_COMMANDS_FACTORY.createIntelligenceCommands({
       DOM_PARSER, buttonSignalText, delay, diagnostic, findComposer, findComposerRootStrict, isPrimaryChatSurfaceElement, isUsableButton, isVisible,
-      normalizeComparable, normalizeText, send, unique, visibleText,
+      normalizeComparable, normalizeText, scheduleTabObservation, send, unique, visibleText,
     });
     preparationApi = REQUEST_PREPARATION_FACTORY.createRequestPreparation({
       CONFIG,

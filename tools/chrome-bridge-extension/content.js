@@ -6,7 +6,7 @@
   if (!EXTENSION_API || !RUNTIME_CONFIG) throw new Error('ChatGPT extension runtime modules were not loaded before content.js');
   const { DEFAULT_CONFIG, readBrowserLaunchMetadataFromUrl, safeLaunchBridgeServerUrl } = RUNTIME_CONFIG;
   const INSTANCE_KEY = '__chatgptBrowserBridgeCompanionInstance';
-  const CONTENT_SCRIPT_VERSION = '4.9.0';
+  const CONTENT_SCRIPT_VERSION = '4.9.1';
   const EXTENSION_PROTOCOL_VERSION = 5;
   const EXTENSION_BUNDLE_ID = String(globalThis.ChatGptBridgeBuildIdentity?.bundleId || '');
   const CONTENT_EPOCH = `content-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -123,8 +123,7 @@
   let readUnifiedObservedTurnContext = () => null; const PAGE_STATUS_RUNTIME_FACTORY = globalThis.ChatGptPageStatusRuntime;
   if (!PAGE_STATUS_RUNTIME_FACTORY) throw new Error('ChatGPT page status runtime module was not loaded before content.js');
   const {
-    getLastTabObservation,
-    pagePresence,
+    getLastTabObservation, pagePresence,
     schedulePageStatus,
     scheduleTabObservation,
     sendPageStatus,
@@ -144,6 +143,7 @@
     getCurrentSession: (...args) => getCurrentSession(...args),
     isGenerating: (...args) => isGenerating(...args),
     publicRequestStatus: (...args) => publicRequestStatus(...args),
+    readObservedIntelligence: () => featureRuntime?.readObservedIntelligence(),
     readObservedTurnContext: (...args) => readUnifiedObservedTurnContext(...args),
     readAssistantSnapshot: (...args) => readAssistantSnapshot(...args),
     readLatestAssistantSnapshot: (...args) => readLatestAssistantSnapshot(...args),
@@ -327,6 +327,7 @@
     getClientId,
     getCurrentSession,
     getTurnNodes,
+    observeNativeIntelligence: featureRuntime.observeNativeIntelligence,
     readAssistantNodeSnapshot,
     readUserTurnPromptText,
     removeFloatingPanel,

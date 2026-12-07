@@ -144,16 +144,21 @@
         if (!effortSelection.matched) result.warnings.push(`Could not find effort option: ${effort}`);
       }
   
-      let state = null;
+      const verifySelections = (state) => {
+        result.modelApplied = modelSelection?.option?.id
+          ? state.selectedModel?.id === modelSelection.option.id
+          : Boolean(model && DOM_PARSER.intelligenceOptionMatches(state.selectedModel || {}, model));
+        result.effortApplied = Boolean(effort && DOM_PARSER.intelligenceOptionMatches(state.selectedEffort || {}, effortLabelFromValue(effort)));
+        return (!model || result.modelApplied) && (!effort || result.effortApplied);
+      };
+      let state = effortSelection?.intelligence || modelSelection?.intelligence || null;
+      const verifiedInPicker = state && verifySelections(state);
       let verificationError = null;
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
+      for (let attempt = 1; !verifiedInPicker && attempt <= 2; attempt += 1) {
         diagnostic('model.apply.verification.started', { requestId: request.requestId, model, effort, attempt });
         try {
           state = await readIntelligenceState({ includeModels: Boolean(model) });
-          result.modelApplied = model ? DOM_PARSER.intelligenceOptionMatches(state.selectedModel || {}, model) : false;
-          result.effortApplied = effort ? DOM_PARSER.intelligenceOptionMatches(state.selectedEffort || {}, effortLabelFromValue(effort)) : false;
-          const verified = (!model || result.modelApplied) && (!effort || result.effortApplied);
-          if (verified) break;
+          if (verifySelections(state)) break;
           verificationError = new Error(`Picker state mismatch: model=${state.selectedModel?.label || ''} effort=${state.selectedEffort?.id || state.selectedEffort?.label || ''}`);
         } catch (err) {
           verificationError = err;

@@ -188,6 +188,12 @@
     }
     const wanted = normalizeComparable(desired).replace(/[\s_.-]+/g, '');
     if (!wanted) return false;
+    if (option.kind === 'model') {
+      const label = normalizeComparable(option.label);
+      const requested = normalizeComparable(desired);
+      return [option.id, option.label].some((value) => normalizeComparable(value).replace(/[\s_.-]+/g, '') === wanted)
+        || label.startsWith(`${requested} `);
+    }
     const values = [option?.id, option?.value, option?.label, option?.rawText]
       .map((value) => normalizeComparable(value).replace(/[\s_.-]+/g, ''))
       .filter(Boolean);

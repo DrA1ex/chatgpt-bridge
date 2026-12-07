@@ -16,10 +16,12 @@
       isVisible,
       normalizeComparable,
       normalizeText,
+      scheduleTabObservation,
       send,
       unique,
       visibleText,
     } = deps;
+    let modelRevision = 0;
 
 const INTELLIGENCE_UI_TIMING = Object.freeze({
   focusSettleMs: 140,
@@ -37,8 +39,8 @@ const INTELLIGENCE_UI_TIMING = Object.freeze({
 });
 
 function knownEffortId(value = '') {
-  const id = DOM_PARSER.canonicalEffortId?.(value) || '';
-  return ['instant', 'low', 'medium', 'high', 'xhigh', 'auto'].includes(id) ? id : '';
+  return value.split('\n').map((label) => DOM_PARSER.canonicalEffortId?.(label))
+    .find((id) => ['instant', 'low', 'medium', 'high', 'xhigh', 'auto'].includes(id)) || '';
 }
 
 function intelligencePickerTriggerForContent(pickerContent) {
@@ -102,7 +104,8 @@ function intelligenceOptionFromElement(element, { visibleOnly = true } = {}) {
 }
 
 async function waitForStableVisibleElement(getter, timeoutMs, stableMs = INTELLIGENCE_UI_TIMING.pickerStableMs) {
-  const started = Date.now();
+  let deadline = Date.now() + timeoutMs;
+  let lateObservation = false;
   let candidate = null;
   let candidateSince = 0;
   for (;;) {
@@ -112,6 +115,10 @@ async function waitForStableVisibleElement(getter, timeoutMs, stableMs = INTELLI
       if (value !== candidate) {
         candidate = value;
         candidateSince = now;
+        if (now >= deadline && !lateObservation) {
+          deadline = now + stableMs;
+          lateObservation = true;
+        }
       }
       if (now - candidateSince >= stableMs) return value;
     } else {
@@ -120,7 +127,7 @@ async function waitForStableVisibleElement(getter, timeoutMs, stableMs = INTELLI
     }
     // Chrome can defer a background tab's next timer past the deadline.
     // Recheck the previously observed control before declaring a timeout.
-    if (now - started >= timeoutMs) return null;
+    if (now >= deadline) return null;
     await delay(80);
   }
 }
@@ -293,6 +300,7 @@ function modelSubmenuOpener(pickerContent) {
     ));
     return controlsOutsideModelView.find((element) => (
       element.hasAttribute?.('aria-expanded')
+      || /^(?:(?:choose|select)(?: the| a)? model|выбрать модель)$/i.test(element.getAttribute('aria-label') || '')
     )) || (controlsOutsideModelView.length === 1 ? controlsOutsideModelView[0] : null);
   }
   return [...candidates].reverse().find((element) => (
@@ -378,6 +386,46 @@ function effortSliderOptions(pickerContent) {
   return { surface, options };
 }
 
+function observedEffort(picker = null) {
+  if (picker) {
+    const slider = effortSliderOptions(picker);
+    const options = slider.options.length ? slider.options : collectRadioOptions(effortOptionsRoot(picker), 'effort');
+    const selected = options.find(option => option.selected);
+    if (selected) return { id: selected.id, label: selected.label, kind: 'effort' };
+  }
+  const [first, second] = intelligencePickerTriggerCandidates();
+  if (!first || (second && first.score === second.score)) return null;
+  const descriptor = intelligenceOptionFromElement(first.element);
+  const label = descriptor.rawText.split('\n').find((line) => knownEffortId(line));
+  return label ? { id: knownEffortId(label), label, kind: 'effort' } : null;
+}
+
+function readObservedIntelligence() {
+  const picker = visibleIntelligencePickerContent();
+  const modelRoot = picker && (mountedEmbeddedModelView(picker) || visibleModelSubmenu(picker, modelSubmenuOpener(picker)));
+  const model = modelRoot && DOM_PARSER.resolveCurrentModel(collectRadioOptions(modelRoot, 'model', { visibleOnly: false })).current;
+  return {
+    selectedEffort: observedEffort(picker),
+    selectedModel: model ? { id: model.id, label: model.label } : null,
+    modelRevision,
+  };
+}
+
+function observeNativeIntelligence(event) {
+  if (!event.isTrusted || (event.type === 'keydown' && !['Enter', ' ', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key))) return;
+  const picker = visibleIntelligencePickerContent();
+  if (!picker) return;
+  const modelRoot = visibleModelSubmenu(picker, modelSubmenuOpener(picker));
+  const modelOption = event.target?.closest?.('[role="menuitemradio"]');
+  if (modelOption && modelRoot?.contains(modelOption) && modelOption.getAttribute('aria-checked') !== 'true'
+    && (event.type === 'click' || ['Enter', ' '].includes(event.key))) {
+    // The native menu may unmount on selection before its checked value
+    // becomes observable. A real user choice authorizes one readback.
+    modelRevision += 1;
+  } else if (!picker.contains(event.target)) return;
+  scheduleTabObservation?.('intelligence.native', 340);
+}
+
 async function selectEffortSliderOption(surface, option) {
   if (!surface || !option?.point) return false;
   const rectFor = (element) => {
@@ -397,11 +445,12 @@ async function selectEffortSliderOption(surface, option) {
   try { surface.root.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch {}
   try { surface.root.focus?.({ preventScroll: true }); } catch {}
   dispatchSinglePointerClick(surface.root, { clientX: option.point.x, clientY: option.point.y });
-  await delay(120);
+  const selected = () => observedEffort(visibleIntelligencePickerContent())?.id === option.id;
+  if (await waitForStableVisibleElement(() => selected() && surface.root, 400, 80)) return true;
 
-  // The current control also supports keyboard navigation. Replaying an
-  // absolute Home + ArrowRight sequence is idempotent with the pointer click
-  // and keeps selection working for keyboard-only deployments of the slider.
+  // Use keyboard navigation only if the pointer did not set the requested
+  // value and the same slider is still available.
+  if (surface.slider?.isConnected === false || !isVisible(surface.slider)) return false;
   const keyboardTarget = surface.slider || surface.root;
   try { keyboardTarget.focus?.({ preventScroll: true }); } catch {}
   const keys = ['Home', ...Array.from({ length: Math.max(0, Number(option.index) || 0) }, () => 'ArrowRight')];
@@ -412,7 +461,7 @@ async function selectEffortSliderOption(surface, option) {
     // Let each step commit before sending the next one, especially for High.
     await delay(80);
   }
-  return true;
+  return selected();
 }
 
 function visibleModelSubmenu(pickerContent, opener = null) {
@@ -587,16 +636,18 @@ function hasVisibleIntelligenceMenu() {
 }
 
 async function closeIntelligenceMenus(beforeActive = null) {
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await delay(90);
   if (hasVisibleIntelligenceMenu()) {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await delay(90);
+    if (hasVisibleIntelligenceMenu()) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await delay(INTELLIGENCE_UI_TIMING.menuCloseSettleMs);
+    }
   }
-  await delay(INTELLIGENCE_UI_TIMING.menuCloseSettleMs);
   try { beforeActive?.focus?.({ preventScroll: true }); } catch {}
 }
 
-async function readIntelligenceState({ includeModels = true } = {}) {
+async function readIntelligenceState({ includeModels = true, allowPartial = false } = {}) {
   diagnostic('intelligence.state.read.started', { includeModels });
   const beforeActive = document.activeElement;
   let pickerContent = await openIntelligencePicker();
@@ -610,8 +661,6 @@ async function readIntelligenceState({ includeModels = true } = {}) {
     if (!effortsWithElements.length) throw new Error('DOM_SCHEMA_CHANGED: intelligence effort options were not found.');
     const opener = modelSubmenuOpener(pickerContent);
     const triggerDescriptor = opener && !sliderEfforts.surface ? intelligenceOptionFromElement(opener) : null;
-    if (includeModels && !opener) throw new Error('DOM_SCHEMA_CHANGED: current model submenu trigger was not found.');
-
     let modelsWithElements = [];
     if (includeModels) {
       const mountedEmbedded = mountedEmbeddedModelView(pickerContent);
@@ -626,7 +675,7 @@ async function readIntelligenceState({ includeModels = true } = {}) {
         }
       }
 
-      if (!modelsWithElements.length) {
+      if (!modelsWithElements.length && opener) {
         const opened = await openModelSubmenu(pickerContent);
         if (opened.submenu) {
           const submenuResolver = () => visibleModelSubmenu(pickerContent, opener) || opened.submenu;
@@ -644,7 +693,7 @@ async function readIntelligenceState({ includeModels = true } = {}) {
           }
         }
       }
-      if (!modelsWithElements.length) throw new Error('DOM_SCHEMA_CHANGED: transient model submenu was not found or contained no models.');
+      if (!modelsWithElements.length && !allowPartial) throw new Error('DOM_SCHEMA_CHANGED: transient model submenu was not found or contained no models.');
     }
 
     const efforts = effortsWithElements.map(({ element, point, ...option }) => option);
@@ -675,13 +724,13 @@ async function trySelectIntelligenceOption(label, kind, request) {
   const desired = normalizeComparable(label);
   if (!desired) return { matched: false, clicked: false, alreadySelected: false };
   diagnostic(`${kind}.selection.started`, { requestId: request?.requestId, kind, label });
+  const beforeActive = document.activeElement;
   let pickerContent = await openIntelligencePicker();
   if (!pickerContent) {
     diagnostic(`${kind}.picker_not_found`, { requestId: request?.requestId, label });
     return { matched: false, clicked: false, alreadySelected: false };
   }
 
-  const beforeActive = document.activeElement;
   let options = [];
   try {
     if (kind === 'model') {
@@ -707,7 +756,8 @@ async function trySelectIntelligenceOption(label, kind, request) {
         ? sliderEfforts.options
         : await waitForStableRadioOptions(effortOptionsRoot(pickerContent), 'effort', 900);
     }
-    const match = options.find((option) => DOM_PARSER.intelligenceOptionMatches(option, label));
+    const match = options.find((option) => normalizeComparable(option.id) === desired || normalizeComparable(option.label) === desired)
+      || options.find((option) => DOM_PARSER.intelligenceOptionMatches(option, label));
     if (!match) {
       diagnostic(`${kind}.option_not_found_scoped`, {
         requestId: request?.requestId,
@@ -724,7 +774,8 @@ async function trySelectIntelligenceOption(label, kind, request) {
         matchedId: match.id,
         matchedLabel: match.label,
       });
-      return { matched: true, clicked: false, alreadySelected: true, option: match };
+      return { matched: true, clicked: false, alreadySelected: true, option: match,
+        intelligence: readObservedIntelligence() };
     }
 
     await delay(INTELLIGENCE_UI_TIMING.beforeOptionClickMs);
@@ -737,8 +788,14 @@ async function trySelectIntelligenceOption(label, kind, request) {
     });
     const sliderSurface = kind === 'effort' ? effortSliderSurface(pickerContent) : null;
     if (sliderSurface) await selectEffortSliderOption(sliderSurface, match);
-    else match.element.click();
-    await delay(INTELLIGENCE_UI_TIMING.selectionSettleMs);
+    else {
+      match.element.click();
+      await waitForStableVisibleElement(() => {
+        const observed = readObservedIntelligence();
+        const current = kind === 'model' ? observed.selectedModel : observed.selectedEffort;
+        return current?.id === match.id && visibleIntelligencePickerContent();
+      }, INTELLIGENCE_UI_TIMING.selectionSettleMs, 80);
+    }
     diagnostic(`${kind}.selection.clicked`, {
       requestId: request?.requestId,
       kind,
@@ -747,14 +804,14 @@ async function trySelectIntelligenceOption(label, kind, request) {
       matchedLabel: match.label,
       settleMs: INTELLIGENCE_UI_TIMING.selectionSettleMs,
     });
-    return { matched: true, clicked: true, alreadySelected: false, option: match };
+    return { matched: true, clicked: true, alreadySelected: false, option: match, intelligence: readObservedIntelligence() };
   } finally {
     await closeIntelligenceMenus(beforeActive);
   }
 }
 async function handleModelsList(payload) {
   try {
-    const state = await readIntelligenceState({ includeModels: true });
+    const state = await readIntelligenceState({ includeModels: true, allowPartial: payload.allowPartial === true });
     send({ type: 'models.snapshot', commandId: payload.commandId, models: state.models, current: state.selectedModel, intelligence: state });
   } catch (err) {
     send({ type: 'command.error', commandId: payload.commandId, message: err.message || String(err) });
@@ -772,6 +829,8 @@ async function handleEffortsList(payload) {
     return Object.freeze({
       INTELLIGENCE_UI_TIMING,
       readIntelligenceState,
+      readObservedIntelligence,
+      observeNativeIntelligence,
       trySelectIntelligenceOption,
       handleModelsList,
       handleEffortsList,

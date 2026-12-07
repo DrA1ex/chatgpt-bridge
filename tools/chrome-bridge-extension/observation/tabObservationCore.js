@@ -186,6 +186,7 @@
         state: composerState,
         ready: Boolean(presence.composerReady),
       },
+      ...(input.intelligence ? { intelligence: input.intelligence } : {}),
       turn: {
         state: turn,
         phase: string(snapshot.phase),
@@ -293,6 +294,9 @@
       Boolean(observation.document?.chatMainReady),
       Boolean(observation.document?.pageReady),
       observation.composer?.state || '',
+      observation.intelligence?.selectedEffort?.id || '',
+      observation.intelligence?.selectedModel?.id || '',
+      observation.intelligence?.modelRevision || 0,
       observation.turn?.state || '',
       observation.turn?.phase || '',
       observation.turn?.key || '',

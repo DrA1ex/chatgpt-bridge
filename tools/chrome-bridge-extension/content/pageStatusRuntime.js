@@ -113,6 +113,7 @@
     getCurrentSession,
     isGenerating,
     publicRequestStatus,
+    readObservedIntelligence,
     readObservedTurnContext,
     readAssistantSnapshot,
     readLatestAssistantSnapshot,
@@ -201,6 +202,7 @@
         snapshot,
         turnContext,
         activeRequest: requestStatus,
+        intelligence: request ? null : readObservedIntelligence?.(),
         generating: Boolean(snapshot?.stopVisible || snapshot?.streamingVisible || snapshot?.hasActiveTool),
       });
     }
