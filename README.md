@@ -2,6 +2,14 @@
 
 ChatGPT Bridge lets you use your signed-in ChatGPT tab from a local browser UI, terminal, or API client. A Chrome or Chromium extension sends prompts and attachments through the ChatGPT web interface and relays the visible reply, progress, and generated files back to your client.
 
+## Ways to use Bridge
+
+- [Codex WebUI guide](docs/user/CODEX_CHAT_UI.md). Run `npm run ui:codex` with Bridge running. Use the browser interface to connect chats, watch answers stream, attach files, and download generated artifacts.
+- [Interactive terminal guide](docs/user/USAGE.md#interactive-cli). Run `npm run interact` to start Bridge and chat from your terminal. Use slash commands to switch tabs or sessions and manage attachments.
+- [HTTP API and streaming guide](docs/user/API.md). Run `npm start` to connect a script or app. Call `/chat` for JSON or streaming events, or use `/v1/chat/completions` with an OpenAI-compatible client.
+- [Codex-like JSON-RPC guide](docs/developer/APP_SERVER.md). With `npm start` running, connect to `/codex/ws`, or run `npm run interact -- --codex-stdio` for a subprocess transport. Use this interface to work with threads, turns, and streamed items.
+- [Loop guide](docs/user/CODEX_CHAT_UI.md#continue-a-task-with-loop). Enable **Loop** in Codex WebUI to have Bridge continue a multi-turn task in one ChatGPT conversation.
+
 ## Get started
 
 You need Node.js 22.9 or newer (or Node.js 20.17+ on the 20.x line), npm, and Chrome or Chromium signed in to [ChatGPT](https://chatgpt.com/). From a checkout of this repository, install the dependencies and copy the extension to its local install directory:
@@ -54,14 +62,11 @@ npm run interact
 
 Type a prompt to send it, or use these slash commands inside the terminal UI:
 
-| To | Enter |
-| --- | --- |
-| See your connected tabs | `/tab list` |
-| See your ChatGPT sessions | `/session list` |
-| List available models and reasoning levels | `/model list` or `/effort list` |
-| Attach a file to the next prompt | `/file add /path/to/file.txt` |
-| Find downloads from recent replies | `/artifact list` |
-| See the full command list | `/help` |
+- `/tab list` shows connected browser tabs, and `/session list` shows ChatGPT sessions.
+- `/model list` and `/effort list` show the choices available in ChatGPT.
+- `/file add /path/to/file.txt` attaches a local file to the next prompt.
+- `/artifact list` lists downloads from recent replies.
+- `/help` lists all commands.
 
 ## Use the local API
 
