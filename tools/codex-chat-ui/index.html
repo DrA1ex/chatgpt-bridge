@@ -859,7 +859,7 @@
     }
     .loop-step-tab[aria-selected=true] .loop-step-num { background:var(--accent); border-color:var(--accent); color:#102620; }
     .loop-pill {
-      display:inline-flex; align-items:center; justify-content:center; padding:2px 8px; border-radius:999px;
+      display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:2px 9px; border-radius:999px;
       font-size:11px; font-weight:600; line-height:1.3; white-space:nowrap; flex:none;
       border:1px solid var(--border); color:var(--muted); background:var(--panel2);
     }
@@ -1034,7 +1034,7 @@
     .loop-run-title { color:var(--text); font-weight:600; white-space:nowrap; }
     .loop-run-sub { color:var(--muted); font-weight:450; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
     .loop-pill.running-dot::before {
-      content:''; width:6px; height:6px; border-radius:50%; background:#e3b341;
+      content:''; width:6px; height:6px; border-radius:50%; background:#e3b341; flex:none;
       box-shadow:0 0 0 2px rgba(227,179,65,.25); animation:loopPulse 1.4s ease-in-out infinite;
     }
     @keyframes loopPulse { 0%,100% { opacity:1; } 50% { opacity:.4; } }
