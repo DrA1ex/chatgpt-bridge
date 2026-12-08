@@ -549,7 +549,7 @@ test('checkpoint feedback exposes absence, ambiguity, integrity and the selected
   assert.match(checkpointSummary({ state: 'invalid', file: { name: 'snapshot.zip' }, rateLimit: {
     source: 'chatgpt', category: 'read', operation: 'artifact.history.read', retryAt: Date.now(),
     second: { count: 1, limit: 8 }, minute: { count: 4, limit: 120 }, recommendation: 'Stagger file selection.',
-  } }), /snapshot\.zip\nChatGPT throttled browser reads .*1\/8 in 1s, 4\/120 in 60s.*Retry after .*Stagger file selection/);
+  } }), /snapshot\.zip\nChatGPT returned HTTP 429 for browser reads \(artifact\.history\.read\)\. Local Bridge counters show 1\/8 in 1s, 4\/120 in 60s\. Retry after .*Stagger file selection/);
 });
 
 test('rate budget messages distinguish Bridge counters from ChatGPT throttle hints', () => {
@@ -557,7 +557,8 @@ test('rate budget messages distinguish Bridge counters from ChatGPT throttle hin
   const clock = value => String(value);
   assert.match(browserRateNoticeText({ ...lane, category: 'write', source: 'bridge', operation: 'prompt.send',
     outcome: 'queued', recommendation: 'Stagger prompts.' }, clock), /Bridge queued .*writes.*2\/3 in 1s, 11\/20 in 60s.*123.*Stagger prompts/);
-  assert.match(browserRateNoticeText({ ...lane, category: 'read', source: 'chatgpt', operation: 'history.read' }, clock), /ChatGPT throttled browser reads .*123/);
+  assert.equal(browserRateNoticeText({ ...lane, category: 'read', source: 'chatgpt', operation: 'conversation.history.read' }, clock),
+    'ChatGPT returned HTTP 429 for browser reads (conversation.history.read). Local Bridge counters show 2/3 in 1s, 11/20 in 60s. Retry after 123.');
   assert.match(browserRateBudgetText({ read: lane, write: lane, maxWaitMs: 2000,
     upstream: [{ operation: 'history.read', retryAt: 999 }] }, clock), /Reads .*1 queued · retry after 123\nWrites .*\nMaximum queue wait 2s\nChatGPT throttled history.read · retry after 999/);
 });

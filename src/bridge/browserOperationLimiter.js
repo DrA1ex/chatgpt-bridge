@@ -207,7 +207,7 @@ export class BrowserOperationLimiter {
     const { second, minute } = status;
     const setting = `BROWSER_${category.toUpperCase()}_PER_SECOND / BROWSER_${category.toUpperCase()}_PER_MINUTE`;
     const recommendation = source === 'chatgpt'
-      ? `Wait for ChatGPT's retry time. If this recurs, consider lowering ${setting}.`
+      ? `If this recurs during frequent browser ${category}s, space out those operations or consider lowering ${setting}.`
       : `Stagger these operations or review ${setting}.`;
     return rateLimitError({ source, category, operation: name, second, minute, retryAt: Math.ceil(retryAt),
       outcome, recommendation, sourceClientId: context.sourceClientId || '', requestId: context.requestId || '' });

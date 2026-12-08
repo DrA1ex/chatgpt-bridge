@@ -2412,7 +2412,7 @@ import katex from './vendor/katex.mjs';
         row.title = fullText;
         const badge = document.createElement('span');
         badge.className = 'loop-pill warn';
-        badge.textContent = limit.source === 'chatgpt' ? 'ChatGPT rate limit' : 'Bridge rate limit';
+        badge.textContent = limit.source === 'chatgpt' ? 'ChatGPT HTTP 429' : 'Bridge rate limit';
         const msg = document.createElement('span');
         msg.className = 'status-banner-text';
         const op = limit.operation ? ` (${limit.operation})` : '';

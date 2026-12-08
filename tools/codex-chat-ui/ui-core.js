@@ -356,10 +356,11 @@ export function browserRateNoticeText(limit, formatTime = time => new Date(time)
   const counts = observedBrowserCounts(limit);
   const when = formatTime(limit.retryAt);
   const operation = limit.operation ? ` (${limit.operation})` : '';
-  const summary = limit.source === 'chatgpt' ? `ChatGPT throttled browser ${category}${operation}.`
+  const summary = limit.source === 'chatgpt' ? `ChatGPT returned HTTP 429 for browser ${category}${operation}.`
     : limit.outcome === 'queued' ? `Bridge queued a browser operation${operation} under its ${category} budget.`
       : `Bridge reached its browser ${category} budget${operation}.`;
-  return [summary, counts ? `Observed ${counts}.` : '', `Retry after ${when}.`, limit.recommendation].filter(Boolean).join(' ');
+  const localCounts = counts ? `Local Bridge counters show ${counts}.` : '';
+  return [summary, localCounts, `Retry after ${when}.`, limit.recommendation].filter(Boolean).join(' ');
 }
 
 export function browserRateBudgetText(snapshot, formatTime = time => new Date(time).toLocaleTimeString()) {
