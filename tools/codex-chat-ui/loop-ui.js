@@ -500,20 +500,27 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
   $('loopPreviewButton').addEventListener('click', () => perform(async stillOpen => {
     const rules = readPolicy();
     if (!rules) return;
-    const { threadId, sourceClientId, message, uploaded, pending } = getContext();
-    const { opener, attachments, checkpoint } = await rpc('loop/preview', {
-      threadId, sourceClientId, message, rules, scenarioId: scenarioSelect.value, attachments: uploaded.map(file => file.id),
+    const { threadId, message, uploaded, pending, project } = getContext();
+    const { opener, attachments, checkpoint, blockedReason } = await rpc('loop/preview', {
+      threadId, message, rules, scenarioId: scenarioSelect.value, attachments: uploaded.map(file => file.id),
     });
     if (!stillOpen()) return;
     $('loopPreviewOpener').textContent = opener || 'Enter the initiating prompt in the composer.';
-    listFiles($('loopEffectiveAttachments'), [...attachments, ...pending, ...(checkpoint?.file ? [checkpoint.file] : [])], 'No attachments');
-    $('loopPreviewCheckpoint').textContent = checkpointSummary(checkpoint);
+    const files = [...attachments, ...pending];
+    if (project) files.push({ name: 'Project package (resolved on the first turn)' });
+    if (checkpoint?.state === 'matched') files.push(checkpoint.file);
+    listFiles($('loopEffectiveAttachments'), files, 'No attachments');
+    const status = [blockedReason ? 'Rollover would stop with the current checkpoint selection.' : '',
+      checkpointSummary(checkpoint) || blockedReason].filter(Boolean).join('\n');
+    setMessage('loopPreviewCheckpoint', status, Boolean(blockedReason));
     $('loopPreview').hidden = false;
   }));
   $('loopTestCheckpoint').addEventListener('click', () => perform(async stillOpen => {
     const threadId = $('loopCheckpointThread').value;
     if (!threadId) throw new Error('Select an existing chat.');
-    const { checkpoint } = await rpc('loop/checkpoint/preview', { threadId, checkpoint: readCheckpoint(), sourceClientId: getContext().sourceClientId });
+    const { checkpoint } = await rpc('loop/checkpoint/preview', {
+      threadId, checkpoint: readCheckpoint(), sourceClientId: getContext().sourceClientId, verify: true,
+    });
     if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint), checkpoint?.state === 'invalid');
   }));
   $('libraryFiles').addEventListener('change', () => { $('libraryAttach').disabled = !libraryRequest?.files.has($('libraryFiles').value); });

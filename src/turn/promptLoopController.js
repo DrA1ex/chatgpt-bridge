@@ -11,6 +11,15 @@ const TERMINAL_EVENTS = new Set([...TERMINAL].map(status => 'turn/' + status));
 const concreteSession = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) && value !== 'new';
 const continuation = 'Continue the original task using the plan and results already recorded in this conversation.';
 
+function checkpointRolloverBlock(mode, checkpoint) {
+  if (mode === 'none') return '';
+  if (checkpoint?.state === 'invalid' || checkpoint?.state === 'ambiguous'
+    || (mode === 'required' && checkpoint?.state !== 'matched')) {
+    return checkpoint?.message || 'A matching checkpoint is required in the source chat';
+  }
+  return '';
+}
+
 function turnOptions(params, message, keepAttachmentIds) {
   const { cwd, model, effort, reasoning_effort, autoOpenTab, project, output, outputFormat, metadata } = params;
   return { message, cwd, model, effort, reasoning_effort, autoOpenTab, project, output, outputFormat, metadata,
@@ -109,7 +118,7 @@ export class PromptLoopController {
       ? await this.checkpoints.select(thread.id, policy.checkpoint, { preview: true }) : null;
     const opener = renderRolloverOpener(policy, { prompt: String(params.message || '').trim(),
       sessionId: thread?.sessionId || '', checkpointName: checkpoint?.state === 'matched' ? checkpoint.file.name : '' });
-    return { opener, attachments, checkpoint };
+    return { opener, attachments, checkpoint, blockedReason: checkpointRolloverBlock(policy.rollover.checkpoint, checkpoint) };
   }
 
   async #publish(loop) {
@@ -415,9 +424,8 @@ export class PromptLoopController {
     if (!this.rollover || !loop.sourceClientId) throw new Error('Rollover requires the exact source tab');
     const mode = loop.policy.rollover.checkpoint;
     const selected = mode === 'none' ? null : await this.#snapshot(loop, 'Rollover');
-    if (selected && (selected.state === 'invalid' || selected.state === 'ambiguous' || (mode === 'required' && selected.state !== 'matched'))) {
-      return this.#finish(loop, 'blocked', selected.message);
-    }
+    const blockedReason = checkpointRolloverBlock(mode, selected);
+    if (blockedReason) return this.#finish(loop, 'blocked', blockedReason);
     const checkpoint = selected?.file;
     const task = renderRolloverOpener(loop.policy, { prompt: loop.params.message, sessionId: loop.sessionId, checkpointName: checkpoint?.name });
     const attachments = [...new Set([...loop.attachments.map(file => file.id), ...(checkpoint ? [checkpoint.id] : [])])];

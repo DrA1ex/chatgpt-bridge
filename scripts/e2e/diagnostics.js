@@ -10,6 +10,7 @@ export async function writeLoopEvidence(reportDir, report) {
     ownedReplacementTabs: count(data.ownedReplacementTabs),
     keptOriginalChatLink: data.keptOriginalChatLink === true,
     uploadedNoteAndVerifiedZip: data.uploadedNoteAndVerifiedZip === true,
+    testedCheckpointBytes: data.testedCheckpointBytes === true,
     checkpointSize: count(data.checkpointSize),
   } : null;
   const rate = scenario?.data?.rateLimit;

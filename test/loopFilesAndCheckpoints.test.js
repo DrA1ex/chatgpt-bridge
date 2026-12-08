@@ -139,6 +139,29 @@ async function until(predicate) {
 const limit = { status: 'failed', error: { code: 'CHATGPT_CONVERSATION_LIMIT', message: 'Maximum length',
   extra: { conversationLimit: { sessionId: 'original', sourceClientId: 'source' } } } };
 
+test('rollover preview distinguishes a required file from optional fallback and ambiguity', async () => {
+  const manager = new Manager();
+  const checkpoint = { state: 'none', message: 'No eligible checkpoint' };
+  const controller = new PromptLoopController({ turnManager: manager, checkpoints: {
+    select: async (id, _rule, options) => {
+      assert.equal(id, 'target');
+      assert.equal(options.preview, true);
+      return checkpoint;
+    },
+  } });
+  const params = { threadId: 'target', message: 'Original prompt', rules: {
+    checkpoint: { enabled: true }, rollover: { checkpoint: 'required' },
+  } };
+  const required = await controller.preview(params);
+  assert.equal(required.opener, 'Original prompt');
+  assert.equal(required.blockedReason, 'No eligible checkpoint');
+  params.rules.rollover.checkpoint = 'optional';
+  assert.equal((await controller.preview(params)).blockedReason, '');
+  Object.assign(checkpoint, { state: 'ambiguous', message: 'Two files matched' });
+  assert.equal((await controller.preview(params)).blockedReason, 'Two files matched');
+  assert.equal(manager.sends.length, 0);
+});
+
 test('typed context limit rolls exactly once with the original attachments and the verified checkpoint', async () => {
   const manager = new Manager();
   const routes = [];

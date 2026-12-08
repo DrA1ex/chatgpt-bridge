@@ -111,8 +111,14 @@ async function runCase(context, rpc, note, saturation, sessionId) {
     assert.match(turn.output.answer, /LOOP_NOTE/);
     const checkpointPreview = await rpc.call('loop/checkpoint/preview', { threadId: thread.id, checkpoint: rules.checkpoint });
     assert.equal(checkpointPreview.checkpoint.file.name, zipName);
+    assert.equal(checkpointPreview.checkpoint.file.sha256, undefined);
+    const checkpointTest = await rpc.call('loop/checkpoint/preview', {
+      threadId: thread.id, checkpoint: rules.checkpoint, verify: true, sourceClientId: testClient.id,
+    });
+    assert.equal(checkpointTest.checkpoint.file.sha256, checkpoint.sha256);
+    assert.equal(checkpointTest.checkpoint.file.id, undefined);
     return { originalSessionId, evidence: { completion: true, iterations: state.iteration, ownedReplacementTabs: state.rollovers,
-      keptOriginalChatLink: true, uploadedNoteAndVerifiedZip: true, checkpointSize: checkpoint.size,
+      keptOriginalChatLink: true, uploadedNoteAndVerifiedZip: true, checkpointSize: checkpoint.size, testedCheckpointBytes: true,
       trigger: saturation ? 'CHATGPT_CONVERSATION_LIMIT' : 'exact standalone signal' } };
   } finally {
     if (!state && startRequested) state = (await rpc.call('loop/get', { threadId: thread.id })).loop;
