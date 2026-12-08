@@ -452,7 +452,12 @@ export class PromptLoopController {
     signal.throwIfAborted();
     let target;
     try {
-      target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, sessionId: loop.sessionId, signal });
+      target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, sessionId: loop.sessionId, signal,
+        onTabCreated: async browserTabId => {
+          loop.pendingRollover.createdBrowserTabId = browserTabId;
+          await this.#publish(loop);
+        },
+      });
     } catch (error) {
       loop.pendingRollover.openError = String(error?.message || error).slice(0, 500);
       if (error?.delivery === 'proved_not_started') loop.pendingRollover.openDelivery = error.delivery;

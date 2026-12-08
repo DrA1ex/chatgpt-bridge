@@ -6,6 +6,7 @@ import path from 'node:path';
 import { writeLoopEvidence } from '../scripts/e2e/diagnostics.js';
 import { resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
 import { inspectLoopBrowser, prepareIsolatedE2eTab } from '../scripts/e2e/startup-extension.js';
+import { cleanRollover } from '../scripts/e2e/scenarios/loop-rollover.js';
 import { EXTENSION_COMPATIBILITY } from '../src/extensionCompatibility.js';
 
 test('mock E2E auto-start uses fresh isolated API and extension tokens', async () => {
@@ -102,6 +103,47 @@ test('sanitized Loop startup tests the exact receipt without selecting a global 
   receipt.tabId++;
   await assert.rejects(prepareIsolatedE2eTab(options, context), /exact extension-owned tab receipt/);
   assert.equal(calls.at(-1), '/browser/tabs/open');
+});
+
+test('Loop evidence cleanup can close a created replacement only while its exact tab is empty', async () => {
+  const loopId = 'c'.repeat(32);
+  const launchToken = `bridge-loop-${loopId}-1`;
+  const loop = { id: loopId, rollovers: 1, chats: [{ sessionId: 'original' }], pendingRollover: { createdBrowserTabId: 7 } };
+  for (const [url, canClose] of [['https://chatgpt.com/', true], ['https://chatgpt.com/c/unconfirmed', false]]) {
+    const target = { url, id: 'target', browserTabId: 7, launchToken, ready: true };
+    const other = { ...target, id: 'other', browserTabId: 8 };
+    const source = { ...target, id: 'source', browserTabId: 5, launchToken: 'bridge-other-launch-token' };
+    let clients = [other, source, target];
+    let closes = 0;
+    const context = {
+      options: {},
+      async waitUntil(check, { ignoreRunAbort }) {
+        assert.equal(ignoreRunAbort, true);
+        const found = await check();
+        assert.ok(found);
+        return found;
+      },
+      async api(_, endpoint, request) {
+        assert.equal(request.ignoreRunAbort, true);
+        if (endpoint === '/browser/clients') return { clients };
+        assert.equal(endpoint, '/browser/tabs/close');
+        assert.deepEqual(request.body, { sourceClientId: 'target', expectedLaunchToken: launchToken,
+          expectedUrl: 'https://chatgpt.com/', timeoutMs: 10_000 });
+        closes++;
+        clients = clients.filter(client => client !== target);
+        return { tabId: target.browserTabId, closing: true };
+      },
+    };
+    assert.equal(await cleanRollover(context, { ...loop, pendingRollover: {} }, 1), undefined);
+    if (canClose) {
+      assert.deepEqual(await cleanRollover(context, loop, 1), { deleted: false, tabClosed: true });
+      assert.deepEqual(clients, [other, source]);
+    } else {
+      await assert.rejects(cleanRollover(context, loop, 1), /unconfirmed conversation/);
+      assert.deepEqual(clients, [other, source, target]);
+    }
+    assert.equal(closes, canClose ? 1 : 0);
+  }
 });
 
 test('Loop evidence excludes raw diagnostic and conversation data', async (t) => {

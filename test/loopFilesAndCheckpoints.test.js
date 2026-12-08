@@ -10,6 +10,7 @@ import { LoopCheckpoints } from '../src/turn/loopCheckpoints.js';
 import { LoopFiles } from '../src/turn/loopFiles.js';
 import { BridgeCommandRegistry } from '../src/bridge/coordinator/bridgeCommandRegistry.js';
 import { BridgeOperations } from '../src/bridge/coordinator/bridgeOperations.js';
+import { BrowserTabCoordinator } from '../src/bridge/coordinator/browserTabCoordinator.js';
 import { PromptLoopController } from '../src/turn/promptLoopController.js';
 import { PromptLoopStore } from '../src/turn/promptLoopStore.js';
 import { openLoopRollover } from '../src/turn/loopRollover.js';
@@ -447,6 +448,47 @@ test('stopping during an unconfirmed open retains its diagnostic without opening
   assert.deepEqual(entry.chats.map(chat => chat.sessionId), ['original']);
   assert.equal(opened, 1);
   assert.equal(manager.sends.length, 1);
+});
+
+test('cancellation after Chrome creates a tab preserves the receipt before content admission', async t => {
+  const { root } = await makeStore(t);
+  const store = new PromptLoopStore(root);
+  const manager = new Manager();
+  const hub = new EventEmitter();
+  hub.clients = [{ id: 'source', browserTabId: 4, ready: true, session: { id: 'original' }, capabilities: { browserTabs: true } }];
+  let openCount = 0;
+  const tabs = new BrowserTabCoordinator({ hub, runtimeOptions: {}, rankClients: clients => clients,
+    sendCommand: async (method, { launchToken }, { validateDispatch }) => {
+      assert.equal(method, 'browser.tab.open');
+      validateDispatch();
+      openCount++;
+      return { tabId: 8, launchToken };
+    },
+  });
+  let published;
+  const bridge = { health: () => ({ clients: hub.clients }), openBrowserTab: options => tabs.openBrowserTab(options) };
+  const controller = new PromptLoopController({ turnManager: manager, store,
+    rollover: { open: opts => openLoopRollover(bridge, opts) }, notify: loop => { published = loop; },
+  });
+  await controller.start({ threadId: 'target', message: 'First prompt', sourceClientId: 'source', rules: {
+    contextLimitAction: 'rollover', rollover: { checkpoint: 'none' },
+  } });
+  manager.finish(limit);
+  await until(() => published?.pendingRollover?.createdBrowserTabId === 8);
+  const [beforeStop] = await store.loadRuns();
+  assert.equal(beforeStop.pendingRollover.createdBrowserTabId, 8);
+  assert.equal(beforeStop.pendingRollover.target, undefined);
+  assert.equal(published.pendingRollover.launchToken, undefined);
+  await controller.stop('target');
+  await until(() => published?.pendingRollover?.openError);
+  const [stopped] = await store.loadRuns();
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.pendingRollover.createdBrowserTabId, 8);
+  assert.equal(stopped.pendingRollover.target, undefined);
+  assert.deepEqual(stopped.chats.map(chat => chat.sessionId), ['original']);
+  assert.equal(openCount, 1);
+  assert.equal(manager.sends.length, 1);
+  assert.equal(hub.listenerCount('client.ready'), 0);
 });
 
 test('rollover accepts only an exact extension receipt and an empty tab', async () => {

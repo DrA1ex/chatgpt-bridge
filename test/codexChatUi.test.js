@@ -422,7 +422,9 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
   assert.match(loopSummary({ ...loop, status: 'blocked', decision: { rule: 'Missing file' } }), /^Unable to continue .*Missing file/);
   assert.match(loopSummary({ ...loop, status: 'running', phase: 'opening_tab' }), /^Opening a new ChatGPT tab/);
   assert.match(loopSummary({ ...loop, status: 'stopped', pendingRollover: { openError: 'Browser tab wait cancelled' } }),
-    /Replacement tab admission unconfirmed · Browser tab wait cancelled$/);
+    /Replacement tab creation unconfirmed · Browser tab wait cancelled$/);
+  assert.match(loopSummary({ status: 'stopped', iteration: 1, maxIterations: 4,
+    pendingRollover: { createdBrowserTabId: 14 } }), /Replacement tab created, connection unconfirmed$/);
   assert.match(loopSummary({ ...loop, status: 'stopped', pendingRollover: { target: { browserTabId: 22 } } }),
     /Replacement tab admitted, delivery unconfirmed$/);
   assert.match(loopSummary({ ...loop, status: 'blocked', pendingRollover: { openDelivery: 'proved_not_started' } }),

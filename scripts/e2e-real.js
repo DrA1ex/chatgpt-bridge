@@ -26,6 +26,7 @@ import { createPageLayoutCapture } from './e2e/page-layout-capture.js';
 import { createWorkflowE2eRuntime } from './e2e/workflow-runtime.js';
 import { runCoreScenarios } from './e2e/scenarios/core.js';
 import { runLoopRolloverScenario } from './e2e/scenarios/loop-rollover.js';
+import { cleanupLoopEvidenceTab } from './e2e/loop-tab-cleanup.js';
 import { createCoreScenarioContextFactory } from './e2e/core-scenario-context.js';
 import { runWorkflowProjectScenarios } from './e2e/scenarios/workflows-projects.js';
 import { writeFinalDiagnostics, writeLoopEvidence } from './e2e/diagnostics.js';
@@ -143,15 +144,15 @@ async function api(options, pathname, request = {}) {
     throw err instanceof Error ? err : new Error(String(err));
   } finally { if (timer) clearTimeout(timer); interruption.signal.removeEventListener('abort', abortFromRun); }
 }
-async function waitUntil(check, { timeoutMs = 30_000, intervalMs = 300, message = 'condition' } = {}) {
+async function waitUntil(check, { timeoutMs = 30_000, intervalMs = 300, message = 'condition', ignoreRunAbort = false } = {}) {
   const started = Date.now(); let lastError = null;
   while (Date.now() - started < timeoutMs) {
-    if (!cleanupMode) interruption.throwIfRequested();
+    if (!cleanupMode && !ignoreRunAbort) interruption.throwIfRequested();
     try { const value = await check(); if (value) return value; } catch (err) {
       if (isE2eInterruption(err)) throw err;
       lastError = err;
     }
-    await sleep(intervalMs);
+    await sleep(intervalMs, { ignoreAbort: ignoreRunAbort });
   }
   throw new Error(`Timed out waiting for ${message}${lastError ? `: ${lastError.message}` : ''}`);
 }
@@ -926,14 +927,13 @@ async function run() {
     if (testClient?.id) await pageLayoutCapture?.capture('run-final', { phase: 'final', status: report.status, requestId: testClient.activeRequest?.requestId || '' });
     if (testClient?.id && !options.keepSession) {
       try {
-        if (sessionId && sessionUrl) {
+        if (evidenceOnly) {
+          report.cleanup = await cleanupLoopEvidenceTab({ options, api, waitUntil }, {
+            browserTabId: testClient.browserTabId, launchToken, sessionId,
+          });
+        } else if (sessionId && sessionUrl) {
           const identity = browserOwnershipIdentity(testClient, launchToken);
-          const currentClient = evidenceOnly ? await waitUntil(async () => {
-            const snapshot = await clientSnapshot(options);
-            return snapshot.clients?.find(client => client.browserTabId === identity.browserTabId && client.launchToken === launchToken
-              && client.ready && !client.activeRequest && !client.releasePending && !client.quarantined);
-          }, { timeoutMs: 15_000, message: 'exact idle Loop evidence tab for cleanup' })
-            : findOwnedBrowserClient((await clientSnapshot(options)).clients, identity);
+          const currentClient = findOwnedBrowserClient((await clientSnapshot(options)).clients, identity);
           const infrastructureFailure = scenarioRuntime.infrastructureGate.current();
           if (!currentClient && infrastructureFailure) {
             report.cleanup = {
@@ -949,10 +949,7 @@ async function run() {
             Object.assign(testClient, currentClient);
             const currentConversation = canonicalConversation(currentClient.url || currentClient.session?.url || '');
             assert(currentConversation?.id === sessionId && currentConversation.url === sessionUrl, `Cleanup refused: expected ${sessionUrl}, current ${currentClient.url || '(missing)'}`);
-            const deletion = evidenceOnly ? { attempts: [], deleted: await api(options, '/sessions/delete', {
-              method: 'POST', timeoutMs: 45_000,
-              body: { sessionId, expectedUrl: sessionUrl, sourceClientId: currentClient.id, timeoutMs: 30_000 },
-            }) } : await deleteOwnedSessionWithRetry(options, { sessionId, sessionUrl, sourceClientId: currentClient.id });
+            const deletion = await deleteOwnedSessionWithRetry(options, { sessionId, sessionUrl, sourceClientId: currentClient.id });
             const deleted = deletion.deleted;
             assert(deleted.deleted === true && deleted.deletedSessionId === sessionId, 'Deletion did not confirm expected session');
             await api(options, '/browser/tabs/close', { method: 'POST', timeoutMs: 15_000, body: { sourceClientId: currentClient.id, expectedLaunchToken: launchToken, expectedUrl: deleted.afterUrl, timeoutMs: 10_000 } });

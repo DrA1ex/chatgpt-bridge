@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import WebSocket from '../../../src/runtime/ws.js';
+import { cleanupLoopEvidenceTab } from '../loop-tab-cleanup.js';
 
 const zipName = 'bridge-loop-checkpoint.zip';
 const noteName = 'bridge-loop-note.txt';
@@ -45,22 +46,13 @@ async function openRpc(options) {
   };
 }
 
-async function cleanRollover(context, loop, index) {
-  const { options, api, waitUntil } = context;
+export async function cleanRollover(context, loop, index) {
   const chat = loop?.chats?.[index];
-  if (!chat?.browserTabId || options.keepSession) return;
-  const launchToken = `bridge-loop-${loop.id}-${index}`;
-  const client = await waitUntil(async () => {
-    const health = await api(options, '/browser/clients');
-    return health.clients.find(candidate => candidate.browserTabId === chat.browserTabId && candidate.launchToken === launchToken
-      && candidate.ready && !candidate.releasePending && !candidate.activeRequest?.requestId);
-  }, { timeoutMs: 15_000, intervalMs: 250, message: 'exact rollover tab cleanup admission' });
-  const url = new URL(client.url);
-  if (chat.sessionId && url.pathname === `/c/${chat.sessionId}`) {
-    await api(options, '/sessions/delete', { method: 'POST', timeoutMs: 30_000,
-      body: { sessionId: chat.sessionId, sourceClientId: client.id, expectedUrl: `${url.origin}${url.pathname}` } });
-  }
-  await api(options, '/browser/tabs/close', { method: 'POST', body: { sourceClientId: client.id, expectedLaunchToken: launchToken } });
+  const opening = loop?.rollovers === index ? loop.pendingRollover : null;
+  const browserTabId = chat?.browserTabId ?? opening?.target?.browserTabId ?? opening?.createdBrowserTabId;
+  if (!Number.isInteger(browserTabId) || context.options.keepSession) return;
+  return cleanupLoopEvidenceTab(context, { browserTabId, sessionId: chat?.sessionId,
+    launchToken: `bridge-loop-${loop.id}-${index}` });
 }
 
 async function runCase(context, rpc, note, { saturation = false, sessionId, openingLimit = false } = {}) {

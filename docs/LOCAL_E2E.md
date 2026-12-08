@@ -85,7 +85,7 @@ node scripts/e2e-real.js --base-url "$isolated_bridge_url" --no-start-server \
 
 The runner checks public setup status before opening a tab. Loop verification requires an epic Bridge and an idle source with extension `2.9.7` and content `4.9.7` or newer. Use the packaged extension `2.9.8` with content `4.9.8` to include typed feedback for ChatGPT file throttling. The test opens a background tab with an exact one-time launch receipt. The first Loop turn creates and verifies the source conversation on that tab. The runner leaves extension reload and global tab selection disabled. For an externally managed server, failure or interruption does not stop work across the service. Cleanup requires the exact idle owned tab and conversation.
 
-`--evidence-only` writes a single `loop-evidence.json` with preflight status, results and counts. This mode skips browser diagnostic archives, transcript and DOM capture, conversation URLs, and attachment identities.
+`--evidence-only` writes a single `loop-evidence.json` with preflight status, results and counts. This mode skips browser diagnostic archives, transcript and DOM capture, conversation URLs, and attachment identities. After interruption, an exact tab-create receipt and an observed empty chat allow the runner to clean up a tab before its first confirmed message. Cleanup checks the close receipt and observes the tab disconnect.
 
 Start only the visual fixture/state-machine server:
 

@@ -25,7 +25,9 @@ export function loopSummary(loop) {
   const pending = loop.status !== 'running' && loop.pendingRollover;
   let rollover = '';
   if (pending?.openDelivery === 'proved_not_started') rollover = 'Replacement tab open ended before dispatch';
-  else if (pending) rollover = pending.target ? 'Replacement tab admitted, delivery unconfirmed' : 'Replacement tab admission unconfirmed';
+  else if (pending?.target) rollover = 'Replacement tab admitted, delivery unconfirmed';
+  else if (Number.isInteger(pending?.createdBrowserTabId)) rollover = 'Replacement tab created, connection unconfirmed';
+  else if (pending) rollover = 'Replacement tab creation unconfirmed';
   return [detail, `Turn ${loop.iteration} of ${loop.maxIterations}`, loop.decision?.rule, loop.reason, rollover, pending?.openError]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }

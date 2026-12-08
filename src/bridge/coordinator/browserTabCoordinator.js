@@ -194,9 +194,12 @@ export class BrowserTabCoordinator {
       if (dispatchAdmitted || !(error instanceof Error)) throw error;
       throw Object.assign(error, { delivery: 'proved_not_started' });
     }
-    if (options.requireExactAdmission && (response?.launchToken !== launchToken || !Number.isInteger(response.tabId)
-      || response.tabId === source.browserTabId)) {
-      throw new Error('Browser tab creation did not return an exact launch identity');
+    if (options.requireExactAdmission) {
+      if (response?.launchToken !== launchToken || !Number.isInteger(response.tabId) || response.tabId < 0
+        || response.tabId === source.browserTabId) {
+        throw new Error('Browser tab creation did not return an exact launch identity');
+      }
+      await options.onTabCreated?.(response.tabId);
     }
     const client = await this.waitForBrowserClient(
       (candidate) => candidate?.ready

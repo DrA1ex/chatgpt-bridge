@@ -1,7 +1,7 @@
 import { browserLaunchMetadataFromUrl, safeChatGptUrl } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 
-export async function openLoopRollover(bridge, { launchToken, sourceClientId, sessionId, signal }) {
+export async function openLoopRollover(bridge, { launchToken, sourceClientId, sessionId, signal, onTabCreated }) {
   signal?.throwIfAborted();
   const source = bridge.health().clients?.find(client => client.id === sourceClientId && client.ready
     && client.compatible !== false && !client.quarantined && clientMatchesSession(client, sessionId));
@@ -10,7 +10,7 @@ export async function openLoopRollover(bridge, { launchToken, sourceClientId, se
       code: 'LOOP_SOURCE_CHANGED', delivery: 'proved_not_started',
     });
   }
-  const opened = await bridge.openBrowserTab({ launchToken, sourceClientId, signal, requireExactAdmission: true,
+  const opened = await bridge.openBrowserTab({ launchToken, sourceClientId, signal, requireExactAdmission: true, onTabCreated,
     expectedSourceSessionId: sessionId, url: 'https://chatgpt.com/', active: false, allowSystemFallback: false });
   const client = opened.client;
   if (!client?.id || client.id === sourceClientId || opened.openedBy !== 'extension'
