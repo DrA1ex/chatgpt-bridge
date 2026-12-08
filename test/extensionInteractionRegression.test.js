@@ -722,4 +722,14 @@ test('a proven unsubmitted passive prompt is rolled back instead of poisoning th
   );
   assert.equal(composer.value, '');
   assert.equal(diagnostics.some((entry) => entry.name === 'prompt.submit.rolled_back'), true);
+
+  let atBoundary = false;
+  await assert.rejects(commands.enterPrompt('guarded Loop prompt', { requestId: 'loop-stale', options: {} }, {
+    kind: 'prompt', onSubmissionBoundary: () => { atBoundary = true; },
+  }), error => {
+    assert.equal(error.code, 'PROMPT_SUBMIT_UNCERTAIN');
+    assert.notEqual(error.provenNotExecuted, true);
+    return true;
+  });
+  assert.equal(atBoundary, true);
 });

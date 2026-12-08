@@ -3686,6 +3686,7 @@ import katex from './vendor/katex.mjs';
         label.title = item.delivery.reason || '';
         controls.appendChild(label);
         for (const [retry, title] of [[true, 'Retry'], [false, 'Remove']]) {
+          if (retry && item.delivery.retryBlocked) continue;
           const button = document.createElement('button');
           button.type = 'button';
           button.textContent = title;

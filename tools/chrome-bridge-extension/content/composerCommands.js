@@ -369,7 +369,7 @@ async function enterPrompt(message, request, options = {}) {
   const currentComposer = findComposer();
   const textStillPresent = Boolean(message.trim() && composerMatchesText(currentComposer, message));
   const generationActive = Boolean(findStopButton() || isGenerating());
-  if (textStillPresent && !generationActive) {
+  if (textStillPresent && !generationActive && (kind !== 'prompt' || !options.onSubmissionBoundary)) {
     try { restoreComposerText(currentComposer, composerBeforeText); } catch {}
     diagnostic('prompt.submit.rolled_back', {
       requestId: request?.requestId || '',

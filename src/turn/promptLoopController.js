@@ -321,7 +321,8 @@ export class PromptLoopController {
     if (decision.action === 'checkpoint') await this.#snapshot(loop, 'Signal');
     if (loop.status !== 'running') return;
     loop.phase = 'waiting';
-    loop.nextIterationAt = Date.now() + this.continuationDelayMs;
+    loop.nextIterationAt = Math.max(Date.now() + this.continuationDelayMs,
+      decision.action === 'retry' ? (turn.error?.extra?.rateLimit?.retryAt || 0) : 0);
     clearTimeout(loop.timer);
     loop.timer = null;
     await this.#publish(loop);

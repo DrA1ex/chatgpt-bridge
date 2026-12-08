@@ -293,8 +293,7 @@ export class CodexRpcServer extends EventEmitter {
         await this.turnManager.getItems({ threadId: thread.id, limit: 5000 }), turns);
       const user = items.find(item => item.turnId === turn.id && item.type === 'user_message');
       if (!canResolveUnsent(user)) throw new Error('This prompt is no longer an unresolved local attempt. Refresh history.');
-      if (retry && user.delivery.state === 'unconfirmed' && turn.input?.metadata?.promptLoopId
-        && turn.error?.delivery !== 'proved_not_started') {
+      if (retry && user.delivery.retryBlocked) {
         throw new Error('Bridge cannot prove the Loop prompt was unsent. Inspect the conversation before starting a new prompt.');
       }
       if (retry && user.delivery.state === 'unconfirmed' && params.confirmUncertain !== true) {
@@ -307,6 +306,9 @@ export class CodexRpcServer extends EventEmitter {
         }
         const { metadata = {}, ...input } = turn.input || {};
         const { promptLoopId, promptLoopIteration, promptLoopMarker, promptLoopTask, promptLoopSignals, ...rest } = metadata;
+        const sourceClientId = params.sourceClientId || input.sourceClientId;
+        if (promptLoopId && (!sourceClientId || !thread.sessionId)) throw new Error('Connect the original ChatGPT conversation before retrying a Loop message');
+        const loopBinding = promptLoopId ? { sourceClientId, sessionId: thread.sessionId } : undefined;
         let message = input.message || '';
         if (promptLoopId && promptLoopTask) {
           message = promptLoopTask;
@@ -322,10 +324,10 @@ export class CodexRpcServer extends EventEmitter {
           ...input, message, input: message === input.message ? input.input : message,
           threadId: thread.id, sessionId: thread.sessionId || '',
           sessionPolicy: thread.sessionId ? 'reuse' : input.sessionPolicy, newSession: !thread.sessionId && input.sessionPolicy === 'new_per_turn',
-          sourceClientId: params.sourceClientId || input.sourceClientId,
+          sourceClientId,
           metadata: { ...rest, retriedTurnId: turn.id },
           idempotencyKey: `history-retry:${turn.id}`,
-        });
+        }, { loopBinding });
         next = result.turn;
       }
       // Hide the local attempt from the transcript only. Keep the turn,
@@ -387,11 +389,11 @@ export class CodexRpcServer extends EventEmitter {
     });
   }
 
-  async #turnStart(params) {
+  async #turnStart(params, { loopBinding } = {}) {
     return this.#turnStarts.runExclusive(async () => {
       if (this.existingChats.isBranchChanging(params.threadId || params.thread_id)) throw new Error('Wait for ChatGPT to finish changing the conversation');
       if (this.promptLoops.get(params.threadId || params.thread_id)?.status === 'running') throw new Error('Stop the active prompt loop before sending another message');
-      const { turn, reused } = await this.turnManager.startTurn(params, { idempotencyKey: params.idempotencyKey || params.idempotency_key || '' });
+      const { turn, reused } = await this.turnManager.startTurn(params, { idempotencyKey: params.idempotencyKey || params.idempotency_key || '', loopBinding });
       return { turn, reused };
     });
   }

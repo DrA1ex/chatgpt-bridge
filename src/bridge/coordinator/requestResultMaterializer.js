@@ -206,8 +206,10 @@ export class RequestResultMaterializer {
       error.extra = { rateLimit };
       error.statusCode = 429;
     }
-    if (canonicalState.submission !== SubmissionState.SUBMITTED && terminal.evidence?.safeToRetryAsNewRequest === true
-      && terminal.evidence?.effectType === 'prompt.submit') {
+    const localDispatchDenied = terminal.evidence?.promptDispatchDenied === true && rateLimit?.source === 'bridge';
+    const physicalNonDelivery = terminal.evidence?.safeToRetryAsNewRequest === true && terminal.evidence?.effectType === 'prompt.submit';
+    if (canonicalState.submission !== SubmissionState.SUBMITTED && !state.promptPayload?.responseRetry
+      && (localDispatchDenied || physicalNonDelivery)) {
       error.delivery = 'proved_not_started';
     }
     if (code === RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT) {

@@ -240,7 +240,7 @@ export class RequestLifecycleCoordinator {
       if (error.name === 'AbortError' && state.dispatchAbort?.signal.aborted) return { resumed: false, reason: 'dispatch_cancelled' };
       if (error.code !== LOCAL_BROWSER_RATE_LIMIT && error.code !== CHATGPT_RATE_LIMIT) throw error;
       this.ingestRequestTransition(state, this.canonicalEvent(state, RequestEventType.FAILED, {
-        code: error.code, message: error.message, evidence: error.evidence,
+        code: error.code, message: error.message, evidence: error.evidence, promptDispatchDenied: true,
       }, 'prompt_dispatch_budget'));
       return { resumed: false, reason: error.code };
     }

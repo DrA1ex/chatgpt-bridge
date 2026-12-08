@@ -360,7 +360,7 @@ export class TurnManager extends EventEmitter {
         sourceClientId: req.sourceClientId || '',
         autoOpenTab: typeof req.autoOpenTab === 'boolean' ? req.autoOpenTab : undefined,
         captureDomTimeline: Boolean(req.captureDomTimeline || req.metadata?.captureDomTimeline),
-        ...(loopMarker ? { loopTarget: req.sessionId ? 'existing' : runtimeOptions.loopBinding?.launchToken ? 'empty' : 'new' } : {}),
+        ...(loopMarker || runtimeOptions.loopBinding ? { loopTarget: req.sessionId ? 'existing' : runtimeOptions.loopBinding?.launchToken ? 'empty' : 'new' } : {}),
       }, {
         onEvent: (event) => this.#record(turnId, event.type || 'chat/event', event),
         onThinkingUpdate: (text, payload) => writes.track(reasoningTracker.updateThinking(text, payload)),

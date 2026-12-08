@@ -169,6 +169,7 @@ test('active prompt preparation and writes use the same budgets as standalone br
   await assert.rejects(first, error => {
     assert.equal(error.code, 'BRIDGE_BROWSER_RATE_LIMIT');
     assert.equal(error.extra.rateLimit.operation, 'page.ready.initial');
+    assert.equal(error.delivery, 'proved_not_started');
     return true;
   });
   assert.equal(hub.sent.some(command => command.type === 'prompt.send'), false);
@@ -186,6 +187,7 @@ test('prompt write preparation refuses exhausted write budget and still releases
     assert.equal(error.code, 'BRIDGE_BROWSER_RATE_LIMIT');
     assert.equal(error.extra.rateLimit.operation, 'session.apply');
     assert.equal(error.extra.rateLimit.category, 'write');
+    assert.equal(error.delivery, 'proved_not_started');
     return true;
   });
   await tick();

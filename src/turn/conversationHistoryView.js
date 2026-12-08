@@ -38,8 +38,10 @@ export async function annotateLocalDelivery(items, turns, readEvents) {
     }
     if (!FAILED.has(turn.status)) continue;
     const { key, accepted } = submittedUserTurn(await readEvents(turn.id));
-    const state = accepted ? 'confirmed' : !turn.startedAt ? 'not_sent' : 'unconfirmed';
-    annotations.set(user.id, { state, sourceMessageId: key, reason: turn.error?.message || turn.status });
+    const state = accepted ? 'confirmed' : (!turn.startedAt || turn.error?.delivery === 'proved_not_started') ? 'not_sent' : 'unconfirmed';
+    const retryBlocked = state === 'unconfirmed' && Boolean(turn.input?.metadata?.promptLoopId);
+    annotations.set(user.id, { state, sourceMessageId: key, reason: turn.error?.message || turn.status,
+      ...(retryBlocked ? { retryBlocked } : {}) });
   }
   return items.map(item => {
     const delivery = annotations.get(item.id);

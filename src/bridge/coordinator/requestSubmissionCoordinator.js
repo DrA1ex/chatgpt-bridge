@@ -385,7 +385,7 @@ export class RequestSubmissionCoordinator {
             this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.FAILED, {
               code: err.code || RequestTerminalCode.FAILED,
               message: err.message || String(err),
-              ...(err.evidence ? { evidence: err.evidence } : {}),
+              ...(err.evidence ? { evidence: err.evidence, promptDispatchDenied: err.extra?.rateLimit?.source === 'bridge' } : {}),
             }, 'prompt_target_resolution'));
           });
         } catch (err) {

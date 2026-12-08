@@ -25,6 +25,15 @@ test('native submission evidence reconciles failed responses without a red dupli
   assert.equal(merged[0].delivery.state, 'confirmed');
 });
 
+test('an uncertain Loop write cannot be retried from history', async () => {
+  const loopTurn = { ...failed, input: { metadata: { promptLoopId: 'loop' } } };
+  const [unconfirmed] = await annotateLocalDelivery([user], [loopTurn], async () => []);
+  assert.equal(unconfirmed.delivery.retryBlocked, true);
+  const [proved] = await annotateLocalDelivery([user], [{ ...loopTurn, error: { delivery: 'proved_not_started' } }], async () => []);
+  assert.equal(proved.delivery.state, 'not_sent');
+  assert.equal(proved.delivery.retryBlocked, undefined);
+});
+
 test('dismissed local attempt stays hidden but its artifact and canonical message survive', async () => {
   const [unconfirmed] = await annotateLocalDelivery([{ ...user, content: { ...user.content, historyDismissed: true } }], [failed], async () => []);
   const artifact = { id: 'artifact', turnId: 'turn', threadId: 'thread', type: 'artifact' };

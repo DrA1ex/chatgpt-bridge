@@ -30,7 +30,7 @@ function apply(state, nextEvent) {
 test('proven Loop destination mismatch stops and only verified unsent submissions qualify for retry', () => {
   for (const [code, proof, submitted, terminal, retry] of [
     ['LOOP_SOURCE_CHANGED', true, false, RequestTerminalCode.CONVERSATION_CHANGED, false],
-    ['PROMPT_SUBMIT_NOT_EXECUTED', true, false, RequestTerminalCode.EFFECT_FAILED, true],
+    ['PROMPT_SUBMIT_NOT_EXECUTED', true, false, null, false],
     ['COMPOSER_TEXT_CHANGED', true, false, RequestTerminalCode.EFFECT_FAILED, false],
     ['PROMPT_SUBMIT_NOT_EXECUTED', false, false, null, false],
     ['PROMPT_SUBMIT_NOT_EXECUTED', true, true, null, false],
