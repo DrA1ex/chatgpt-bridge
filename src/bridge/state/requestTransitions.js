@@ -206,6 +206,10 @@ export function applyObservation(state, event) {
     });
   }
   if (data.explicitError === true || next.blocker === RequestBlocker.EXPLICIT_ERROR) {
+    if (data.errorCode === 'CHATGPT_CONVERSATION_LIMIT') {
+      return terminalResult(next, RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT,
+        String(data.errorMessage || 'ChatGPT reached the conversation length limit'), { ...data, code: data.errorCode }, event, diagnostics);
+    }
     const failedUserTurnKey = String(data.failedUserTurnKey || '');
     const activeUserTurnKey = String(next.response?.userTurnKey || '');
     const retryableTransient = data.errorRetryable === true

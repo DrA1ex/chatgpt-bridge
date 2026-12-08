@@ -174,6 +174,13 @@ export function tabObservationToCanonicalEvent(
     });
   const responseBoundaryEstablished = directResponseBoundary || steerContinuationBoundary;
   const responseAppliesToRequest = observationAppliesToRequest && responseBoundaryEstablished;
+  const errorAppliesToRequest = observationAppliesToRequest
+    && (observation.error?.code !== 'CHATGPT_CONVERSATION_LIMIT' || (
+      currentState?.submission === SubmissionState.SUBMITTED
+      && Boolean(currentState.response?.userTurnKey)
+      && contentSubmittedUserTurnKey === currentState.response.userTurnKey
+      && observation.error.userTurnKey === currentState.response.userTurnKey
+    ));
   const requestReplaced = Boolean(bindingEstablished && observedRequestId && observedRequestId !== requestId);
   const conversationIdChanged = Boolean(
     bindingEstablished
@@ -219,7 +226,7 @@ export function tabObservationToCanonicalEvent(
     } : null,
     lifecycle: responseAppliesToRequest ? lifecycleFromObservation(observation, currentState) : undefined,
     generation: responseAppliesToRequest ? enumValue(GenerationState, observation.generation?.state) : undefined,
-    blocker: observationAppliesToRequest ? enumValue(RequestBlocker, observation.blocker?.state) : undefined,
+    blocker: errorAppliesToRequest ? enumValue(RequestBlocker, observation.blocker?.state) : undefined,
     output: responseAppliesToRequest ? enumValue(OutputState, observation.output?.state) : undefined,
     artifactStatus: responseAppliesToRequest
       ? (currentState?.artifact?.required && artifactStatus(observation) === ArtifactState.READY
@@ -246,12 +253,12 @@ export function tabObservationToCanonicalEvent(
     responseEpoch: evidence.responseEpoch,
     completionCandidate: evidence.candidate,
     completionEvidence: evidence,
-    explicitError: observationAppliesToRequest && Boolean(observation.error?.explicit),
-    errorMessage: observationAppliesToRequest ? String(observation.error?.message || '') : '',
-    errorCode: observationAppliesToRequest ? String(observation.error?.code || '') : '',
-    errorKind: observationAppliesToRequest ? String(observation.error?.kind || '') : '',
-    errorRetryable: observationAppliesToRequest && Boolean(observation.error?.retryable),
-    failedUserTurnKey: observationAppliesToRequest ? String(observation.error?.userTurnKey || '') : '',
+    explicitError: errorAppliesToRequest && Boolean(observation.error?.explicit),
+    errorMessage: errorAppliesToRequest ? String(observation.error?.message || '') : '',
+    errorCode: errorAppliesToRequest ? String(observation.error?.code || '') : '',
+    errorKind: errorAppliesToRequest ? String(observation.error?.kind || '') : '',
+    errorRetryable: errorAppliesToRequest && Boolean(observation.error?.retryable),
+    failedUserTurnKey: errorAppliesToRequest ? String(observation.error?.userTurnKey || '') : '',
     conversationChanged,
     conversationCanonicalized,
     previousConversationId: conversationCanonicalized ? expectedConversationId : '',

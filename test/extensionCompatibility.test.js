@@ -58,8 +58,8 @@ test('tab identification rejects the immediately previous extension/content runt
   const stale = evaluateExtensionCompatibility({
     runtime: 'extension',
     extensionProtocolVersion: EXTENSION_COMPATIBILITY.protocolVersion,
-    extensionVersion: '2.9.4',
-    clientVersion: '4.9.4',
+    extensionVersion: '2.9.5',
+    clientVersion: '4.9.5',
   });
   assert.equal(stale.compatible, false);
   assert.equal(stale.status, 'extension_outdated');
@@ -70,7 +70,7 @@ test('tab identification rejects previous content runtime when extension version
     runtime: 'extension',
     extensionProtocolVersion: EXTENSION_COMPATIBILITY.protocolVersion,
     extensionVersion: EXTENSION_COMPATIBILITY.recommendedExtensionVersion,
-    clientVersion: '4.9.4',
+    clientVersion: '4.9.5',
   });
   assert.equal(staleContent.compatible, false);
   assert.equal(staleContent.status, 'extension_outdated');
@@ -88,12 +88,12 @@ test('candidate package and extension versions match the release compatibility p
   assert.equal(packageMetadata.version, '6.5.0');
   assert.equal(packageLock.version, packageMetadata.version);
   assert.equal(packageLock.packages[''].version, packageMetadata.version);
-  assert.equal(EXTENSION_COMPATIBILITY.minExtensionVersion, '2.9.5');
-  assert.equal(EXTENSION_COMPATIBILITY.recommendedExtensionVersion, '2.9.5');
-  assert.equal(EXTENSION_COMPATIBILITY.minContentVersion, '4.9.5');
-  assert.equal(manifest.version, '2.9.5');
-  assert.equal(manifest.version_name, '2.9.5');
-  assert.equal(contentVersion, '4.9.5');
+  assert.equal(EXTENSION_COMPATIBILITY.minExtensionVersion, '2.9.6');
+  assert.equal(EXTENSION_COMPATIBILITY.recommendedExtensionVersion, '2.9.6');
+  assert.equal(EXTENSION_COMPATIBILITY.minContentVersion, '4.9.6');
+  assert.equal(manifest.version, '2.9.6');
+  assert.equal(manifest.version_name, '2.9.6');
+  assert.equal(contentVersion, '4.9.6');
   assert.equal(manifest.version, EXTENSION_COMPATIBILITY.recommendedExtensionVersion);
   assert.equal(manifest.version, EXTENSION_COMPATIBILITY.minExtensionVersion);
   assert.equal(contentVersion, EXTENSION_COMPATIBILITY.minContentVersion);
