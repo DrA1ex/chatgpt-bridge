@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { safeChatGptUrl } from '../../src/browserLaunch.js';
 import { compareVersions, EXTENSION_COMPATIBILITY } from '../../src/extensionCompatibility.js';
 import { maybeReloadExtensionAtStartup } from '../../src/extensionStartup.js';
 
@@ -30,25 +31,56 @@ function sameBootstrappedTab(candidate, opened) {
   return Boolean(opened.client?.id && candidate.id === opened.client.id);
 }
 
-export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId } = {}) {
+function versionAtLeast(value, minimum) {
+  return (compareVersions(value, minimum) ?? -1) >= 0;
+}
+
+export async function inspectLoopBrowser(options, api) {
+  const status = await api({ ...options, apiToken: '' }, '/setup/status', { timeoutMs: 5_000 });
+  const { minExtensionVersion, minContentVersion, protocolVersion } = EXTENSION_COMPATIBILITY;
+  const compatibleBridge = versionAtLeast(status.extensionCompatibility?.minExtensionVersion, minExtensionVersion)
+    && versionAtLeast(status.extensionCompatibility?.minContentVersion, minContentVersion);
+  const clients = Array.isArray(status.clients) ? status.clients : [];
+  const eligible = clients.filter(client => client.ready && client.capabilities?.browserTabs === true
+    && !client.activeRequest && !client.releasePending && !client.quarantined
+    && client.compatible !== false && client.compatibility?.compatible !== false
+    && client.extensionProtocolVersion === protocolVersion
+    && versionAtLeast(client.extensionVersion, minExtensionVersion)
+    && versionAtLeast(client.clientVersion, minContentVersion));
+  return {
+    result: !compatibleBridge ? 'bridge_incompatible' : !eligible.length ? 'no_compatible_idle_browser' : 'ready',
+    connected: clients.length,
+    eligible: eligible.length,
+    openerId: eligible[0]?.id || '',
+  };
+}
+
+export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId, openerId = '' } = {}) {
   const launchToken = `bridge-real-e2e-${runId}`;
   const opened = await api(options, '/browser/tabs/open', {
     method: 'POST',
     timeoutMs: 55_000,
     body: {
       url: 'https://chatgpt.com/',
-      active: true,
+      active: !options.evidenceOnly,
       launchToken,
       bridgeServerUrl: options.baseUrl,
       select: false,
       timeoutMs: 45_000,
       bootstrapWaitMs: options.bootstrapWaitMs,
       allowSystemFallback: options.autoOpenBrowser,
-      allowIncompatibleClient: true,
+      allowIncompatibleClient: !options.evidenceOnly,
+      ...(options.evidenceOnly ? { requireExactAdmission: true, sourceClientId: openerId } : {}),
     },
   });
   assert(opened.client?.id, 'Bridge opened a tab but did not return its source client');
   assert.equal(opened.client.launchToken, launchToken, `Opened tab launch token mismatch: expected ${launchToken}, got ${opened.client.launchToken || '(empty)'}`);
+  if (options.evidenceOnly) {
+    assert(opened.openedBy === 'extension' && opened.launchToken === launchToken
+      && opened.sourceClientId === openerId
+      && Number.isInteger(opened.tabId) && opened.client.browserTabId === opened.tabId,
+      'Loop evidence requires an exact extension-owned tab receipt');
+  }
 
   const extensionStartupReload = await maybeReloadE2eExtension(options, {
     api,
@@ -67,7 +99,8 @@ export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, 
   step(`Waiting for ChatGPT composer in the startup tab`);
   const readyClient = await waitUntil(async () => {
     const snapshot = await api(options, '/browser/clients');
-    const candidate = snapshot.clients?.find((item) => sameBootstrappedTab(item, opened));
+    const candidate = snapshot.clients?.find((item) => sameBootstrappedTab(item, opened)
+      && (!options.evidenceOnly || item.launchToken === launchToken));
     if (!candidate?.ready || !candidate.pageReady || !candidate.composerReady || !candidate.chatMainReady) return null;
     return candidate;
   }, {
@@ -78,6 +111,12 @@ export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, 
 
   assert(readyClient.compatible !== false && readyClient.compatibility?.compatible !== false,
     readyClient.compatibility?.message || `Extension ${readyClient.extensionVersion || 'unknown'} is incompatible with this bridge`);
+  if (options.evidenceOnly) {
+    const destination = new URL(safeChatGptUrl(readyClient.url));
+    assert(destination.pathname === '/' && (!readyClient.session?.id || readyClient.session.id === 'new')
+      && !readyClient.activeRequest && !readyClient.releasePending && !readyClient.quarantined,
+      'Loop evidence requires an idle new ChatGPT chat on the exact owned tab');
+  }
   const readinessVersion = compareVersions(readyClient.clientVersion || '', EXTENSION_COMPATIBILITY.minContentVersion);
   assert(readinessVersion !== null && readinessVersion >= 0,
     `Real E2E requires content runtime ${EXTENSION_COMPATIBILITY.minContentVersion}+ from extension ${EXTENSION_COMPATIBILITY.minExtensionVersion}+; got ${readyClient.clientVersion || 'unknown'}. Reload the unpacked extension and reload ChatGPT tabs.`);
@@ -103,7 +142,7 @@ export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, 
     });
   }
 
-  await api(options, '/browser/select', { method: 'POST', body: { clientId: readyClient.id } });
+  if (!options.evidenceOnly) await api(options, '/browser/select', { method: 'POST', body: { clientId: readyClient.id } });
   if (options.tabSettleMs) {
     step(`ChatGPT composer is ready; settling for ${options.tabSettleMs}ms`);
     await new Promise((resolve) => setTimeout(resolve, options.tabSettleMs));

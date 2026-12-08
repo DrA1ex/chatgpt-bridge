@@ -545,6 +545,8 @@ test('real-browser E2E control endpoints preserve source identity and require UR
         launchToken: 'launch-e2e',
         bridgeServerUrl: '',
         sourceClientId: 'bootstrap-client',
+        requireExactAdmission: true,
+        allowSystemFallback: true,
       }),
     });
     assert.equal(opened.response.status, 201);
@@ -559,6 +561,8 @@ test('real-browser E2E control endpoints preserve source identity and require UR
         bridgeServerUrl: '',
         sourceClientId: 'bootstrap-client',
         timeoutMs: 30_000,
+        requireExactAdmission: true,
+        allowSystemFallback: false,
       },
     });
 

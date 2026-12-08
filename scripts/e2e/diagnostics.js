@@ -13,10 +13,12 @@ export async function writeLoopEvidence(reportDir, report) {
     checkpointSize: count(data.checkpointSize),
   } : null;
   const rate = scenario?.data?.rateLimit;
+  const preflight = report.browserPreflight;
   const evidence = {
     runId: report.runId,
     status: report.status,
     transport: report.mockChatGpt ? 'mock' : 'chrome',
+    browserPreflight: preflight ? { result: preflight.result, connected: count(preflight.connected), eligible: count(preflight.eligible) } : null,
     bootstrapCompleted: Boolean(report.bootstrap),
     scenarioStatus: scenario?.status || 'not_started',
     markerRollover: rollover(scenario?.data?.marker),

@@ -509,7 +509,6 @@ test('real E2E runner covers reasoning, steer, files, ZIP, project context, reus
   assert.match(source, /finalDownloadCleanupVerification/);
   assert.match(source, /Waiting for ChatGPT composer/);
   assert.match(source, /!candidate\.pageReady \|\| !candidate\.composerReady \|\| !candidate\.chatMainReady/);
-  assert.match(source, /allowIncompatibleClient:\s*true/);
   assert.match(source, /extensionStartupReload/);
   assert.match(source, /EXTENSION_COMPATIBILITY\.minContentVersion/);
   assert.equal(packageJson.scripts['workflow:worker'], 'node scripts/workflow-worker.js');

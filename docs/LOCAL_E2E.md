@@ -83,7 +83,9 @@ node scripts/e2e-real.js --base-url "$isolated_bridge_url" --no-start-server \
   --evidence-only --report-dir "$fresh_report_dir"
 ```
 
-The runner opens its test tab through the connected extension. `--evidence-only` writes a single `loop-evidence.json` with results and counts. This mode skips browser diagnostic archives, transcript and DOM capture, conversation URLs, and attachment identities.
+The runner checks public setup status before opening a tab. Loop verification requires an epic Bridge and an idle source with extension `2.9.7` and content `4.9.7` or newer. The test opens a background tab with an exact one-time launch receipt. It leaves extension reload and global tab selection disabled. For an externally managed server, failure or interruption does not stop work across the service. Cleanup requires the exact idle owned tab and conversation.
+
+`--evidence-only` writes a single `loop-evidence.json` with preflight status, results and counts. This mode skips browser diagnostic archives, transcript and DOM capture, conversation URLs, and attachment identities.
 
 Start only the visual fixture/state-machine server:
 

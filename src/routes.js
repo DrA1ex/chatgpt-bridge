@@ -704,6 +704,7 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
 
   router.post('/browser/tabs/open', async (req, res, next) => {
     try {
+      const requireExactAdmission = req.body?.requireExactAdmission === true;
       const result = await bridge.openBrowserTab({
         url: String(req.body?.url || 'https://chatgpt.com/'),
         active: req.body?.active !== false,
@@ -712,8 +713,10 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
         sourceClientId: String(req.body?.sourceClientId || req.body?.clientId || ''),
         timeoutMs: Number(req.body?.timeoutMs) || 30_000,
         ...(req.body?.bootstrapWaitMs != null ? { bootstrapWaitMs: Number(req.body.bootstrapWaitMs) } : {}),
-        ...(typeof req.body?.allowSystemFallback === 'boolean' ? { allowSystemFallback: req.body.allowSystemFallback } : {}),
-        ...(typeof req.body?.allowIncompatibleClient === 'boolean' ? { allowIncompatibleClient: req.body.allowIncompatibleClient } : {}),
+        ...(requireExactAdmission ? { requireExactAdmission, allowSystemFallback: false } : {
+          ...(typeof req.body?.allowSystemFallback === 'boolean' ? { allowSystemFallback: req.body.allowSystemFallback } : {}),
+          ...(typeof req.body?.allowIncompatibleClient === 'boolean' ? { allowIncompatibleClient: req.body.allowIncompatibleClient } : {}),
+        }),
       });
       const selectedClient = req.body?.select === false ? null : bridge.selectClient(result.client.id);
       res.status(201).json({ ok: true, ...result, selectedClient });

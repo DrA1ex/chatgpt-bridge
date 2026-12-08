@@ -100,6 +100,12 @@ export function parseArgs(argv) {
     if (options.captureDomFixtures || options.capturePageLayout || options.verbose) {
       throw new Error('--evidence-only excludes raw diagnostics and DOM capture');
     }
+    if (options.extensionReloadPolicyExplicit && options.extensionReloadPolicy !== 'never') {
+      throw new Error('--evidence-only requires an existing extension connection and cannot reload it');
+    }
+    if (!options.mockChatGpt) options.autoStartServer = false;
+    options.autoOpenBrowser = false;
+    options.extensionReloadPolicy = 'never';
   }
   if (!options.reportDirExplicit) {
     const requestedReportKey = options.scenarios.length === 1

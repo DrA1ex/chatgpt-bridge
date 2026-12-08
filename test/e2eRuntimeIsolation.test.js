@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { writeLoopEvidence } from '../scripts/e2e/diagnostics.js';
 import { resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
+import { inspectLoopBrowser, prepareIsolatedE2eTab } from '../scripts/e2e/startup-extension.js';
+import { EXTENSION_COMPATIBILITY } from '../src/extensionCompatibility.js';
 
 test('mock E2E auto-start uses fresh isolated API and extension tokens', async () => {
   const inheritedApiToken = 'inherited-api-token';
@@ -49,12 +51,66 @@ test('live or externally managed E2E keeps explicitly supplied credentials', asy
   assert.equal(options.bridgeToken, 'live-bridge');
 });
 
+const exactTabClient = {
+  id: 'tab', ready: true, pageReady: true, composerReady: true, chatMainReady: true,
+  extensionVersion: EXTENSION_COMPATIBILITY.minExtensionVersion,
+  clientVersion: EXTENSION_COMPATIBILITY.minContentVersion,
+  extensionProtocolVersion: EXTENSION_COMPATIBILITY.protocolVersion,
+  browserTabId: 20, launchToken: 'bridge-real-e2e-sample', url: 'https://chatgpt.com/',
+  session: { id: 'new' }, capabilities: { browserTabs: true },
+};
+
+test('Loop preflight uses only public status and requires a compatible Bridge and idle extension', async () => {
+  const status = { extensionCompatibility: { ...EXTENSION_COMPATIBILITY }, clients: [
+    { ...exactTabClient, id: 'leased', activeRequest: { requestId: 'running' } },
+    { ...exactTabClient, id: 'outdated', clientVersion: '4.9.4' }, exactTabClient,
+  ] };
+  const api = async (options, route, request) => {
+    assert.equal(options.apiToken, '');
+    assert.equal(route, '/setup/status');
+    assert.equal(request.method, undefined);
+    return status;
+  };
+  assert.deepEqual(await inspectLoopBrowser({ apiToken: 'unused' }, api),
+    { result: 'ready', connected: 3, eligible: 1, openerId: 'tab' });
+  status.clients = status.clients.slice(0, 2);
+  assert.equal((await inspectLoopBrowser({}, api)).result, 'no_compatible_idle_browser');
+  status.extensionCompatibility.minExtensionVersion = '2.9.4';
+  assert.equal((await inspectLoopBrowser({}, api)).result, 'bridge_incompatible');
+});
+
+test('sanitized Loop startup tests the exact receipt without selecting a global tab', async () => {
+  const options = { evidenceOnly: true, extensionReloadPolicy: 'never', autoOpenBrowser: false };
+  const calls = [];
+  const receipt = { openedBy: 'extension', sourceClientId: 'idle-opener', tabId: 20,
+    launchToken: exactTabClient.launchToken, client: exactTabClient };
+  const context = {
+    openerId: 'idle-opener', runId: 'sample', step: () => {}, testLog: () => {}, waitUntil: check => check(),
+    async api(_options, route, { body } = {}) {
+      calls.push(route);
+      if (route === '/browser/clients') return { clients: [exactTabClient] };
+      assert.equal(route, '/browser/tabs/open');
+      assert.equal(body.sourceClientId, 'idle-opener');
+      assert.equal(body.requireExactAdmission, true);
+      assert.equal(body.active, false);
+      assert.equal(body.select, false);
+      return receipt;
+    },
+  };
+  assert.equal((await prepareIsolatedE2eTab(options, context)).client, exactTabClient);
+  assert.deepEqual(calls, ['/browser/tabs/open', '/browser/clients']);
+  receipt.tabId++;
+  await assert.rejects(prepareIsolatedE2eTab(options, context), /exact extension-owned tab receipt/);
+  assert.equal(calls.at(-1), '/browser/tabs/open');
+});
+
 test('Loop evidence excludes raw diagnostic and conversation data', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-evidence-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const privateText = 'private-test-field';
   const report = {
     runId: '012345abcdef', status: 'failed', mockChatGpt: false,
+    browserPreflight: { result: 'bridge_incompatible', connected: 2, eligible: 0, openerId: privateText },
     bootstrap: { sessionId: privateText }, error: { message: privateText },
     bridgeEvents: [{ data: privateText }], cleanup: { failed: true, clientId: privateText },
     scenarios: [{ id: 'loop-rollover', status: 'failed', data: {
@@ -67,6 +123,7 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   assert.ok(!saved.includes(privateText));
   const evidence = JSON.parse(saved);
   assert.equal(evidence.transport, 'chrome');
+  assert.deepEqual(evidence.browserPreflight, { result: 'bridge_incompatible', connected: 2, eligible: 0 });
   assert.equal(evidence.bootstrapCompleted, true);
   assert.equal(evidence.markerRollover.iterations, 2);
   assert.equal(evidence.markerRollover.checkpointSize, null);

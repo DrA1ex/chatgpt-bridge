@@ -86,6 +86,23 @@ test('scenario runner captures sanitized layout before and after a passing scena
   ]);
 });
 
+test('evidence-only Loop failure leaves shared browser recovery alone', async () => {
+  const report = { scenarios: [] };
+  const client = { id: 'owned-tab', ready: true, pageReady: true, composerReady: true, chatMainReady: true };
+  const calls = [];
+  const runtime = createScenarioRunner({
+    options: { scenarioIds: ['loop-rollover'], evidenceOnly: true },
+    report, scenarioFailures: [], definitionFor: (id) => ({ id, name: id }),
+    getClient: () => client, getLaunchToken: () => 'bridge-test-owned',
+    clientSnapshot: async () => ({ clients: [client] }),
+    api: async (_options, pathname) => { calls.push(pathname); return {}; },
+    waitUntil: async () => null, testLog: () => {}, logEvent: () => {}, checkpoint: async () => {},
+  });
+  const entry = await runtime.run('loop-rollover', async () => { throw new Error('test Loop failure'); });
+  assert.equal(entry.status, 'failed');
+  assert.deepEqual(calls, []);
+});
+
 test('scenario runner captures sanitized layout at the failure boundary before recovery', async () => {
   const captures = [];
   const report = { scenarios: [] };

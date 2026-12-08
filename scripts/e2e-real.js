@@ -29,7 +29,7 @@ import { createCoreScenarioContextFactory } from './e2e/core-scenario-context.js
 import { runWorkflowProjectScenarios } from './e2e/scenarios/workflows-projects.js';
 import { writeFinalDiagnostics, writeLoopEvidence } from './e2e/diagnostics.js';
 import { collectE2eIssues, writeE2eIssueSummary } from './e2e/error-summary.js';
-import { prepareIsolatedE2eTab } from './e2e/startup-extension.js';
+import { inspectLoopBrowser, prepareIsolatedE2eTab } from './e2e/startup-extension.js';
 import { browserOwnershipIdentity, findOwnedBrowserClient, quiesceBrowserWork } from './e2e/scenario-recovery.js';
 import { createScenarioRunner } from './e2e/scenario-runner.js';
 import { artifactsFromTurnSnapshot, isZipArtifactCandidate } from './e2e/artifact-selection.js';
@@ -831,8 +831,17 @@ async function run() {
     });
     ownedServer = await startBridgeIfNeeded(options, { deferConsoleOutput: true });
     mockChatGptRuntime = await startMockChatGptRuntime({ enabled: options.mockChatGpt, bridgeUrl: options.baseUrl, bridgeToken: options.bridgeToken || config.bridgeToken || '', report, testLog });
-    const before = await clientSnapshot(options); previousSelectedClientId = String(before.selectedClientId || '');
-    const opened = await prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId });
+    let openerId = '';
+    if (evidenceOnly) {
+      const { openerId: eligibleOpener, ...preflight } = await inspectLoopBrowser(options, api);
+      report.browserPreflight = preflight;
+      assert.equal(preflight.result, 'ready', 'Loop E2E requires a compatible Bridge and an idle extension source');
+      openerId = eligibleOpener;
+    } else {
+      const before = await clientSnapshot(options);
+      previousSelectedClientId = String(before.selectedClientId || '');
+    }
+    const opened = await prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId, openerId });
     ownedServer?.releaseConsoleOutput?.();
     if (!evidenceOnly) liveDebugTrace = await startLiveDebugTrace(options, testLog);
     report.extensionStartupReload = opened.extensionStartupReload;
@@ -848,6 +857,7 @@ async function run() {
     const bootstrap = await sendSynchronousMessage(options, '/chat', {
       message: bootstrapPrompt,
       sourceClientId: testClient.id,
+      ...(evidenceOnly ? { newSession: true, autoOpenTab: false } : {}),
       effort: effortFor('bootstrap', FAST_EFFORT, 'bootstrap does not require visible reasoning'),
     }, { scope: 'bootstrap', label: 'owned-session bootstrap' });
     assert(normalizeAnswer(bootstrap.answer || bootstrap.response) === bootstrapExpected, `Unexpected bootstrap answer: ${bootstrap.answer || bootstrap.response}`);
@@ -890,7 +900,7 @@ async function run() {
     }
   } finally {
     cleanupMode = true;
-    if (interruption.requested) {
+    if (interruption.requested && (!evidenceOnly || ownedServer)) {
       report.interruptedWorkCleanup = await stopInterruptedBridgeWork({
         options, api, sleep, signalName: interruption.signalName || 'signal',
       });
@@ -907,8 +917,12 @@ async function run() {
       try {
         if (sessionId && sessionUrl) {
           const identity = browserOwnershipIdentity(testClient, launchToken);
-          const currentSnapshot = await clientSnapshot(options);
-          const currentClient = findOwnedBrowserClient(currentSnapshot.clients, identity);
+          const currentClient = evidenceOnly ? await waitUntil(async () => {
+            const snapshot = await clientSnapshot(options);
+            return snapshot.clients?.find(client => client.browserTabId === identity.browserTabId && client.launchToken === launchToken
+              && client.ready && !client.activeRequest && !client.releasePending && !client.quarantined);
+          }, { timeoutMs: 15_000, message: 'exact idle Loop evidence tab for cleanup' })
+            : findOwnedBrowserClient((await clientSnapshot(options)).clients, identity);
           const infrastructureFailure = scenarioRuntime.infrastructureGate.current();
           if (!currentClient && infrastructureFailure) {
             report.cleanup = {
@@ -924,7 +938,10 @@ async function run() {
             Object.assign(testClient, currentClient);
             const currentConversation = canonicalConversation(currentClient.url || currentClient.session?.url || '');
             assert(currentConversation?.id === sessionId && currentConversation.url === sessionUrl, `Cleanup refused: expected ${sessionUrl}, current ${currentClient.url || '(missing)'}`);
-            const deletion = await deleteOwnedSessionWithRetry(options, { sessionId, sessionUrl, sourceClientId: currentClient.id });
+            const deletion = evidenceOnly ? { attempts: [], deleted: await api(options, '/sessions/delete', {
+              method: 'POST', timeoutMs: 45_000,
+              body: { sessionId, expectedUrl: sessionUrl, sourceClientId: currentClient.id, timeoutMs: 30_000 },
+            }) } : await deleteOwnedSessionWithRetry(options, { sessionId, sessionUrl, sourceClientId: currentClient.id });
             const deleted = deletion.deleted;
             assert(deleted.deleted === true && deleted.deletedSessionId === sessionId, 'Deletion did not confirm expected session');
             await api(options, '/browser/tabs/close', { method: 'POST', timeoutMs: 15_000, body: { sourceClientId: currentClient.id, expectedLaunchToken: launchToken, expectedUrl: deleted.afterUrl, timeoutMs: 10_000 } });
@@ -940,11 +957,13 @@ async function run() {
         }
       }
     } else if (testClient?.id) report.cleanup = { skipped: true, reason: '--keep-session', sessionId, sessionUrl, clientId: testClient.id };
-    try {
-      const snapshot = await clientSnapshot(options);
-      if (previousSelectedClientId && snapshot.clients?.some((client) => client.id === previousSelectedClientId && usableClient(client))) await api(options, '/browser/select', { method: 'POST', body: { clientId: previousSelectedClientId } });
-      else await api(options, '/browser/select', { method: 'DELETE' });
-    } catch {}
+    if (!evidenceOnly) {
+      try {
+        const snapshot = await clientSnapshot(options);
+        if (previousSelectedClientId && snapshot.clients?.some((client) => client.id === previousSelectedClientId && usableClient(client))) await api(options, '/browser/select', { method: 'POST', body: { clientId: previousSelectedClientId } });
+        else await api(options, '/browser/select', { method: 'DELETE' });
+      } catch {}
+    }
     try {
       report.finalDownloadCleanupActions = await cleanupExactE2eDownloadFiles(report.downloadCleanupAudits, { testLog });
       report.finalDownloadCleanupVerification = await verifyExactE2eDownloadFilesAbsent(report.downloadCleanupAudits);

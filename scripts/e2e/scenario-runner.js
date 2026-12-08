@@ -76,7 +76,7 @@ export function createScenarioRunner({
       logEvent('scenario.failed', { id, name: definition.name, message: error.message });
       await capturePageLayout?.(`${id}-failed`, { scenarioId: id, phase: 'failed', status: 'failed', requestId: getClient()?.activeRequest?.requestId || '' });
       const client = getClient();
-      if (client?.id) {
+      if (client?.id && !options.evidenceOnly) {
         const recovery = await recoverBrowserAfterScenarioFailure({
           options,
           sourceClientId: client.id,
