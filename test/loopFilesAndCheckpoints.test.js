@@ -442,6 +442,47 @@ test('typed context limit rolls exactly once with the original attachments and t
   assert.equal(manager.sends.length, 2);
 });
 
+test('the original rollover opener and its files survive scenario edits after run admission', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const store = new PromptLoopStore(root);
+  const manager = new Manager();
+  const files = new LoopFiles({ fileStore });
+  const reusable = await fileStore.putUpload({ name: 'reusable.txt', content: 'Reusable' });
+  const starting = await fileStore.putUpload({ name: 'starting.txt', content: 'Starting' });
+  const savedAttachments = await files.capture([reusable.id]);
+  const scenario = await store.saveScenario({ name: 'Continue the original task', savedAttachments,
+    rules: { contextLimitAction: 'rollover', rollover: { checkpoint: 'none', openerMode: 'original' } } });
+  let published;
+  const controller = new PromptLoopController({ turnManager: manager, store, files, checkIntervalMs: 5,
+    notify: loop => { published = loop; },
+    rollover: { open: async () => ({ sourceClientId: 'replacement-tab', browserTabId: 31 }) } });
+  const message = 'Keep the initiating prompt.\nUse the selected files.';
+  const params = { threadId: 'target', sourceClientId: 'source', scenarioId: scenario.id,
+    message, attachments: [starting.id] };
+  const preview = await controller.preview(params);
+  assert.equal(preview.opener, message);
+  assert.deepEqual(preview.effectiveAttachments.map(file => file.id), [reusable.id, starting.id]);
+  const startTurn = manager.startTurn.bind(manager);
+  manager.startTurn = async (input, options) => {
+    const [recorded] = await store.loadRuns();
+    assert.equal(recorded.params.message, message);
+    assert.deepEqual(recorded.attachments, preview.effectiveAttachments);
+    return startTurn(input, options);
+  };
+  await controller.start(params);
+  await store.saveScenario({ id: scenario.id, name: scenario.name, savedAttachments: [],
+    rules: { contextLimitAction: 'stop', rollover: { openerMode: 'template', template: 'Edited scenario text' } } });
+  manager.finish(limit);
+  await until(() => manager.sends.length === 2);
+  const { input } = manager.sends[1];
+  assert.equal(input.metadata.promptLoopTask, message);
+  assert.deepEqual(input.attachments, [reusable.id, starting.id]);
+  manager.threads.get(input.threadId).sessionId = 'replacement-chat';
+  manager.finish({ status: 'completed', output: { answer: input.metadata.promptLoopMarker,
+    response: { session: { id: 'replacement-chat' }, sourceClientId: 'replacement-tab' } } });
+  await until(() => published?.status === 'completed');
+});
+
 test('a proved length alert on the replacement opener retains its chat and respects the rollover ceiling', async () => {
   const manager = new Manager();
   let opens = 0;
