@@ -30,10 +30,11 @@ export class PromptLoopController {
   #loops = new Map();
   #admission = new AsyncMutex();
 
-  constructor({ turnManager, store = new PromptLoopStore(), files, rollover, notify = () => {}, checkIntervalMs = 5_000, continuationDelayMs = 3_000 }) {
+  constructor({ turnManager, store = new PromptLoopStore(), files, checkpoints, rollover, notify = () => {}, checkIntervalMs = 5_000, continuationDelayMs = 3_000 }) {
     this.turnManager = turnManager;
     this.store = store;
     this.files = files;
+    this.checkpoints = checkpoints;
     this.rollover = rollover;
     this.notify = notify;
     this.checkIntervalMs = checkIntervalMs;
@@ -71,6 +72,35 @@ export class PromptLoopController {
   }
 
   list(threadId) { return this.#forThread(threadId).slice(0, 30).map(publicLoop); }
+
+  async #scenario(params) {
+    if (!params.scenarioId) return null;
+    const scenario = (await this.store.scenarios()).find(item => item.id === params.scenarioId);
+    if (!scenario) throw new Error('Loop scenario not found');
+    return scenario;
+  }
+
+  async #attachments(params, scenario, options) {
+    if (!this.files) return [];
+    const saved = scenario?.attachments || [];
+    await this.files.verify(saved.map(file => file.id), saved);
+    const current = await this.files.capture(params.attachments || params.fileIds, options);
+    const attachments = [...new Map([...saved, ...current].map(file => [file.id, file])).values()];
+    if (attachments.length > 32) throw new Error('Choose up to 32 attachments including saved scenario files');
+    return attachments;
+  }
+
+  async preview(params) {
+    const scenario = await this.#scenario(params);
+    const policy = normalizeLoopRules(params.rules ?? scenario?.rules, params.maxIterations);
+    const attachments = await this.#attachments(params, scenario, { retain: false });
+    const thread = params.threadId ? await this.turnManager.getThread(params.threadId) : null;
+    const checkpoint = this.checkpoints && thread && policy.rollover.checkpoint !== 'none'
+      ? await this.checkpoints.select(thread.id, policy.checkpoint, { preview: true }) : null;
+    const opener = renderRolloverOpener(policy, { prompt: String(params.message || '').trim(),
+      sessionId: thread?.sessionId || '', checkpointName: checkpoint?.state === 'matched' ? checkpoint.file.name : '' });
+    return { opener, attachments, checkpoint };
+  }
 
   async #publish(loop) {
     await this.store.saveRun(runRecord(loop));
@@ -132,8 +162,7 @@ export class PromptLoopController {
       }
       const prompt = String(params.message || '').trim();
       if (!prompt) throw new Error('Loop prompt is empty');
-      const scenario = params.scenarioId ? (await this.store.scenarios()).find(item => item.id === params.scenarioId) : null;
-      if (params.scenarioId && !scenario) throw new Error('Loop scenario not found');
+      const scenario = await this.#scenario(params);
       const policy = normalizeLoopRules(params.rules ?? scenario?.rules, params.maxIterations);
       renderRolloverOpener(policy, { prompt, sessionId: '' });
 
@@ -152,8 +181,7 @@ export class PromptLoopController {
       const turns = await this.turnManager.listTurns({ threadId: thread.id, limit: 1000 });
       if (turns.some(turn => !TERMINAL.has(turn.status))) throw new Error('Wait for the current turn to finish before starting a loop');
       const sourceClientId = params.sourceClientId || params.clientId || thread.metadata?.sourceClientId || '';
-      const attachmentIds = params.attachments || params.fileIds;
-      const attachments = this.files ? await this.files.capture(attachmentIds) : [];
+      const attachments = await this.#attachments(params, scenario);
       const startedAt = Date.now();
       const loop = {
         id: randomBytes(16).toString('hex'), threadId: thread.id, currentThreadId: thread.id,
@@ -196,7 +224,8 @@ export class PromptLoopController {
     }
     if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
     const iteration = loop.iteration + 1;
-    const message = loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
+    const effective = attempt.effective;
+    const message = effective?.message || loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
     loop.phase = 'submitting';
     loop.nextIterationAt = 0;
     loop.attempt = attempt;
@@ -204,15 +233,30 @@ export class PromptLoopController {
     loop.pendingTurnId = plannedTurnId;
     await this.#publish(loop);
     loop.abort.signal.throwIfAborted();
+    const binding = loop.sourceClientId && (loop.sessionId || attempt.rollover) ? {
+      sourceClientId: loop.sourceClientId, sessionId: loop.sessionId,
+      ...(attempt.rollover ? { launchToken: loop.pendingRollover.launchToken, browserTabId: loop.pendingRollover.target.browserTabId } : {}),
+    } : undefined;
     const { turn } = await this.turnManager.startTurn({
       ...loop.params, threadId: loop.currentThreadId, sessionId: loop.sessionId, sourceClientId: loop.sourceClientId,
       newSession: !loop.sessionId, sessionPolicy: loop.sessionId ? 'reuse' : 'new_per_turn',
       message, input: message, id: plannedTurnId,
       ...(attempt.rollover ? { autoOpenTab: false } : {}),
-      attachments: attempt.attachments, fileIds: [], project: attempt.project,
+      attachments: effective?.attachments || attempt.attachments, fileIds: [], project: effective ? null : attempt.project,
       metadata: { ...loop.params.metadata, promptLoopId: loop.id, promptLoopIteration: iteration,
-        promptLoopMarker: loop.signals.completion, promptLoopTask: attempt.task },
-    }, { idempotencyKey: `loop:${loop.id}:${iteration}`, signal: loop.abort.signal });
+        promptLoopMarker: loop.signals.completion, promptLoopTask: attempt.task,
+        promptLoopSignals: loop.signals.custom.map(({ marker, action }) => ({ marker, action })) },
+    }, { idempotencyKey: `loop:${loop.id}:${iteration}`, signal: loop.abort.signal, loopBinding: binding,
+      ...(this.files ? { beforeBrowserDispatch: async ({ message: effectiveMessage, attachments = [], projectFileId }) => {
+        await this.files.verify(attachments.filter(id => id !== projectFileId), loop.attachments, loop.checkpoints);
+        if (iteration === 1 && projectFileId) {
+          const [projectFile] = await this.files.capture([projectFileId], { signal: loop.abort.signal });
+          if (!loop.attachments.some(file => file.id === projectFile.id)) loop.attachments.push(projectFile);
+        }
+        attempt.effective = { message: effectiveMessage, attachments };
+        await this.#publish(loop);
+      } } : {}),
+    });
     loop.iteration = iteration;
     loop.turnId = turn.id;
     loop.pendingTurnId = '';
@@ -246,7 +290,7 @@ export class PromptLoopController {
       loop.errors = 0;
       loop.completedTurns++;
       loop.noProgress++;
-      if (loop.policy.checkpoint.enabled && this.files) await this.#checkProgress(loop, turn);
+      if (loop.policy.checkpoint.enabled && this.checkpoints) await this.#checkProgress(loop, turn);
     } else if (turn.status === 'failed') {
       loop.errors++;
     }
@@ -281,8 +325,9 @@ export class PromptLoopController {
 
   async #bindConversation(loop, turn, decision) {
     const thread = await this.turnManager.getThread(loop.currentThreadId);
-    const observed = turn.output?.response?.session?.id || turn.output?.sessionId;
-    const source = turn.output?.response?.sourceClientId || turn.output?.sourceClientId || loop.sourceClientId;
+    const failureSource = turn.error?.extra?.conversationLimit;
+    const observed = turn.output?.response?.session?.id || turn.output?.sessionId || failureSource?.sessionId;
+    const source = turn.output?.response?.sourceClientId || turn.output?.sourceClientId || failureSource?.sourceClientId || loop.sourceClientId;
     const sessionId = loop.sessionId || observed || thread?.sessionId;
     if (decision.action === 'retry' && !loop.sessionId && !sessionId) return;
     if (!concreteSession(sessionId) || thread?.sessionId !== sessionId || (observed && observed !== sessionId)
@@ -299,8 +344,8 @@ export class PromptLoopController {
 
   async #checkProgress(loop, turn) {
     const snapshot = loop.policy.checkpoint.every && loop.completedTurns % loop.policy.checkpoint.every === 0;
-    const selected = await this.files.checkpoint(loop.currentThreadId, loop.policy.checkpoint, {
-      turnId: turn.id, signal: loop.abort.signal,
+    const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
+      turnId: turn.id, sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: Boolean(snapshot),
     });
     loop.checkpointStatus = selected;
     if (selected.state !== 'matched') return;
@@ -312,8 +357,10 @@ export class PromptLoopController {
   }
 
   async #snapshot(loop, reason) {
-    if (!this.files) throw new Error('Checkpoint storage is unavailable');
-    const selected = await this.files.checkpoint(loop.currentThreadId, loop.policy.checkpoint, { signal: loop.abort.signal });
+    if (!this.checkpoints) throw new Error('Checkpoint storage is unavailable');
+    const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
+      sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: true,
+    });
     loop.checkpointStatus = selected;
     if (selected.state === 'matched') this.#recordCheckpoint(loop, selected.file, reason);
     return selected;
@@ -333,6 +380,9 @@ export class PromptLoopController {
     const checkpoint = selected?.file;
     const task = renderRolloverOpener(loop.policy, { prompt: loop.params.message, sessionId: loop.sessionId, checkpointName: checkpoint?.name });
     const attachments = [...new Set([...loop.attachments.map(file => file.id), ...(checkpoint ? [checkpoint.id] : [])])];
+    if (checkpoint && loop.attachments.some(file => file.name === checkpoint.name && file.sha256 !== checkpoint.sha256)) {
+      return this.#finish(loop, 'blocked', 'The checkpoint has the same name as a different original attachment');
+    }
     if (this.files) await this.files.verify(attachments, loop.attachments, loop.checkpoints);
     loop.rollovers++;
     const launchToken = `bridge-loop-${loop.id}-${loop.rollovers}`;
@@ -341,7 +391,7 @@ export class PromptLoopController {
       fromSourceClientId: loop.sourceClientId, attachments, task };
     await this.#publish(loop);
     loop.abort.signal.throwIfAborted();
-    const target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, signal: loop.abort.signal });
+    const target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, sessionId: loop.sessionId, signal: loop.abort.signal });
     loop.pendingRollover.target = target;
     await this.#publish(loop);
     loop.abort.signal.throwIfAborted();

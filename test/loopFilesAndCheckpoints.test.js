@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { FileStore } from '../src/fileStore.js';
+import { writeZip } from '../src/zipWriter.js';
+import { LoopCheckpoints } from '../src/turn/loopCheckpoints.js';
+import { LoopFiles } from '../src/turn/loopFiles.js';
+import { BridgeOperations } from '../src/bridge/coordinator/bridgeOperations.js';
+import { PromptLoopController } from '../src/turn/promptLoopController.js';
+import { openLoopRollover } from '../src/turn/loopRollover.js';
+
+async function makeStore(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-files-'));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  return { root, fileStore: new FileStore(root) };
+}
+
+const thread = { id: 'target', sessionId: 'original', metadata: {} };
+const artifact = (id, name, requestId = 'turn2') => ({ id, name, requestId, kind: 'archive',
+  phase: 'READY', sourceClientId: 'source', sourceTurnKey: `${requestId}_assistant` });
+const turn = (id, artifacts, status = 'completed') => ({ id, threadId: 'target', status,
+  output: { artifacts, response: { session: { id: 'original' }, sourceClientId: 'source', turnKey: `${id}_assistant` } } });
+
+test('checkpoint tests order by finished turn, fail closed on ties, and retain verified ZIP bytes', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const zipPath = path.join(root, 'sample.zip');
+  await writeZip(zipPath, [{ name: 'project/hello.txt', data: 'hello\n' }]);
+  const one = artifact('one', 'sample.zip', 'turn1');
+  const two = artifact('two', 'Sample [2].zip');
+  const turns = [turn('turn3', [artifact('not-final', 'ignore.zip', 'turn3')], 'running'), turn('turn2', [two]), turn('turn1', [one])];
+  const stored = await fileStore.importArtifactPath({ artifactId: two.id, filePath: zipPath, name: 'Sample [2] (1).zip', mime: 'application/zip', metadata: two });
+  const fetched = [];
+  const operations = new BridgeOperations({ fileStore, artifacts: new Map(), sendCommand: () => assert.fail('cached verified ZIP should not touch Chrome') });
+  const checkpoints = new LoopCheckpoints({
+    files: { threadHistory: async () => ({ thread, turns, items: [] }) }, fileStore,
+    metadataStore: { getThread: async () => thread }, turnManager: { getTurn: async id => turns.find(candidate => candidate.id === id) },
+    bridge: { fetchArtifact: (id, options) => { fetched.push(id); return operations.fetchArtifact(id, options); } },
+  });
+  const policy = { selector: 'glob', filename: '*.zip' };
+  assert.equal((await checkpoints.select('target', policy, { preview: true })).file.artifactId, 'two');
+  assert.equal((await checkpoints.select('target', { selector: 'exact', filename: 'sample.zip' }, { preview: true })).file.artifactId, 'one');
+  assert.equal((await checkpoints.select('target', { selector: 'exact', filename: 'Sample [2].zip' }, { preview: true })).file.artifactId, 'two');
+  assert.equal((await checkpoints.select('target', { selector: 'glob', filename: '*.tar' }, { preview: true })).state, 'none');
+  assert.deepEqual(fetched, []);
+  turns[1].output.artifacts.push(artifact('other', 'backup.zip'));
+  assert.equal((await checkpoints.select('target', { selector: 'sole' }, { preview: true })).state, 'ambiguous');
+  turns[1].output.artifacts.pop();
+  turns[1].output.artifacts.push(artifact('foreign', 'foreign.zip', 'unrelated-turn'));
+  const selected = await checkpoints.select('target', policy, { retain: true });
+  assert.equal(selected.state, 'matched', selected.message);
+  assert.equal(selected.file.name, 'Sample [2].zip');
+  assert.equal(selected.file.sha256, stored.sha256);
+  assert.equal((await fileStore.get(selected.file.id)).kind, 'upload');
+  assert.equal((await checkpoints.select('target', policy, { retain: true })).file.id, selected.file.id);
+  await fileStore.putArtifact({ artifactId: two.id, name: two.name, content: 'new bytes', metadata: artifact(two.id, two.name, 'another-request') });
+  const wrongOwner = await checkpoints.select('target', policy, { retain: true });
+  assert.equal(wrongOwner.state, 'invalid');
+  assert.equal(wrongOwner.code, 'ARTIFACT_OWNER_MISMATCH');
+  assert.equal((await fileStore.get(selected.file.id)).sha256, stored.sha256);
+});
+
+test('file library only scans the selected history and returns verified immutable local references', async t => {
+  const { fileStore } = await makeStore(t);
+  const local = await fileStore.putUpload({ name: 'explicit.txt', content: 'hello', source: 'webui-library' });
+  const privateFile = await fileStore.putUpload({ name: 'project.zip', content: 'project', source: 'local-path' });
+  const authorized = ['original', 'chat-without-file'];
+  const upload = { id: 'earlier', kind: 'file', name: 'past.txt', size: 3,
+    historySource: { sessionId: 'original', messageId: 'native-message', attachmentIndex: 2 } };
+  const imported = await fileStore.putArtifact({ artifactId: upload.id, name: upload.name, content: 'old', metadata: upload });
+  const files = new LoopFiles({ fileStore, metadataStore: { getThread: async id => {
+    assert.ok(authorized.includes(id));
+    return { ...thread, id, cwd: id === 'original' ? '/disposable-project' : '' };
+  } }, turnManager: { listTurns: async () => [], getItems: async ({ threadId }) => threadId === 'original' ? [{
+    type: 'user_message', status: 'completed', content: { imported: true, sourceMessageId: 'native-message',
+      historyAttachments: [{ artifactId: upload.id, name: upload.name, size: upload.size, attachmentIndex: 2 }] },
+  }] : [] }, existingChats: { historyView: async (_, items) => ({ items }) }, projectService: { listSnapshotFiles: async cwd =>
+    cwd ? [{ id: privateFile.id, sha256: privateFile.sha256 }] : [] }, bridge: {
+    health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' } }] }),
+    fetchArtifact: async (id, options) => {
+      assert.equal(id, upload.id);
+      assert.equal(options.historySourceClientId, 'source');
+      assert.deepEqual(options.expectedArtifact.historySource, upload.historySource);
+      return imported;
+    },
+  } });
+  assert.deepEqual((await files.list()).files.map(file => file.id), [local.id]);
+  assert.deepEqual((await files.list('original')).files.map(file => file.source), ['project', 'history', 'bridge']);
+  assert.equal((await files.list('original')).remoteAvailable, false);
+  await assert.rejects(files.select({ threadId: 'chat-without-file', id: upload.id, sourceClientId: 'source' }), /Library view/);
+  await assert.rejects(files.select({ threadId: 'original', id: upload.id, sourceClientId: 'other' }), /selected tab/);
+  const retained = await files.select({ threadId: 'original', id: upload.id, sourceClientId: 'source' });
+  const [captured] = await files.capture([retained.id]);
+  assert.deepEqual(captured, retained);
+  await fileStore.putArtifact({ artifactId: upload.id, name: upload.name, content: 'changed', metadata: upload });
+  await files.verify([retained.id], [retained]);
+  await assert.rejects(files.verify([retained.id], [{ ...retained, sha256: 'a'.repeat(64) }]), /hash/);
+});
+
+class Manager extends EventEmitter {
+  threads = new Map([['target', { ...thread }]]);
+  turns = new Map();
+  sends = [];
+  async getThread(id) { return this.threads.get(id); }
+  async createThread(input) { const result = { ...input, sessionId: '' }; this.threads.set(result.id, result); return result; }
+  async getTurn(id) { return this.turns.get(id); }
+  async listTurns({ threadId }) { return [...this.turns.values()].filter(turn => turn.threadId === threadId); }
+  async getItems() { return []; }
+  async startTurn(input, options) {
+    this.sends.push({ input, options });
+    const result = { id: input.id, threadId: input.threadId, status: 'running' };
+    this.turns.set(result.id, result);
+    return { turn: result };
+  }
+  async cancelTurn() {}
+  finish(result) {
+    const { input } = this.sends.at(-1);
+    Object.assign(this.turns.get(input.id), result);
+    this.emit('notification', { method: `turn/${result.status}`, params: { turnId: input.id } });
+  }
+}
+
+async function until(predicate) {
+  for (let i = 0; i < 80; i++) {
+    const result = predicate();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('Timed out waiting for the Loop transition');
+}
+
+const limit = { status: 'failed', error: { code: 'CHATGPT_CONVERSATION_LIMIT', message: 'Maximum length',
+  extra: { conversationLimit: { sessionId: 'original', sourceClientId: 'source' } } } };
+
+test('typed context limit rolls exactly once with the original attachments and the verified checkpoint', async () => {
+  const manager = new Manager();
+  const routes = [];
+  const original = { id: 'original-file', name: 'README.txt', sha256: 'a'.repeat(64) };
+  const archive = { id: 'archive-file', name: 'snapshot.zip', sha256: 'b'.repeat(64) };
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5, continuationDelayMs: 5,
+    files: { verify: async (ids, ...groups) => assert.ok(ids.every(id => groups.flat().some(file => file.id === id))), capture: async () => [original] },
+    checkpoints: { select: async () => ({ state: 'matched', file: archive }) },
+    rollover: { open: async target => { routes.push(target); return { sourceClientId: 'new-tab', browserTabId: 31 }; } },
+  });
+  await controller.start({ threadId: 'target', message: 'Original task', attachments: [original.id], sourceClientId: 'source', rules: {
+    contextLimitAction: 'rollover', checkpoint: { enabled: true },
+    rollover: { checkpoint: 'required', openerMode: 'template', template: 'Resume {{originalPrompt}} using {{checkpointName}}' },
+  } });
+  manager.finish(limit);
+  await until(() => manager.sends.length === 2);
+  assert.equal(routes.length, 1);
+  assert.equal(routes[0].sourceClientId, 'source');
+  assert.equal(routes[0].sessionId, 'original');
+  const opener = manager.sends[1];
+  assert.equal(opener.input.sourceClientId, 'new-tab');
+  assert.equal(opener.input.sessionId, '');
+  assert.equal(opener.input.autoOpenTab, false);
+  assert.equal(opener.options.loopBinding.launchToken, routes[0].launchToken);
+  assert.deepEqual(opener.input.attachments, [original.id, archive.id]);
+  assert.match(opener.input.message, /^Resume Original task using snapshot\.zip/);
+  manager.threads.get(opener.input.threadId).sessionId = 'replacement';
+  manager.finish({ status: 'completed', output: { answer: 'Done\n' + opener.input.metadata.promptLoopMarker,
+    response: { session: { id: 'replacement' }, sourceClientId: 'new-tab' } } });
+  const completed = await until(() => controller.get('target').status === 'completed' && controller.get('target'));
+  assert.deepEqual(completed.chats.map(chat => chat.sessionId), ['original', 'replacement']);
+  assert.equal(completed.checkpoints[0].sha256, archive.sha256);
+  assert.equal(completed.history[0].errorCode, 'CHATGPT_CONVERSATION_LIMIT');
+  assert.equal(manager.sends.length, 2);
+});
+
+test('required missing checkpoint, ambiguous open and stop during open cannot produce a second write', async () => {
+  for (const boundary of ['checkpoint', 'open', 'cancel']) {
+    const manager = new Manager();
+    let opened = 0;
+    let releaseOpen;
+    const waitOpen = new Promise(resolve => { releaseOpen = resolve; });
+    const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5,
+      checkpoints: { select: async () => ({ state: 'ambiguous', message: 'Several ZIPs' }) },
+      rollover: { open: async () => {
+        opened++;
+        if (boundary === 'open') throw new Error('Unconfirmed browser tab creation');
+        await waitOpen;
+        return { sourceClientId: 'replacement', browserTabId: 22 };
+      } },
+    });
+    await controller.start({ threadId: 'target', message: 'First prompt', sourceClientId: 'source', rules: {
+      contextLimitAction: 'rollover', checkpoint: { enabled: true }, rollover: { checkpoint: boundary === 'checkpoint' ? 'required' : 'none' },
+    } });
+    manager.finish(limit);
+    if (boundary === 'cancel') {
+      await until(() => opened === 1);
+      await controller.stop('target');
+      releaseOpen();
+      await until(() => controller.get('target').pendingRollover?.target);
+    }
+    await until(() => controller.get('target').status !== 'running');
+    assert.equal(opened, boundary === 'checkpoint' ? 0 : 1);
+    assert.equal(manager.sends.length, 1);
+  }
+});
+
+test('rollover accepts only an exact extension receipt and an empty tab', async () => {
+  const source = { id: 'source', ready: true, session: { id: 'original' } };
+  const launchToken = 'bridge-loop-disposable';
+  const target = { id: 'new', browserTabId: 5, launchToken, url: 'https://chatgpt.com/', session: { id: 'new' } };
+  const receipt = { launchToken, sourceClientId: 'source', tabId: 5, client: target, openedBy: 'extension' };
+  const options = { launchToken, sourceClientId: 'source', sessionId: 'original' };
+  const bridge = { health: () => ({ clients: [source] }), openBrowserTab: async request => {
+    assert.equal(request.allowSystemFallback, false);
+    assert.equal(request.requireExactAdmission, true);
+    return receipt;
+  } };
+  assert.deepEqual(await openLoopRollover(bridge, options), { sourceClientId: 'new', browserTabId: 5 });
+  receipt.tabId++;
+  await assert.rejects(openLoopRollover(bridge, options), /exact launch/);
+  receipt.tabId--;
+  target.url = 'https://chatgpt.com/c/already-existing';
+  await assert.rejects(openLoopRollover(bridge, options), /empty ChatGPT tab/);
+  await assert.rejects(openLoopRollover(bridge, { ...options, sourceClientId: 'missing' }), /exact Loop source/);
+});

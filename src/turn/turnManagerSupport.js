@@ -107,3 +107,18 @@ export function createAgentMessageWriter({ metadataStore, threadId, turnId, reco
     },
   };
 }
+
+export async function publishResponseSources({ bridge, metadataStore, record, turn, itemId, response }) {
+  const history = await bridge.readConversationHistory(response.session.id, {
+    sourceClientId: response.sourceClientId,
+    sourceMessageId: response.messageId,
+    background: true,
+  });
+  if (history.status !== 'available' || history.source !== 'conversation-record' || history.conversationId !== response.session.id) return;
+  const { sources } = history.messages.find(message => message.id === response.messageId && message.role === 'assistant') || {};
+  if (!Array.isArray(sources) || !sources.length) return;
+  const item = await metadataStore.getItem(itemId);
+  if (item?.status !== 'completed' || item.content?.sourceMessageId !== response.messageId) return;
+  await metadataStore.updateItem(itemId, { content: { ...item.content, sources } });
+  await record('item/agentMessage/sources', { itemId, threadId: turn.threadId });
+}

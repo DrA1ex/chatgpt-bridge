@@ -33,9 +33,13 @@ A Loop should carry an objective across several ChatGPT turns and, when explicit
 | --- | --- | --- |
 | Prerequisites | Three approved commits integrated in order, typed error reaches public turn, sibling checkout left alone | Integrated as `dc72b1b`, `45af928`, `5137c11`, `655f52a`; typed-error tests pass |
 | Policy and UI | Focused tests for exact signals, precedence, success versus blocked, limits, saved scenario lifecycle and cancellation. Dialog and history verified through WebUI | Rule and persistence tests pass; UI in progress |
-| Reuse and checkpoints | Verify snapshot immutability, scoped picker, exact historical reuse, deterministic selector results, verified artifact bytes and failure behavior | Planned |
-| Rollover | Verify single admitted tab/opening prompt, exact binding, retained links, ambiguous effects, restart and cancellation in deterministic harness | Planned |
+| Reuse and checkpoints | Verify snapshot immutability, scoped picker, exact historical reuse, deterministic selector results, verified artifact bytes and failure behavior | Focused attachment, ZIP integrity, ambiguous selection and source ownership tests pass |
+| Rollover | Verify single admitted tab/opening prompt, exact binding, retained links, ambiguous effects, restart and cancellation in deterministic harness | Controller and admission tests pass; Protocol 5 scenario in progress |
 | Operation budgets | Verify independent windows, queued cancellation, bounded wait, control bypass and typed upstream hints | Planned |
 | Release evidence | `npm ci`, `npm run check`, `npm run check:quality`, focused tests and full `npm test`. Exercise documented preview and harness, then use new disposable Chrome tabs for harmless marker, artifact/ZIP and rate cases. Use captured typed saturation when live reproduction is out of scope. Record sanitized evidence and distinguish real and deterministic cases | Planned |
 
 Work is committed incrementally on `codex/loop-rules`. The user owns the merge. Live checks must preserve existing tabs, active requests and the shared service, and send only into exact disposable Bridge-owned sources. Record the running service and installed extension capabilities before attempting browser checks.
+
+## Library access boundary
+
+The Bridge API token authenticates a local operator. The file picker can list explicitly uploaded Bridge files, recorded project packages for the selected thread’s project, and file references in that thread’s saved messages. Selecting a historical upload checks its conversation, native message, attachment index, name and available size through the signed-in extension, then retains verified bytes under a local immutable file ID. Scenario saves and run admission preserve the digest. The Protocol 5 manifest exposes `artifact.history.read` for exact sources and there is no installed connector tool or supported Bridge operation that enumerates personal ChatGPT Library or remote Project Files. The picker exposes this distinction.

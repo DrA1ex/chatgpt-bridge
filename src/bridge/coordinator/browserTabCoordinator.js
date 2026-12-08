@@ -62,7 +62,8 @@ export class BrowserTabCoordinator {
       : 'No connected extension client supports browser tab control.');
   }
 
-  async waitForBrowserClient(predicate, timeoutMs = 20_000) {
+  async waitForBrowserClient(predicate, timeoutMs = 20_000, signal) {
+    signal?.throwIfAborted();
     const existing = Array.from(this.hub.clients || []).find(predicate);
     if (existing) return existing;
     return await new Promise((resolve, reject) => {
@@ -72,6 +73,7 @@ export class BrowserTabCoordinator {
         settled = true;
         clearTimeout(timer);
         this.hub.off?.('client.ready', handler);
+        signal?.removeEventListener('abort', abort);
         if (err) reject(err);
         else resolve(client);
       };
@@ -79,10 +81,16 @@ export class BrowserTabCoordinator {
         if (!predicate(client)) return;
         finish(null, client);
       };
+      const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error('Browser tab wait cancelled'));
       this.hub.on?.('client.ready', handler);
       const timer = setTimeout(() => finish(new Error(`Timed out waiting for the new ChatGPT browser tab after ${timeoutMs}ms`)), Math.max(250, Number(timeoutMs) || 20_000));
       timer.unref?.();
-      handler();
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
+      else {
+        const ready = Array.from(this.hub.clients || []).find(predicate);
+        if (ready) handler(ready);
+      }
     });
   }
 
@@ -133,6 +141,7 @@ export class BrowserTabCoordinator {
   }
 
   async openBrowserTab(options = {}) {
+    options.signal?.throwIfAborted();
     const url = safeChatGptUrl(options.url || 'https://chatgpt.com/');
     const launchToken = String(options.launchToken || `bridge-tab-${makeRequestId()}`);
     const timeoutMs = Math.max(5_000, Number(options.timeoutMs) || this.runtimeOptions.autoOpenTabTimeoutMs || 30_000);
@@ -164,13 +173,18 @@ export class BrowserTabCoordinator {
       launchToken,
       timeoutMs,
       bridgeServerUrl: options.bridgeServerUrl || this.runtimeOptions.publicBaseUrl,
-    }, { sourceClientId: source.id, timeoutMs: Math.min(timeoutMs, 15_000) });
+    }, { sourceClientId: source.id, timeoutMs: Math.min(timeoutMs, 15_000), signal: options.signal });
+    if (options.requireExactAdmission && (response?.launchToken !== launchToken || !Number.isInteger(response.tabId)
+      || response.tabId === source.browserTabId)) {
+      throw new Error('Browser tab creation did not return an exact launch identity');
+    }
     const client = await this.waitForBrowserClient(
       (candidate) => candidate?.ready
         && candidate.compatible !== false
         && candidate.compatibility?.compatible !== false
+        && (!options.requireExactAdmission || candidate.browserTabId === response.tabId)
         && (candidate.launchToken === launchToken || browserLaunchMetadataFromUrl(candidate.url).launchToken === launchToken),
-      timeoutMs,
+      timeoutMs, options.signal,
     );
     return { ...response, launchToken, client: normalizeLaunchedClient(client, launchToken), sourceClientId: source.id, openedBy: 'extension' };
   }

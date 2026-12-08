@@ -31,7 +31,7 @@ export function importedHistoryItems(thread) {
   }));
 }
 
-function addHistoryFiles(thread, items, bridge) {
+function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
   if (!items.some(item => item.content?.historyFiles?.length || item.content?.historyAttachments?.length)) return items;
   const artifactsByTurn = new Map();
   for (const item of items) {
@@ -57,7 +57,7 @@ function addHistoryFiles(thread, items, bridge) {
         registered.push({ id: artifactId, kind: 'file', name: file.name, size: file.size,
           fromHistory: true, historySource: { sessionId: thread.sessionId, messageId, attachmentIndex },
         });
-        return { ...attachment, artifactId };
+        return { ...attachment, ...(includeAttachmentIndex ? { attachmentIndex } : {}), artifactId };
       });
       return [{ ...item, content: { ...item.content, historyAttachments } }];
     }
@@ -68,10 +68,11 @@ function addHistoryFiles(thread, items, bridge) {
     const cards = [];
     for (const file of files) {
       if (typeof file?.name !== 'string' || typeof file.url !== 'string' || !file.url.startsWith('sandbox:/mnt/data/')
-        || !file.name || file.name.length > 255 || seen.has(file.name)) continue;
-      seen.add(file.name);
+        || !file.name || file.name.length > 255 || seen.has(file.url)) continue;
+      seen.add(file.url);
       const managed = related.filter(artifact => artifact.name === file.name);
-      if (managed.length === 1 && managed[0].phase === 'READY' && managed[0].downloadable !== false) {
+      if (files.filter(candidate => candidate.name === file.name).length === 1
+        && managed.length === 1 && managed[0].phase === 'READY' && managed[0].downloadable !== false) {
         links.set(managed[0], { url: file.url, messageId });
         continue;
       }
@@ -310,7 +311,7 @@ export class ExistingChatConnector {
     });
   }
 
-  async historyView(thread, localItems, turns = []) {
+  async historyView(thread, localItems, turns = [], { includeAttachmentIndex = false } = {}) {
     localItems = await annotateLocalDelivery(localItems, turns,
       turnId => this.metadataStore.listTurnEvents(turnId, { limit: 1000 }));
     if (!thread?.metadata?.importedChat) return { items: mergeConversationItems([], localItems, [], false) };
@@ -343,7 +344,8 @@ export class ExistingChatConnector {
       imported = importedHistoryItems({ ...thread, metadata: { ...thread.metadata, importedMessages: messages } });
     }
     return {
-      items: addHistoryFiles(thread, mergeConversationItems(imported, localItems, live?.messages || [], canonical, regenerating, superseded), this.bridge),
+      items: addHistoryFiles(thread, mergeConversationItems(imported, localItems, live?.messages || [], canonical, regenerating, superseded),
+        this.bridge, includeAttachmentIndex),
       historyLive: live || pending ? { generating: Boolean(live?.generating || pending),
         ...(regenerating ? { regenerating: true } : {}), ...(editing ? { editing: true } : {}), observedAt: live?.observedAt || observed?.observedAt || pending?.lastObservedAt,
       } : null,

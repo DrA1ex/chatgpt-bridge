@@ -5,6 +5,7 @@ import { config } from '../../config.js';
 import { log } from '../../logger.js';
 import { makeRequestId } from '../../protocol.js';
 import { normalizeConversationId } from '../clientSelection.js';
+import { assertArtifactOwner } from '../artifacts/artifactOwner.js';
 import {
   completedReasoningRecords,
   mergeProgressRecords,
@@ -285,7 +286,7 @@ export class BridgeOperations {
   async fetchArtifact(artifactId, options = {}) {
     const isHistorical = Boolean(this.#artifacts.get(artifactId)?.historySource);
     const hint = isHistorical ? options.historySourceClientId || options.sourceClientId || options.clientId || '' : '';
-    const key = JSON.stringify([artifactId, hint]);
+    const key = JSON.stringify([artifactId, hint, options.expectedArtifact || null]);
     if (this.#downloads.has(key)) return await this.#downloads.get(key);
     const pending = this.#fetchArtifact(artifactId, options);
     this.#downloads.set(key, pending);
@@ -294,10 +295,12 @@ export class BridgeOperations {
   }
 
   async #fetchArtifact(artifactId, options = {}) {
+    options.signal?.throwIfAborted();
     const artifact = this.#artifacts.get(artifactId);
     if (!artifact) {
       const stored = await this.#fileStore?.getReadable(artifactId);
       if (stored?.kind === 'artifact') {
+        assertArtifactOwner(stored.metadata, options.expectedArtifact);
         const image = isImageArtifact(stored.metadata);
         if (image || !options.force) {
           const stat = await fs.stat(stored.absolutePath).catch(() => null);
@@ -306,6 +309,7 @@ export class BridgeOperations {
       }
       throw new Error(`Unknown artifact: ${artifactId}`);
     }
+    assertArtifactOwner(artifact, options.expectedArtifact);
     if (artifact.materializationError) {
       throw Object.assign(new Error(artifact.materializationError.message), { code: artifact.materializationError.code });
     }
@@ -314,6 +318,7 @@ export class BridgeOperations {
       && this.#fileStore && (!options.force || isImageArtifact(artifact))) {
       const existing = await this.#fileStore.getReadable(artifact.storedFileId || artifactId).catch(() => null);
       if (existing?.absolutePath && (!artifact.historySource || existing.kind === 'artifact')) {
+        assertArtifactOwner(existing.metadata, options.expectedArtifact);
         const stat = await fs.stat(existing.absolutePath).catch(() => null);
         if (stat?.isFile()) return isImageArtifact(artifact)
           ? await this.#verifiedStoredImage(existing, artifact) : existing;

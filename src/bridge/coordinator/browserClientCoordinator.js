@@ -1,5 +1,5 @@
 import { config } from '../../config.js';
-import { isChatGptLibraryUrl } from '../../browserLaunch.js';
+import { browserLaunchMetadataFromUrl, isChatGptLibraryUrl, safeChatGptUrl } from '../../browserLaunch.js';
 import { makeRequestId } from '../../protocol.js';
 import {
   busyClientLabel,
@@ -11,6 +11,26 @@ import {
 import { makeEvent } from '../requestState.js';
 import { BrowserTabCoordinator } from './browserTabCoordinator.js';
 import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
+
+function assertLoopTarget(client, binding) {
+  if (!binding) return;
+  if (!client?.ready || client.id !== binding.sourceClientId || client.quarantined
+    || client.compatible === false || client.compatibility?.compatible === false) {
+    throw new Error('The exact Loop tab is unavailable');
+  }
+  if (binding.sessionId && !clientMatchesSession(client, binding.sessionId)) {
+    throw new Error('The Loop source tab changed conversations');
+  }
+  if (binding.launchToken) {
+    const token = client.launchToken || browserLaunchMetadataFromUrl(client.url).launchToken;
+    const url = new URL(safeChatGptUrl(client.url));
+    const sessionId = String(client.session?.id || '');
+    if (client.browserTabId !== binding.browserTabId || token !== binding.launchToken || url.pathname !== '/'
+      || (sessionId && sessionId !== 'new' && !/^WEB:/i.test(sessionId))) {
+      throw new Error('The newly opened Loop tab no longer matches its launch identity and empty ChatGPT composer');
+    }
+  }
+}
 
 /**
  * Owns prompt-tab selection, automatic tab creation, browser-control routing,
@@ -229,6 +249,7 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
   const sessionClients = desiredSessionId ? clients.filter((client) => clientMatchesSession(client, desiredSessionId)) : [];
   const explicitClient = explicitClientId ? clients.find((client) => client.id === explicitClientId) : null;
   if (explicitClientId && !explicitClient) throw new Error(`Browser extension client not found or not ready: ${explicitClientId}`);
+  assertLoopTarget(explicitClient, options.loopBinding);
 
   const releaseTargets = explicitClient ? [explicitClient] : desiredSessionId ? sessionClients : clients;
   const releasePendingClients = releaseTargets.filter((client) => this.releaseCoordinator?.isReleasePending?.(client.id));
@@ -355,6 +376,10 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
 
 sendPromptToClient(client, payload, options = {}) {
   if (!client?.id) throw new Error('No idle browser extension client was resolved for this prompt.');
+  if (options.loopBinding) {
+    const latest = Array.from(this.hub.clients || []).find(candidate => candidate.id === client.id);
+    assertLoopTarget(latest, options.loopBinding);
+  }
   if (typeof this.hub.sendToClientWithDelivery === 'function') {
     return this.hub.sendToClientWithDelivery(client.id, payload, { ...options, timeoutMs: config.promptDeliveryTimeoutMs });
   }

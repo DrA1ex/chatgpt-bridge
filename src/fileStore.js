@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
-import { constants as fsConstants, createReadStream } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { isImageArtifact, normalizeImageArtifact } from './results/artifactImage.js';
 import { config } from './config.js';
 import { writeJsonFile } from './storage/jsonFile.js';
+import { fileStoreError, openVerifiedFile, storedFileFacts } from './storage/verifiedFile.js';
 import { AsyncMutex } from './mutex.js';
 
 function safeName(name = 'file') {
@@ -34,56 +36,6 @@ function decodeContent({ contentBase64, content }) {
 
 function sha256Buffer(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
-}
-
-function identityFromStat(stat) {
-  return {
-    dev: String(stat.dev),
-    ino: String(stat.ino),
-    size: String(stat.size),
-    mtimeNs: String(stat.mtimeNs ?? BigInt(Math.trunc(Number(stat.mtimeMs || 0) * 1_000_000))),
-    ctimeNs: String(stat.ctimeNs ?? BigInt(Math.trunc(Number(stat.ctimeMs || 0) * 1_000_000))),
-  };
-}
-
-function sameIdentity(left, right) {
-  if (!left || !right) return false;
-  return ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every((key) => String(left[key]) === String(right[key]));
-}
-
-function fileStoreError(code, message) {
-  const error = new Error(message);
-  error.code = code;
-  return error;
-}
-
-async function hashFileHandle(handle) {
-  const hash = crypto.createHash('sha256');
-  const buffer = Buffer.allocUnsafe(128 * 1024);
-  let position = 0;
-  while (true) {
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
-    if (!bytesRead) break;
-    hash.update(buffer.subarray(0, bytesRead));
-    position += bytesRead;
-  }
-  return hash.digest('hex');
-}
-
-async function storedFileFacts(target) {
-  const handle = await fs.open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
-  try {
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) throw fileStoreError('UNSAFE_FILE_PATH', `Stored file is not a regular file: ${target}`);
-    const sha256 = await hashFileHandle(handle);
-    const after = await handle.stat({ bigint: true });
-    if (!sameIdentity(identityFromStat(before), identityFromStat(after))) {
-      throw fileStoreError('FILE_IDENTITY_CHANGED', `Stored file changed while it was being recorded: ${target}`);
-    }
-    return { sha256, fileIdentity: identityFromStat(after) };
-  } finally {
-    await handle.close();
-  }
 }
 
 export class FileStore {
@@ -131,6 +83,7 @@ export class FileStore {
   putArtifact(options) { return this.#mutate(() => this.#putArtifact(options)); }
   readForTransport(fileId) { return this.#mutate(() => this.#readForTransport(fileId)); }
   openVerifiedReadable(fileId, expected) { return this.#mutate(() => this.#openVerifiedReadable(fileId, expected)); }
+  retainVerifiedFile(fileId, options) { return this.#mutate(() => this.#retainVerifiedFile(fileId, options)); }
   remove(fileId) { return this.#mutate(() => this.#remove(fileId)); }
   pruneArtifacts(options) { return this.#mutate(() => this.#pruneArtifacts(options)); }
 
@@ -189,7 +142,7 @@ export class FileStore {
     return this.#commitRecord(record);
   }
 
-  async #importLocalPath({ filePath, name, mime = 'application/octet-stream' }) {
+  async #importLocalPath({ filePath, name, mime = 'application/octet-stream', source = 'local-path' }) {
     await this.ready;
     const absoluteSource = path.resolve(filePath || '');
     const stat = await fs.stat(absoluteSource);
@@ -211,7 +164,7 @@ export class FileStore {
       sha256: facts.sha256,
       fileIdentity: facts.fileIdentity,
       createdAt: new Date().toISOString(),
-      source: 'local-path',
+      source,
     };
 
     return this.#commitRecord(record);
@@ -337,65 +290,37 @@ export class FileStore {
     await this.ready;
     const record = this.index.files[fileId] || this.index.artifacts[fileId];
     if (!record) return null;
-    const target = path.resolve(record.path);
-    const listed = await fs.lstat(target, { bigint: true }).catch((error) => {
-      if (error.code === 'ENOENT') throw fileStoreError('FILE_NOT_FOUND', `Stored file is missing: ${fileId}`);
-      throw error;
-    });
-    if (listed.isSymbolicLink() || !listed.isFile()) {
-      throw fileStoreError('UNSAFE_FILE_PATH', `Stored file is not a regular file: ${fileId}`);
-    }
+    return { ...this.#publicRecord(record), ...await openVerifiedFile(record, expected) };
+  }
 
-    const handle = await fs.open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0)).catch((error) => {
-      if (error.code === 'ELOOP') throw fileStoreError('UNSAFE_FILE_PATH', `Stored file is a symbolic link: ${fileId}`);
-      throw error;
-    });
+  async #retainVerifiedFile(fileId, { expected = {}, source, signal, name: selectedName } = {}) {
+    signal?.throwIfAborted();
+    const opened = await this.#openVerifiedReadable(fileId, expected);
+    if (!opened) throw fileStoreError('FILE_NOT_FOUND', 'The selected file is no longer available');
     try {
-      const opened = await handle.stat({ bigint: true });
-      const listedIdentity = identityFromStat(listed);
-      const openedIdentity = identityFromStat(opened);
-      if (!opened.isFile() || !sameIdentity(listedIdentity, openedIdentity)) {
-        throw fileStoreError('FILE_IDENTITY_CHANGED', `Stored file identity changed before it could be opened: ${fileId}`);
+      const { mime, size, sha256 } = opened;
+      if (expected.name && expected.name !== opened.name) throw fileStoreError('FILE_IDENTITY_CHANGED', 'The selected filename changed');
+      const name = selectedName ? safeName(selectedName) : opened.name;
+      const digest = sha256Buffer(Buffer.from(JSON.stringify([name, mime, size, sha256, source])));
+      const id = `file_retained_${digest}`;
+      const existing = await this.#openVerifiedReadable(id, { size, sha256 });
+      if (existing) {
+        await existing.close();
+        return this.#publicRecord(this.index.files[id]);
       }
-      if (record.fileIdentity && !sameIdentity(record.fileIdentity, openedIdentity)) {
-        throw fileStoreError('FILE_IDENTITY_CHANGED', `Stored file changed after it was imported: ${fileId}`);
+      const target = path.join(this.filesDir, `${safeStoredId(id)}-${crypto.randomUUID()}${extensionFromName(name)}`);
+      const facts = await this.#storeBytes(target, () => pipeline(opened.createReadStream(),
+        createWriteStream(target, { flags: 'wx' }), { signal }));
+      if (facts.sha256 !== sha256 || Number(facts.fileIdentity.size) !== size || signal?.aborted) {
+        await fs.unlink(target);
+        signal?.throwIfAborted();
+        throw fileStoreError('FILE_HASH_MISMATCH', 'The file changed during retention');
       }
-      const size = Number(opened.size);
-      const requiredSize = expected.size ?? record.size;
-      if (Number.isFinite(Number(requiredSize)) && size !== Number(requiredSize)) {
-        throw fileStoreError('FILE_IDENTITY_CHANGED', `Stored file size changed after it was imported: ${fileId}`);
-      }
-      const sha256 = await hashFileHandle(handle);
-      const afterHash = await handle.stat({ bigint: true });
-      if (!sameIdentity(openedIdentity, identityFromStat(afterHash))) {
-        throw fileStoreError('FILE_IDENTITY_CHANGED', `Stored file changed while it was being verified: ${fileId}`);
-      }
-      const requiredHash = String(expected.sha256 || record.sha256 || record.metadata?.sha256 || '').toLowerCase();
-      if (requiredHash && sha256 !== requiredHash) {
-        throw fileStoreError('FILE_HASH_MISMATCH', `Stored file hash no longer matches its imported identity: ${fileId}`);
-      }
-      let closed = false;
-      return {
-        ...this.#publicRecord(record),
-        absolutePath: target,
-        size,
-        sha256,
-        identity: openedIdentity,
-        handle,
-        createReadStream: () => {
-          if (closed) throw fileStoreError('FILE_HANDLE_CLOSED', `Stored file is already closed: ${fileId}`);
-          return handle.createReadStream({ autoClose: false, start: 0 });
-        },
-        close: async () => {
-          if (closed) return;
-          closed = true;
-          await handle.close();
-        },
-      };
-    } catch (error) {
-      await handle.close().catch(() => {});
-      throw error;
-    }
+      return this.#commitRecord({
+        id, kind: 'upload', name, mime, size, sha256, path: target, fileIdentity: facts.fileIdentity,
+        createdAt: new Date().toISOString(), source,
+      });
+    } finally { await opened.close(); }
   }
 
   async listFiles() {

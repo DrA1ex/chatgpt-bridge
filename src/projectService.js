@@ -225,6 +225,15 @@ export class ProjectService {
     return await this.getSnapshotManifest(cwd, '');
   }
 
+  async listSnapshotFiles(cwd) {
+    if (!cwd) return [];
+    const root = path.resolve(cwd);
+    const state = await this.#loadState(projectIdForRoot(root), root);
+    return Object.values(state.snapshots || {}).filter(snapshot => snapshot.fileId && snapshot.sha256)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 100)
+      .map(({ fileId, sha256 }) => ({ id: fileId, sha256 }));
+  }
+
   async markSnapshotUploaded({ cwd, projectId, threadId, snapshotId, fileId, sha256 = '', source = 'attached' }) {
     const root = path.resolve(cwd || '');
     const id = projectId || projectIdForRoot(root);

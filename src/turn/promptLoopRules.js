@@ -115,6 +115,15 @@ export function hasCompletionMarker(answer, marker) {
   return finalLine === marker && standalone.has(marker);
 }
 
+function matchedSignal(answer, custom) {
+  const { standalone } = answerSignals(answer);
+  return custom.find(signal => standalone.has(signal.marker));
+}
+
+export function loopCompletesTask(answer, completion, custom = []) {
+  return hasCompletionMarker(answer, completion) || matchedSignal(answer, custom)?.action === 'complete';
+}
+
 export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, errors, noProgress, rollovers }) {
   const errorCode = turn.error?.code || '';
   const decision = (rule, action, reason) => ({ rule, action, reason, ...(errorCode ? { errorCode } : {}) });
@@ -133,8 +142,7 @@ export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, err
   } else if (hasCompletionMarker(answer, signals.completion)) {
     return decision('Task completed', 'complete', 'Completion marker received');
   } else {
-    const { standalone } = answerSignals(answer);
-    const rule = signals.custom.find(signal => standalone.has(signal.marker));
+    const rule = matchedSignal(answer, signals.custom);
     if (rule) selected = decision(rule.name, rule.action, `Signal received: ${rule.name}`);
   }
   if (selected && ['complete', 'blocked'].includes(selected.action)) return selected;

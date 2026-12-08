@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { VisibleProgressTracker } from './visibleProgressTracker.js';
 import { TurnQueueCoordinator } from './turn/turnQueueCoordinator.js';
-import { hasCompletionMarker } from './turn/promptLoopController.js';
+import { loopCompletesTask } from './turn/promptLoopRules.js';
 import { completionStatusForResult, createAdoptedRecoveryTurn, resolveExpectedOutput } from './turn/turnManagerRecoverySupport.js';
 import { recoverTurnFromLatestResponse, recoverUntrackedTextTurns, resumeActiveTurn } from './turn/turnRecoveryService.js';
 import {
@@ -13,6 +13,7 @@ import {
   nowIso,
   publicThread,
   publicTurn,
+  publishResponseSources,
   textFromInput,
   TurnItemWrites,
 } from './turn/turnManagerSupport.js';
@@ -29,8 +30,7 @@ export class TurnManager extends EventEmitter {
     this.ready = metadataStore.ready;
     this.runtimeOptions = new Map();
     this.turnQueue = new TurnQueueCoordinator({ runTurn: (turnId) => this.#runTurn(turnId) });
-  }
-
+}
   async createThread(input = {}) {
     await this.ready;
     const cwd = clean(input.cwd || input.projectRoot);
@@ -88,13 +88,13 @@ export class TurnManager extends EventEmitter {
     return await this.#record(turnId, type, data);
   }
 
-  async startTurn(input = {}, { idempotencyKey = '', confirmClientSelection = null } = {}) {
+  async startTurn(input = {}, { idempotencyKey = '', confirmClientSelection = null, signal, beforeBrowserDispatch, loopBinding } = {}) {
     await this.ready;
+    signal?.throwIfAborted();
     if (idempotencyKey) {
       const existing = await this.metadataStore.getTurnByIdempotencyKey(idempotencyKey);
       if (existing) return { turn: publicTurn(existing), reused: true };
     }
-
     let threadId = clean(input.threadId || input.thread_id);
     if (!threadId) {
       const thread = await this.createThread({ title: input.title || input.projectName || 'ChatGPT bridge thread', cwd: input.cwd, sessionId: input.sessionId });
@@ -125,6 +125,7 @@ export class TurnManager extends EventEmitter {
     };
     if (!turnInput.message) throw new Error('No turn input message provided');
 
+    signal?.throwIfAborted();
     const turn = await this.metadataStore.createTurn({
       id: input.id || compactId('turn'),
       threadId,
@@ -140,12 +141,19 @@ export class TurnManager extends EventEmitter {
       status: 'completed',
       content: { text: turnInput.message, input: turnInput.input, attachments: turnInput.attachments },
     });
-    if (typeof confirmClientSelection === 'function') this.runtimeOptions.set(turn.id, { confirmClientSelection });
+    this.runtimeOptions.set(turn.id, { confirmClientSelection, beforeBrowserDispatch, signal, loopBinding });
     const controller = new AbortController();
     this.controllers.set(turn.id, controller);
+    if (signal) {
+      const abort = () => controller.abort('Loop cancelled');
+      signal.addEventListener('abort', abort, { once: true });
+      this.runtimeOptions.get(turn.id).detachAbort = () => signal.removeEventListener('abort', abort);
+      if (signal.aborted) abort();
+    }
     try {
       await this.#record(turn.id, 'turn/queued', { threadId, turnId: turn.id });
-      this.turnQueue.enqueue(turn.id, turnInput.sourceClientId);
+      if (signal?.aborted) await this.cancelTurn(turn.id, 'Loop cancelled before browser dispatch');
+      else this.turnQueue.enqueue(turn.id, turnInput.sourceClientId);
     } catch (error) {
       this.#clearTurnRuntime(turn.id, controller);
       throw error;
@@ -161,7 +169,6 @@ export class TurnManager extends EventEmitter {
     if (controller && !controller.signal.aborted) controller.abort(reason);
     const removedFromQueue = this.turnQueue.remove(id);
     if (removedFromQueue) this.#clearTurnRuntime(id, controller);
-    this.runtimeOptions.delete(id);
     const status = reason.toLowerCase().includes('cancel') ? 'cancelled' : 'interrupted';
     const updated = await this.metadataStore.updateTurn(id, { status, completedAt: nowIso(), error: { code: status === 'cancelled' ? 'TURN_CANCELLED' : 'TURN_INTERRUPTED', message: reason } });
     await this.#record(id, status === 'cancelled' ? 'turn/cancelled' : 'turn/interrupted', { reason });
@@ -233,6 +240,7 @@ export class TurnManager extends EventEmitter {
 
   #clearTurnRuntime(turnId, controller) {
     if (!controller || this.controllers.get(turnId) === controller) this.controllers.delete(turnId);
+    this.runtimeOptions.get(turnId)?.detachAbort?.();
     this.runtimeOptions.delete(turnId);
   }
 
@@ -332,6 +340,15 @@ export class TurnManager extends EventEmitter {
 
       const newSession = req.sessionPolicy === 'new_per_turn' || req.sessionPolicy === 'new';
       const loopMarker = req.metadata?.promptLoopMarker;
+      if (runtimeOptions.beforeBrowserDispatch) {
+        await runtimeOptions.beforeBrowserDispatch({ message: req.message, attachments: req.attachments,
+          projectFileId: projectPack?.file?.id, turnId });
+      }
+      if (runtimeOptions.signal?.aborted || controller.signal.aborted) {
+        const error = new Error('Loop cancelled before browser dispatch');
+        error.name = 'AbortError';
+        throw error;
+      }
       const response = await this.bridge.sendRequest({
         requestId: turnId,
         message: req.message,
@@ -376,7 +393,8 @@ export class TurnManager extends EventEmitter {
           artifactUpdateTail = task.catch(() => {});
           return writes.track(task);
         },
-      }, { signal: controller.signal, fullResponse: true, confirmClientSelection: runtimeOptions.confirmClientSelection });
+      }, { signal: controller.signal, fullResponse: true,
+        confirmClientSelection: runtimeOptions.confirmClientSelection, loopBinding: runtimeOptions.loopBinding });
 
       await writes.drain();
       if (observedArtifacts.size) {
@@ -401,7 +419,8 @@ export class TurnManager extends EventEmitter {
       await reasoningTracker.finalize(response);
       const answerItemId = await answerWriter.finish(response);
       if (answerItemId && response.parserAudit?.hasCitationControls && response.messageId && response.session?.id && response.sourceClientId) {
-        void this.#publishResponseSources(turn, answerItemId, response).catch(() => {});
+        void publishResponseSources({ bridge: this.bridge, metadataStore: this.metadataStore, turn, itemId: answerItemId,
+          response, record: (type, data) => this.#record(turn.id, type, data) }).catch(() => {});
       }
       if (response.session?.id) await this.metadataStore.updateThread(turn.threadId, { sessionId: response.session.id });
       if (projectPack?.shouldAttach && projectPack.file?.id) {
@@ -416,7 +435,7 @@ export class TurnManager extends EventEmitter {
         }).catch(() => null);
       }
 
-      const output = !loopMarker || hasCompletionMarker(response.answer, loopMarker) ? req.output || {} : {};
+      const output = !loopMarker || loopCompletesTask(response.answer, loopMarker, req.metadata.promptLoopSignals) ? req.output || {} : {};
       await this.#record(turnId, 'normal.pipeline.started', {
         requestId: response.requestId || response.id || turnId,
         expected: output.expected || output.format || '',
@@ -445,6 +464,7 @@ export class TurnManager extends EventEmitter {
         await this.#record(turnId, 'project/packageReusedFromAssistantArtifact', { snapshotId: projectPack.snapshotId, sha256: projectPack.sha256 });
       }
       const completionStatus = completionStatusForResult(result);
+      if (result.type === 'zip' && response.session?.id) result.sessionId = response.session.id;
       const updated = await this.metadataStore.updateTurn(turnId, { status: completionStatus, completedAt: nowIso(), output: result, error: null });
       await this.#record(turnId, completionStatus === 'completed_without_artifact' ? 'turn/completed_without_artifact' : 'turn/completed', { turn: updated, output: result });
     } catch (err) {
@@ -455,27 +475,14 @@ export class TurnManager extends EventEmitter {
       }
       const code = err.name === 'AbortError' ? 'TURN_INTERRUPTED' : err.code || 'TURN_FAILED';
       const status = code === 'TURN_INTERRUPTED' ? 'interrupted' : 'failed';
-      const error = { code, message: err.message || String(err), recoverable: status !== 'interrupted', ...(err.extra ? { extra: err.extra } : {}) };
+      if (controller.signal.aborted && ['cancelled', 'interrupted'].includes((await this.getTurn(turnId))?.status)) return;
+      const error = { code, message: err.message || String(err), recoverable: status !== 'interrupted',
+        ...(err.extra ? { extra: err.extra } : {}), ...(err.delivery ? { delivery: err.delivery } : {}) };
       const updated = await this.metadataStore.updateTurn(turnId, { status, completedAt: nowIso(), error });
       await this.#record(turnId, status === 'interrupted' ? 'turn/interrupted' : 'turn/failed', { turn: updated, error });
     } finally {
       this.#clearTurnRuntime(turnId, controller);
     }
-  }
-
-  async #publishResponseSources(turn, itemId, response) {
-    const history = await this.bridge.readConversationHistory(response.session.id, {
-      sourceClientId: response.sourceClientId,
-      sourceMessageId: response.messageId,
-      background: true,
-    });
-    if (history.status !== 'available' || history.source !== 'conversation-record' || history.conversationId !== response.session.id) return;
-    const { sources } = history.messages.find(message => message.id === response.messageId && message.role === 'assistant') || {};
-    if (!Array.isArray(sources) || !sources.length) return;
-    const item = await this.metadataStore.getItem(itemId);
-    if (item?.status !== 'completed' || item.content?.sourceMessageId !== response.messageId) return;
-    await this.metadataStore.updateItem(itemId, { content: { ...item.content, sources } });
-    await this.#record(turn.id, 'item/agentMessage/sources', { itemId, threadId: turn.threadId });
   }
 
   async #record(turnId, type, data = {}) {

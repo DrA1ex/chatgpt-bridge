@@ -13,6 +13,7 @@ import {
   ArtifactState,
   RequestEventType,
   RequestTerminalCode,
+  SubmissionState,
 } from '../state/requestEvents.js';
 import { createRequestEffectDescriptor } from '../requestExecutionPlan.js';
 import { canonicalGenerationActive, isRequestRuntimeFinished, markRequestRuntimeFinished } from './requestRuntimeProjection.js';
@@ -200,6 +201,14 @@ export class RequestResultMaterializer {
       || `CANONICAL_${String(code || 'failed').toUpperCase()}`;
     error.phase = canonicalState.lifecycle || state.progress?.phase || '';
     error.canonicalTerminal = terminal;
+    if (canonicalState.submission === SubmissionState.PENDING && terminal.evidence?.safeToRetryAsNewRequest === true
+      && terminal.evidence?.effectType === 'prompt.submit') {
+      error.delivery = 'proved_not_started';
+    }
+    if (code === RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT) {
+      error.extra = { conversationLimit: { sourceClientId: state.clientId,
+        sessionId: String(terminal.evidence?.conversationId || '') } };
+    }
     if (code === RequestTerminalCode.SOURCE_LOST) error.recoverable = true;
     if (code === RequestTerminalCode.DEADLINE_EXCEEDED && state.clientId) {
       try {

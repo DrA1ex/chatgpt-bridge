@@ -5,8 +5,8 @@ import { config } from './config.js';
 import { safeJsonParse } from './protocol.js';
 import { secureTokenEqual } from './security/token.js';
 import { ExistingChatConnector } from './turn/existingChatConnector.js';
-import { PromptLoopController, loopPrompt } from './turn/promptLoopController.js';
-import { PromptLoopStore } from './turn/promptLoopStore.js';
+import { createPromptLoopRpc } from './turn/promptLoopRpc.js';
+import { loopPrompt } from './turn/promptLoopRules.js';
 import { canResolveUnsent } from './turn/conversationHistoryView.js';
 import { AsyncMutex } from './mutex.js';
 
@@ -68,9 +68,10 @@ export class CodexRpcServer extends EventEmitter {
     this.eventBus = eventBus;
     this.projectService = projectService;
     this.existingChats = new ExistingChatConnector({ bridge, turnManager, metadataStore });
-    this.loopStore = new PromptLoopStore(metadataStore?.rootDir);
-    this.promptLoops = new PromptLoopController({ turnManager, store: this.loopStore,
-      notify: (loop) => this.broadcast('loop/updated', { loop }) });
+    const loopRpc = createPromptLoopRpc({ turnManager, fileStore, metadataStore, bridge, projectService,
+      existingChats: this.existingChats, notify: (loop) => this.broadcast('loop/updated', { loop }) });
+    this.promptLoops = loopRpc.loops;
+    this.loopMethods = loopRpc.methods;
     this.wss = null;
     this.clients = new Set();
     this.turnManager?.on('notification', (note) => this.broadcast(note.method, note.params));
@@ -136,6 +137,8 @@ export class CodexRpcServer extends EventEmitter {
 
   async #dispatch(method, params) {
     if (method.startsWith('loop/') || method.startsWith('thread/') || method === 'turn/start') await this.promptLoops.ready;
+    const loopMethod = this.loopMethods.get(method);
+    if (loopMethod) return loopMethod(params);
     switch (method) {
       case 'initialize': return this.#initialize();
       case 'thread/list': return { threads: await this.turnManager.listThreads(params) };
@@ -171,12 +174,6 @@ export class CodexRpcServer extends EventEmitter {
         if (this.existingChats.isBranchChanging(params.threadId)) throw new Error('Wait for ChatGPT to finish changing the conversation');
         return this.promptLoops.start(params);
       });
-      case 'loop/get': return { loop: this.promptLoops.get(params.threadId) };
-      case 'loop/stop': return this.promptLoops.stop(params.threadId);
-      case 'loop/history': return { loops: this.promptLoops.list(params.threadId) };
-      case 'loop/scenarios/list': return { scenarios: await this.loopStore.scenarios() };
-      case 'loop/scenarios/save': return { scenario: await this.loopStore.saveScenario(params) };
-      case 'loop/scenarios/delete': return this.loopStore.deleteScenario(params.id);
       case 'turn/get': return this.#turnGet(params);
       case 'turn/list': return { turns: (await this.turnManager.listTurns(params)).map(turn => this.#withTurnActivity(turn)) };
       case 'turn/interrupt': return this.#turnInterrupt(params);
@@ -289,6 +286,10 @@ export class CodexRpcServer extends EventEmitter {
         await this.turnManager.getItems({ threadId: thread.id, limit: 5000 }), turns);
       const user = items.find(item => item.turnId === turn.id && item.type === 'user_message');
       if (!canResolveUnsent(user)) throw new Error('This prompt is no longer an unresolved local attempt. Refresh history.');
+      if (retry && user.delivery.state === 'unconfirmed' && turn.input?.metadata?.promptLoopId
+        && turn.error?.delivery !== 'proved_not_started') {
+        throw new Error('Bridge cannot prove the Loop prompt was unsent. Inspect the conversation before starting a new prompt.');
+      }
       if (retry && user.delivery.state === 'unconfirmed' && params.confirmUncertain !== true) {
         throw new Error('ChatGPT may already have accepted this prompt. Confirm before retrying.');
       }
@@ -298,7 +299,7 @@ export class CodexRpcServer extends EventEmitter {
           throw new Error('Wait for the current turn to finish before retrying');
         }
         const { metadata = {}, ...input } = turn.input || {};
-        const { promptLoopId, promptLoopIteration, promptLoopMarker, promptLoopTask, ...rest } = metadata;
+        const { promptLoopId, promptLoopIteration, promptLoopMarker, promptLoopTask, promptLoopSignals, ...rest } = metadata;
         let message = input.message || '';
         if (promptLoopId && promptLoopTask) {
           message = promptLoopTask;
@@ -421,7 +422,7 @@ export class CodexRpcServer extends EventEmitter {
 
   async #fileUpload(params) {
     const file = params.path
-      ? await this.fileStore.importLocalPath({ filePath: params.path, name: params.name, mime: params.mime || params.type })
+      ? await this.fileStore.importLocalPath({ filePath: params.path, name: params.name, mime: params.mime || params.type, source: 'webui-library' })
       : await this.fileStore.putUpload({ name: params.name, mime: params.mime || params.type, contentBase64: params.contentBase64 || params.content_base64, content: params.content });
     return { file };
   }
