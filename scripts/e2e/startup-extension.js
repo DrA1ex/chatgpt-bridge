@@ -75,7 +75,7 @@ export async function prepareIsolatedE2eTab(options, {
     ignoreRunAbort: options.evidenceOnly,
     body: {
       url: 'https://chatgpt.com/',
-      active: !options.evidenceOnly,
+      active: !options.evidenceOnly || options.foregroundTestTab === true,
       launchToken,
       bridgeServerUrl: options.baseUrl,
       select: false,

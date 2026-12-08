@@ -5,7 +5,7 @@ import { CONVERSATION_LIMIT } from '../../src/turn/promptLoopRules.js';
 
 const markerStatuses = new Set(['completed', 'blocked', 'failed', 'stopped', 'limit', 'interrupted']);
 const markerPhases = new Set(['preparing', 'submitting', 'turn', 'waiting', 'verifying_checkpoint', 'opening_tab']);
-const markerErrors = new Set([CONVERSATION_LIMIT, CHATGPT_RATE_LIMIT, LOCAL_BROWSER_RATE_LIMIT]);
+const markerErrors = new Set([CONVERSATION_LIMIT, CHATGPT_RATE_LIMIT, LOCAL_BROWSER_RATE_LIMIT, 'CANONICAL_DEADLINE_EXCEEDED']);
 
 export async function writeLoopEvidence(reportDir, report) {
   const scenario = report.scenarios.find(entry => entry.id === 'loop-rollover');

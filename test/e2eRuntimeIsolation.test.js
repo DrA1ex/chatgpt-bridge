@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { writeLoopEvidence } from '../scripts/e2e/diagnostics.js';
+import { parseArgs } from '../scripts/e2e/cli.js';
 import { mockBrowserBudgetEnvironment, resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
 import { inspectLoopBrowser, prepareIsolatedE2eTab } from '../scripts/e2e/startup-extension.js';
 import { cleanupLoopEvidenceTab } from '../scripts/e2e/loop-tab-cleanup.js';
@@ -110,6 +111,14 @@ test('Loop preflight opens from the pinned test window and refuses other or ambi
   assert.equal((await inspectLoopBrowser({ openerBrowserTabId: 21 }, api)).result, 'ambiguous_browser_opener');
 });
 
+test('a foreground evidence source requires a pinned authenticated Chrome opener', () => {
+  const args = ['--evidence-only', '--scenario', 'loop-rollover', '--foreground-test-tab'];
+  assert.throws(() => parseArgs(args), /requires an exact --opener-tab-id/);
+  const options = parseArgs([...args, '--opener-tab-id', '25']);
+  assert.equal(options.openerBrowserTabId, 25);
+  assert.equal(options.foregroundTestTab, true);
+});
+
 test('sanitized Loop startup tests the exact receipt without selecting a global tab', async () => {
   const options = { evidenceOnly: true, extensionReloadPolicy: 'never', autoOpenBrowser: false };
   const calls = [];
@@ -119,13 +128,13 @@ test('sanitized Loop startup tests the exact receipt without selecting a global 
   const context = {
     openerId: 'idle-opener', runId: 'sample', step: () => {}, testLog: () => {}, waitUntil: check => check(),
     onOwnedTabAdmitted: tab => admitted.push(tab),
-    async api(_options, route, { body } = {}) {
+    async api(callOptions, route, { body } = {}) {
       calls.push(route);
       if (route === '/browser/clients') return { clients: [exactTabClient] };
       assert.equal(route, '/browser/tabs/open');
       assert.equal(body.sourceClientId, 'idle-opener');
       assert.equal(body.requireExactAdmission, true);
-      assert.equal(body.active, false);
+      assert.equal(body.active, callOptions.foregroundTestTab === true);
       assert.equal(body.select, false);
       return receipt;
     },
@@ -136,6 +145,9 @@ test('sanitized Loop startup tests the exact receipt without selecting a global 
   await assert.rejects(prepareIsolatedE2eTab(options, context), /exact extension-owned tab receipt/);
   assert.equal(calls.at(-1), '/browser/tabs/open');
   assert.deepEqual(admitted, [{ browserTabId: exactTabClient.browserTabId, launchToken: exactTabClient.launchToken }]);
+  receipt.tabId--;
+  assert.equal((await prepareIsolatedE2eTab({ ...options, foregroundTestTab: true }, context)).client, exactTabClient);
+  assert.equal(admitted.length, 2);
 });
 
 test('Loop evidence can close a proved source tab when startup is interrupted or the composer fails readiness', async () => {

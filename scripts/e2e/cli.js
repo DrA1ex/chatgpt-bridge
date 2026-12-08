@@ -46,6 +46,7 @@ export function parseArgs(argv) {
     mockChatGpt: process.env.E2E_MOCK_CHATGPT === '1',
     evidenceOnly: false,
     openerBrowserTabId: null,
+    foregroundTestTab: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -87,6 +88,7 @@ export function parseArgs(argv) {
       }
       options.openerBrowserTabId = Number(tabId);
     }
+    else if (arg === '--foreground-test-tab') options.foregroundTestTab = true;
     else if (arg === '--list-scenarios') options.listScenarios = true;
     else if (arg === '--color') options.colorMode = 'always';
     else if (arg === '--no-color') options.colorMode = 'never';
@@ -103,6 +105,9 @@ export function parseArgs(argv) {
   options.scenarioIds = expandScenarioSelectors(options.scenarios);
   if (options.openerBrowserTabId !== null && (!options.evidenceOnly || options.mockChatGpt)) {
     throw new Error('--opener-tab-id requires real Chrome in --evidence-only mode');
+  }
+  if (options.foregroundTestTab && options.openerBrowserTabId === null) {
+    throw new Error('--foreground-test-tab requires an exact --opener-tab-id');
   }
   if (options.evidenceOnly) {
     if (options.scenarioIds.length !== 1 || options.scenarioIds[0] !== 'loop-rollover') {
@@ -169,6 +174,7 @@ Options:
   --no-start-server       Require an already running bridge
   --no-open-browser       Disable OS browser fallback
   --opener-tab-id <id>    Use this exact Chrome source tab for evidence-only tab creation
+  --foreground-test-tab  Activate the new owned source tab inside the pinned opener window
   --reload-extension      Deploy and reload the unpacked extension only when its files or versions differ (default for real E2E)
   --force-reload-extension Reload the unpacked extension even when it is already current
   --no-reload-extension   Skip the startup extension reload prompt

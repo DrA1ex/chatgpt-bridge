@@ -70,7 +70,7 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
     signals: saturation ? [] : [{ name: 'Fresh chat requested', instruction: signal, action: 'rollover' }],
   };
   const name = openingLimit ? 'Mock replacement opening limit' : saturation ? 'Mock saturation sample' : 'Owned marker sample';
-  const { scenario } = await rpc.call('loop/scenarios/save', { name, rules, attachments: [note.id] });
+  const { scenario } = await rpc.call('loop/scenarios/save', { name: `${name} ${context.runId}`, rules, attachments: [note.id] });
   let state;
   let startRequested = false;
   try {
