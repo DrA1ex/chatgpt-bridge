@@ -89,7 +89,7 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
     }, { timeoutMs: Math.min(options.turnMaxTimeoutMs || 300_000, 300_000), intervalMs: 650, message: 'Loop rollover and completion' });
     if (!saturation && !openingLimit) context.onEvidence?.({ markerAttempt: {
       status: state.status, phase: state.phase, iterations: state.iteration, rollovers: state.rollovers,
-      verifiedCheckpoints: state.checkpoints.length, errorCode: state.decision?.errorCode,
+      verifiedCheckpoints: state.checkpoints.length, errorCode: state.decision?.errorCode || state.checkpointStatus?.code,
     } });
     if (openingLimit) {
       assert.equal(state.status, 'blocked', `Loop stopped at ${state.phase}: ${state.reason}`);
@@ -130,9 +130,11 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
     });
     assert.equal(checkpointTest.checkpoint.file.sha256, checkpoint.sha256);
     assert.equal(checkpointTest.checkpoint.file.id, undefined);
-    return { originalSessionId, evidence: { completion: true, iterations: state.iteration, ownedReplacementTabs: state.rollovers,
+    const evidence = { completion: true, iterations: state.iteration, ownedReplacementTabs: state.rollovers,
       keptOriginalChatLink: true, uploadedNoteAndVerifiedZip: true, checkpointSize: checkpoint.size, testedCheckpointBytes: true,
-      trigger: saturation ? 'CHATGPT_CONVERSATION_LIMIT' : 'exact standalone signal' } };
+      trigger: saturation ? 'CHATGPT_CONVERSATION_LIMIT' : 'exact standalone signal' };
+    if (!saturation) context.onEvidence?.({ marker: evidence });
+    return { originalSessionId, evidence };
   } finally {
     if (!state && startRequested) state = (await rpc.call('loop/get', { threadId: thread.id })).loop;
     if (state?.status === 'running') state = (await rpc.call('loop/stop', { threadId: thread.id })).loop;
@@ -176,7 +178,6 @@ export async function runLoopRolloverScenario(context) {
     context.assert.equal(selected.sha256, file.sha256);
     context.onEvidence?.({ librarySelectionPinned: true });
     const marker = await runCase(context, rpc, selected, { sessionId: context.sessionId });
-    context.onEvidence?.({ marker: marker.evidence });
     const typedLimit = context.options.mockChatGpt
       ? await runCase(context, rpc, selected, { sessionId: marker.originalSessionId, saturation: true }) : null;
     const openingLimit = context.options.mockChatGpt
