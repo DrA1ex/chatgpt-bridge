@@ -79,7 +79,7 @@ export class LoopCheckpoints {
   }
 
   async select(threadId, policy, {
-    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [], testExistingChat = false,
+    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [],
   } = {}) {
     const match = matchesName(policy);
     const candidateGroups = turnId
@@ -88,17 +88,19 @@ export class LoopCheckpoints {
     for (const candidates of candidateGroups) {
       const matches = matchingCandidates(candidates, match);
       if (matches.length) {
-        return this.#selectCandidate(threadId, matches, { sourceClientId, signal, preview, retain, previousFailures, testExistingChat });
+        return this.#selectCandidate(threadId, matches, {
+          sourceClientId, signal, preview, retain, previousFailures, checkArchiveLimits: policy.checkArchiveLimits === true,
+        });
       }
     }
     return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
   }
 
-  async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures, testExistingChat }) {
+  async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures, checkArchiveLimits }) {
     if (candidates.length > 1) return { state: 'ambiguous', message: 'Several file identities matched in the newest eligible turn', candidates: candidates.map(descriptor) };
     const target = candidates[0];
     const selected = descriptor(target);
-    if (preview) return { state: 'matched', message: 'Matched a completed-turn file. Bytes are verified before it is saved or attached.', file: selected };
+    if (preview) return { state: 'matched', message: 'Found in a completed turn in chat history.', file: selected };
     const previousFailure = previousFailures.find(({ file }) => file?.artifactId === selected.artifactId && file.turnId === selected.turnId);
     if (previousFailure) return previousFailure;
     try {
@@ -107,18 +109,7 @@ export class LoopCheckpoints {
       const exactClients = () => (this.bridge.health().clients || []).filter(client => client.id && client.ready
         && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined
         && clientMatchesSession(client, target.sessionId));
-      let expectedClientId = historySource ? sourceClientId : target.owner.sourceClientId;
-      if (historySource && testExistingChat) {
-        const clients = exactClients();
-        if (!clients.some(client => client.id === expectedClientId)) {
-          if (clients.length > 1) {
-            throw Object.assign(new Error('Several connected tabs show this checkpoint conversation. Select its tab before verifying.'), {
-              code: 'CHECKPOINT_SOURCE_AMBIGUOUS',
-            });
-          }
-          expectedClientId = clients[0]?.id || '';
-        }
-      }
+      const expectedClientId = historySource ? sourceClientId : target.owner.sourceClientId;
       const validateDispatch = clientId => {
         if (clientId === expectedClientId && exactClients().some(client => client.id === expectedClientId)) return;
         throw Object.assign(new Error('The exact checkpoint conversation tab is unavailable'), { code: 'CHECKPOINT_SOURCE_CHANGED' });
@@ -134,8 +125,11 @@ export class LoopCheckpoints {
         if (opened.size <= 0 || opened.size > MAX_BYTES) throw new Error('Checkpoint must contain 1 byte to 100 MiB');
         let progressDigest = `file:${opened.sha256}`;
         if (/\.zip$/i.test(selected.name) || opened.mime === 'application/zip' || target.artifact.kind === 'archive') {
-          const zip = await validateZipFile(opened.absolutePath, { maxEntries: config.zipMaxEntries,
-            maxUncompressedSize: config.zipMaxUncompressedSize, fingerprintContents: true });
+          const zip = await validateZipFile(opened.absolutePath, {
+            maxEntries: checkArchiveLimits ? config.zipMaxEntries : Infinity,
+            maxUncompressedSize: checkArchiveLimits ? config.zipMaxUncompressedSize : Infinity,
+            fingerprintContents: true,
+          });
           if (zip.sha256 !== opened.sha256) throw new Error('ZIP bytes changed during validation');
           progressDigest = `zip:${zip.declaredContentsSha256}`;
         }
@@ -149,7 +143,7 @@ export class LoopCheckpoints {
       } finally { await opened.close(); }
     } catch (error) {
       signal?.throwIfAborted();
-      return { state: 'invalid', message: `Checkpoint could not be verified: ${error.message}`, file: selected, code: error.code,
+      return { state: 'invalid', message: error.message, file: selected, code: error.code,
         ...(error.extra?.rateLimit ? { rateLimit: error.extra.rateLimit } : {}) };
     }
   }

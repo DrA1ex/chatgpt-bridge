@@ -85,7 +85,7 @@ test('candidate package and extension versions match the release compatibility p
   const content = await fs.readFile(path.join(root, 'content.js'), 'utf8');
   const contentVersion = content.match(/CONTENT_SCRIPT_VERSION = '([^']+)'/)?.[1] || '';
 
-  assert.equal(packageMetadata.version, '6.6.1');
+  assert.equal(packageMetadata.version, '6.6.2');
   assert.equal(packageLock.version, packageMetadata.version);
   assert.equal(packageLock.packages[''].version, packageMetadata.version);
   assert.equal(EXTENSION_COMPATIBILITY.minExtensionVersion, '2.9.7');

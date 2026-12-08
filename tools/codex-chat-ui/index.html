@@ -1804,15 +1804,25 @@
                     <span class="loop-field-help">Always saves on a checkpoint signal or rollover.</span>
                   </div>
                 </div>
+                <label class="loop-check-row">
+                  <span class="loop-switch">
+                    <input id="loopCheckpointArchiveLimits" type="checkbox">
+                    <span class="loop-switch-track"></span>
+                  </span>
+                  <span>
+                    <span class="loop-check-title">Enforce ZIP limits for checkpoints</span>
+                    <span class="loop-check-desc">Reject ZIP checkpoints that exceed Bridge's limits for entry count or unpacked size.</span>
+                  </span>
+                </label>
               </div>
 
               <details class="loop-details-card">
                 <summary>Diagnostics: Test file matching on an existing chat</summary>
                 <div class="loop-details-body">
-                  <p class="loop-card-sub">Check whether your selector finds the expected file and inspect its size and SHA-256 without saving a snapshot.</p>
+                  <p class="loop-card-sub">Check which filename your selector matches in chat history without downloading the file.</p>
                   <div class="loop-save-drawer-row">
                     <label>Chat to test<select id="loopCheckpointThread"><option value="">Select a chat</option></select></label>
-                    <button id="loopTestCheckpoint" type="button" class="ghost">Test and verify file</button>
+                    <button id="loopTestCheckpoint" type="button" class="ghost">Test file matching</button>
                   </div>
                   <div id="loopCheckpointResult" class="dialog-message" role="status"></div>
                 </div>

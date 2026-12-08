@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { config } from '../src/config.js';
 import { FileStore } from '../src/fileStore.js';
 import { writeZip } from '../src/zipWriter.js';
 import { LoopCheckpoints } from '../src/turn/loopCheckpoints.js';
@@ -14,6 +15,7 @@ import { BrowserTabCoordinator } from '../src/bridge/coordinator/browserTabCoord
 import { PromptLoopController } from '../src/turn/promptLoopController.js';
 import { PromptLoopStore } from '../src/turn/promptLoopStore.js';
 import { createPromptLoopRpc } from '../src/turn/promptLoopRpc.js';
+import { normalizeLoopRules } from '../src/turn/promptLoopRules.js';
 import { openLoopRollover } from '../src/turn/loopRollover.js';
 
 async function makeStore(t) {
@@ -82,7 +84,7 @@ test('checkpoint tests order by finished turn, fail closed on ties, and retain v
   assert.equal((await fileStore.get(selected.file.id)).sha256, stored.sha256);
 });
 
-test('checkpoint verification uses the selected history chat and refuses ambiguous or changed sources', async t => {
+test('checkpoint preview reads history metadata and capture requires the exact source tab', async t => {
   const { root, fileStore } = await makeStore(t);
   const entry = { id: 'imported-checkpoint', name: 'checkpoint.txt', kind: 'file', phase: 'READY', url: 'sandbox:/checkpoint.txt' };
   const stored = await fileStore.putArtifact({ artifactId: entry.id, name: entry.name, content: 'verified bytes' });
@@ -96,7 +98,7 @@ test('checkpoint verification uses the selected history chat and refuses ambiguo
   const tab = (id, sessionId) => ({ id, ready: true, session: { id: sessionId } });
   const composer = tab('composer', 'other-conversation');
   const source = tab('source', 'original');
-  let clients = [composer, source];
+  let clients = [];
   let navigateBeforeDispatch = false;
   const dispatched = [];
   const metadataStore = { rootDir: root, getThread: async id => id === thread.id ? importedThread : null };
@@ -114,43 +116,68 @@ test('checkpoint verification uses the selected history chat and refuses ambiguo
     },
   };
   const { methods } = createPromptLoopRpc({ turnManager, fileStore, metadataStore, existingChats, bridge });
-  const verification = methods.get('loop/checkpoint/preview');
-  const params = { threadId: 'target', checkpoint: { selector: 'exact', filename: entry.name }, sourceClientId: composer.id };
-  const { checkpoint: preview } = await verification(params);
+  const previewCheckpoint = methods.get('loop/checkpoint/preview');
+  const params = { threadId: 'target', checkpoint: { selector: 'exact', filename: entry.name } };
+  const { checkpoint: preview } = await previewCheckpoint(params);
+  assert.equal(preview.state, 'matched');
   assert.equal(preview.file.name, entry.name);
   const importedZip = { ...entry, id: 'imported-archive', name: 'AoE4_Unit_Control_HANDOFF_v682_COMPACT.zip' };
   items.push({ type: 'artifact', status: 'completed', turnId: 'imported-turn', content: { ...content, artifact: importedZip } });
   for (const filename of ['AoE4*HANDOFF_*.zip\u2060', String.raw`AoE4\*HANDOFF\_\*.zip` + '\u2060']) {
-    const { checkpoint: archive } = await verification({ ...params, checkpoint: { selector: 'glob', filename } });
+    const { checkpoint: archive } = await previewCheckpoint({ ...params, verify: true,
+      checkpoint: { selector: 'glob', filename, checkArchiveLimits: true } });
+    assert.equal(archive.state, 'matched');
     assert.equal(archive.file?.name, importedZip.name);
+    assert.equal(archive.file.sha256, undefined);
   }
-  await assert.rejects(verification({ ...params, checkpoint: { selector: 'glob', filename: '../*.zip' } }), /Invalid checkpoint filename glob/);
+  await assert.rejects(previewCheckpoint({ ...params, checkpoint: { selector: 'glob', filename: '../*.zip' } }), /Invalid checkpoint filename glob/);
   items.pop();
+  const { checkpoint: legacyPreview } = await previewCheckpoint({ ...params, verify: true });
+  assert.deepEqual(legacyPreview, preview);
   assert.deepEqual(dispatched, []);
-  const { checkpoint: verified } = await verification({ ...params, verify: true });
-  assert.equal(verified.state, 'matched');
-  assert.equal(verified.file.sha256, stored.sha256);
-  assert.equal(verified.file.id, undefined);
-  assert.deepEqual(dispatched, [source.id]);
 
   const files = new LoopFiles({ metadataStore, turnManager, existingChats });
   const automatic = new LoopCheckpoints({ files, metadataStore, turnManager, fileStore, bridge });
+  clients = [composer, source, tab('second', 'original')];
   const rejected = await automatic.select(params.threadId, params.checkpoint, { sourceClientId: composer.id, retain: true });
   assert.equal(rejected.code, 'CHECKPOINT_SOURCE_CHANGED');
-  clients = [composer, source, tab('second', 'original')];
-  const { checkpoint: ambiguous } = await verification({ ...params, verify: true });
-  assert.equal(ambiguous.code, 'CHECKPOINT_SOURCE_AMBIGUOUS');
-  assert.deepEqual(dispatched, [source.id]);
-  const { checkpoint: explicit } = await verification({ ...params, sourceClientId: 'second', verify: true });
+  const explicit = await automatic.select(params.threadId, params.checkpoint, { sourceClientId: 'second', retain: true });
   assert.equal(explicit.state, 'matched');
-  assert.deepEqual(dispatched, [source.id, 'second']);
+  assert.equal(explicit.file.sha256, stored.sha256);
+  assert.ok(explicit.file.id);
+  assert.deepEqual(dispatched, ['second']);
   navigateBeforeDispatch = true;
-  const { checkpoint: changed } = await verification({ ...params, sourceClientId: source.id, verify: true });
+  const changed = await automatic.select(params.threadId, params.checkpoint, { sourceClientId: source.id, retain: true });
   assert.equal(changed.code, 'CHECKPOINT_SOURCE_CHANGED');
-  assert.deepEqual(dispatched, [source.id, 'second']);
-  const { checkpoint: disconnected } = await verification({ ...params, verify: true });
+  const disconnected = await automatic.select(params.threadId, params.checkpoint, { sourceClientId: source.id, retain: true });
   assert.equal(disconnected.code, 'CHECKPOINT_SOURCE_CHANGED');
-  assert.deepEqual(dispatched, [source.id, 'second']);
+  assert.deepEqual(dispatched, ['second']);
+});
+
+test('checkpoint ZIP limits are opt-in and rejected checkpoints report the actual and allowed entry counts', async t => {
+  const limit = config.zipMaxEntries || 5_000;
+  if (limit >= 0xffff) return t.skip('The configured limit covers the classic ZIP entry range');
+  const { root, fileStore } = await makeStore(t);
+  const file = path.join(root, 'handoff.zip');
+  await writeZip(file, Array.from({ length: limit + 1 }, (_, index) => ({ name: `src/file-${index}.txt`, data: '' })));
+  const candidate = artifact('handoff', 'handoff.zip');
+  const stored = await fileStore.importArtifactPath({ artifactId: candidate.id, filePath: file, name: candidate.name,
+    mime: 'application/zip', metadata: candidate });
+  const turns = [turn('turn2', [candidate])];
+  const checkpoints = new LoopCheckpoints({ fileStore,
+    files: { threadHistory: async () => ({ thread, turns, items: [] }) },
+    bridge: { fetchArtifact: async () => stored },
+  });
+  const { checkpoint: policy } = normalizeLoopRules({ checkpoint: { enabled: true } });
+  const unrestricted = await checkpoints.select(thread.id, policy, { retain: true });
+  assert.equal(unrestricted.state, 'matched', unrestricted.message);
+  assert.equal(unrestricted.file.sha256, stored.sha256);
+  assert.match(unrestricted.progressDigest, /^zip:[0-9a-f]{64}$/);
+  const { checkpoint: strictPolicy } = normalizeLoopRules({ checkpoint: { enabled: true, checkArchiveLimits: true } });
+  const limited = await checkpoints.select(thread.id, strictPolicy, { retain: true });
+  assert.equal(limited.state, 'invalid');
+  assert.equal(limited.code, 'ZIP_ENTRY_LIMIT_EXCEEDED');
+  assert.equal(limited.message, `The ZIP contains ${(limit + 1).toLocaleString('en-US')} entries. The limit is ${limit.toLocaleString('en-US')} entries.`);
 });
 
 test('file library lists the composer project and pins selections to the listed file and history', async t => {

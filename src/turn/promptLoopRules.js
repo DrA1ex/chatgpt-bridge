@@ -45,6 +45,7 @@ export function normalizeLoopRules(value, legacyMaxIterations) {
     selector: selection,
     filename: selection === 'sole' ? '' : shortText(policy.checkpoint?.filename, 180, 'Checkpoint filename or pattern'),
     every: integer(policy.checkpoint?.every, 0, 0, 500, 'Checkpoint interval'),
+    checkArchiveLimits: policy.checkpoint?.checkArchiveLimits === true,
   };
   const contextLimitAction = choice(policy.contextLimitAction, ['stop', 'rollover'], 'stop', 'context limit action');
   const maxRollovers = integer(policy.rollover?.max, 1, 0, 5, 'Rollover limit');

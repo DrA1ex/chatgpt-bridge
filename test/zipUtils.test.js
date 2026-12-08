@@ -80,6 +80,19 @@ test('validateZipFile accepts a simple safe zip and returns a manifest', async (
   assert.match(result.sha256, /^[a-f0-9]{64}$/);
 });
 
+test('ZIP size limit errors report the total declared size and the configured limit', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-zip-size-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'project.zip');
+  await fs.writeFile(file, makeTinyZip([
+    { name: 'first.txt', content: '12345' }, { name: 'second.txt', content: '6789' }, { name: 'third.txt', content: 'abc' },
+  ]));
+  await assert.rejects(validateZipFile(file, { maxUncompressedSize: 8 }), {
+    code: 'ZIP_UNCOMPRESSED_LIMIT_EXCEEDED',
+    message: 'The ZIP declares 12 bytes of unpacked data. The limit is 8 bytes.',
+  });
+});
+
 test('validateZipFile rejects path traversal entries', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-zip-'));
   const file = path.join(dir, 'bad.zip');

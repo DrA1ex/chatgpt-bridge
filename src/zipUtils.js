@@ -5,6 +5,13 @@ import zlib from 'node:zlib';
 import { crc32 } from './zipWriter.js';
 import { resolveSafeDescendant } from './pathSafety.js';
 
+const MIB = 1024 * 1024;
+
+function formatZipSize(bytes) {
+  return bytes < MIB ? `${bytes.toLocaleString('en-US')} bytes`
+    : `${(bytes / MIB).toLocaleString('en-US', { maximumFractionDigits: 2 })} MiB (${bytes.toLocaleString('en-US')} bytes)`;
+}
+
 function readUInt32LE(buffer, offset) {
   if (offset < 0 || offset + 4 > buffer.length) return 0;
   return buffer.readUInt32LE(offset);
@@ -58,7 +65,12 @@ function parseZipBuffer(buffer, options = {}) {
   const entryCount = readUInt16LE(buffer, eocdOffset + 10);
   const centralDirSize = readUInt32LE(buffer, eocdOffset + 12);
   const centralDirOffset = readUInt32LE(buffer, eocdOffset + 16);
-  if (!entryCount || entryCount > maxEntries) throw new Error(`ZIP_VALIDATION_FAILED: invalid entry count ${entryCount}`);
+  if (!entryCount) throw new Error('ZIP_VALIDATION_FAILED: the ZIP has no entries');
+  if (entryCount > maxEntries) {
+    throw Object.assign(new Error(`The ZIP contains ${entryCount.toLocaleString('en-US')} entries. The limit is ${maxEntries.toLocaleString('en-US')} entries.`), {
+      code: 'ZIP_ENTRY_LIMIT_EXCEEDED',
+    });
+  }
   if (centralDirOffset + centralDirSize > buffer.length) throw new Error('ZIP_VALIDATION_FAILED: central directory is outside the file');
 
   const files = [];
@@ -92,7 +104,6 @@ function parseZipBuffer(buffer, options = {}) {
 
     const isDir = name.endsWith('/');
     totalUncompressed += uncompressedSize;
-    if (totalUncompressed > maxUncompressedSize) throw new Error('ZIP_VALIDATION_FAILED: uncompressed size limit exceeded');
     files.push({
       path: name,
       directory: isDir,
@@ -105,6 +116,11 @@ function parseZipBuffer(buffer, options = {}) {
     offset = nameEnd + extraLength + commentLength;
   }
 
+  if (totalUncompressed > maxUncompressedSize) {
+    throw Object.assign(new Error(`The ZIP declares ${formatZipSize(totalUncompressed)} of unpacked data. The limit is ${formatZipSize(maxUncompressedSize)}.`), {
+      code: 'ZIP_UNCOMPRESSED_LIMIT_EXCEEDED',
+    });
+  }
   return { files, totalUncompressedSize: totalUncompressed };
 }
 

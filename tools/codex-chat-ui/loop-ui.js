@@ -28,17 +28,17 @@ export const LOOP_PRESETS = {
   simple: {
     maxIterations: 25, maxErrors: 1, maxNoProgress: 0, maxMinutes: 60, contextLimitAction: 'stop',
     rollover: { max: 1, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
-    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0 }, signals: [],
+    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false }, signals: [],
   },
   rollover: {
     maxIterations: 50, maxErrors: 1, maxNoProgress: 0, maxMinutes: 120, contextLimitAction: 'rollover',
     rollover: { max: 2, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
-    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0 }, signals: [],
+    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false }, signals: [],
   },
   deliverable: {
     maxIterations: 50, maxErrors: 1, maxNoProgress: 5, maxMinutes: 120, contextLimitAction: 'rollover',
     rollover: { max: 3, unlimited: false, openerMode: 'original', template: '', checkpoint: 'optional' },
-    checkpoint: { enabled: true, selector: 'sole', filename: '', every: 0 }, signals: [],
+    checkpoint: { enabled: true, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false }, signals: [],
   },
 };
 
@@ -260,12 +260,13 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   }
 
   function readCheckpoint() {
-    if (!$('loopCheckpointEnabled').checked) return { enabled: false, selector: 'sole', filename: '', every: 0 };
+    if (!$('loopCheckpointEnabled').checked) return { enabled: false, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false };
     return {
       enabled: true,
       selector: $('loopCheckpointSelector').value,
       filename: $('loopCheckpointFilename').value,
       every: $('loopCheckpointEveryOff').checked ? 0 : $('loopCheckpointEvery').valueAsNumber,
+      checkArchiveLimits: $('loopCheckpointArchiveLimits').checked,
     };
   }
 
@@ -482,6 +483,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopOpenerTemplate').value = source.rollover?.template ?? '';
     $('loopRolloverCheckpoint').value = source.rollover?.checkpoint ?? 'none';
     $('loopCheckpointEnabled').checked = source.checkpoint?.enabled ?? false;
+    $('loopCheckpointArchiveLimits').checked = source.checkpoint?.checkArchiveLimits === true;
     $('loopCheckpointSelector').value = source.checkpoint?.selector ?? 'sole';
     $('loopCheckpointFilename').value = source.checkpoint?.filename ?? '';
     const cpEveryOff = !source.checkpoint?.every;
@@ -1172,10 +1174,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   $('loopTestCheckpoint').addEventListener('click', () => perform(async stillOpen => {
     const threadId = $('loopCheckpointThread').value;
     if (!threadId) throw new Error('Select an existing chat.');
-    const { checkpoint } = await rpc('loop/checkpoint/preview', {
-      threadId, checkpoint: readCheckpoint(), sourceClientId: getContext().sourceClientId, verify: true,
-    });
-    if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint), checkpoint?.state === 'invalid');
+    const { checkpoint } = await rpc('loop/checkpoint/preview', { threadId, checkpoint: readCheckpoint() });
+    if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint));
   }));
   function setAllLibrarySelected(checked) {
     const request = libraryRequest;
