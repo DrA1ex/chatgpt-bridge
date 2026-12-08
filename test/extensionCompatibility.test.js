@@ -85,15 +85,15 @@ test('candidate package and extension versions match the release compatibility p
   const content = await fs.readFile(path.join(root, 'content.js'), 'utf8');
   const contentVersion = content.match(/CONTENT_SCRIPT_VERSION = '([^']+)'/)?.[1] || '';
 
-  assert.equal(packageMetadata.version, '6.6.0');
+  assert.equal(packageMetadata.version, '6.6.1');
   assert.equal(packageLock.version, packageMetadata.version);
   assert.equal(packageLock.packages[''].version, packageMetadata.version);
   assert.equal(EXTENSION_COMPATIBILITY.minExtensionVersion, '2.9.7');
-  assert.equal(EXTENSION_COMPATIBILITY.recommendedExtensionVersion, '2.9.13');
+  assert.equal(EXTENSION_COMPATIBILITY.recommendedExtensionVersion, '2.9.14');
   assert.equal(EXTENSION_COMPATIBILITY.minContentVersion, '4.9.7');
-  assert.equal(manifest.version, '2.9.13');
+  assert.equal(manifest.version, '2.9.14');
   assert.equal(manifest.version_name, manifest.version);
-  assert.equal(contentVersion, '4.9.13');
+  assert.equal(contentVersion, '4.9.14');
   assert.equal(manifest.version, EXTENSION_COMPATIBILITY.recommendedExtensionVersion);
   for (const [extensionVersion, clientVersion] of [[manifest.version, contentVersion], ['2.9.7', '4.9.7']]) {
     assert.equal(evaluateExtensionCompatibility({ runtime: 'extension', extensionProtocolVersion: 5, extensionVersion, clientVersion }).compatible, true);
