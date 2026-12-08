@@ -1,14 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncMutex } from '../mutex.js';
 import { log } from '../logger.js';
-import { evaluateLoopTurn, loopDeadline, loopPrompt, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
+import { CONVERSATION_LIMIT, evaluateLoopTurn, loopDeadline, loopPrompt, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 
 export { hasCompletionMarker, loopPrompt } from './promptLoopRules.js';
 
 const TERMINAL = new Set(['completed', 'completed_without_artifact', 'failed', 'cancelled', 'interrupted']);
 const TERMINAL_EVENTS = new Set([...TERMINAL].map(status => 'turn/' + status));
-const concreteSession = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) && value !== 'new';
 const continuation = 'Continue the original task using the plan and results already recorded in this conversation.';
 
 function checkpointRolloverBlock(mode, checkpoint) {
@@ -198,7 +198,7 @@ export class PromptLoopController {
         ? await this.turnManager.getThread(requestedThread)
         : await this.turnManager.createThread({ title: params.title, cwd: params.cwd });
       if (!thread || thread.archived) throw new Error('Choose an active thread before starting a loop');
-      const sessionId = concreteSession(thread.sessionId) ? thread.sessionId : '';
+      const sessionId = isConcreteChatSessionId(thread.sessionId) ? thread.sessionId : '';
       if ((sessionId && params.newSession) || (params.sessionPolicy && params.sessionPolicy !== 'reuse')
         || (params.sessionId && params.sessionId !== sessionId)) throw new Error('Loop must reuse the selected conversation');
       if ([...this.#loops.values()].some(loop => loop.status === 'running'
@@ -249,7 +249,7 @@ export class PromptLoopController {
     signal.throwIfAborted();
     const thread = await this.turnManager.getThread(loop.currentThreadId);
     signal.throwIfAborted();
-    if (!thread || thread.archived || (concreteSession(thread.sessionId) ? thread.sessionId : '') !== loop.sessionId) {
+    if (!thread || thread.archived || (isConcreteChatSessionId(thread.sessionId) ? thread.sessionId : '') !== loop.sessionId) {
       throw new Error('Loop conversation changed or was archived');
     }
     if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
@@ -266,7 +266,8 @@ export class PromptLoopController {
     signal.throwIfAborted();
     const binding = loop.sourceClientId ? {
       sourceClientId: loop.sourceClientId, sessionId: loop.sessionId,
-      ...(attempt.rollover ? { launchToken: loop.pendingRollover.launchToken, browserTabId: loop.pendingRollover.target.browserTabId } : {}),
+      ...(attempt.rollover ? { launchToken: loop.pendingRollover.launchToken, browserTabId: loop.pendingRollover.target.browserTabId,
+        previousSessionIds: loop.chats.slice(0, -1).map(chat => chat.sessionId) } : {}),
     } : undefined;
     const { turn } = await this.turnManager.startTurn({
       ...loop.params, threadId: loop.currentThreadId, sessionId: loop.sessionId, sourceClientId: loop.sourceClientId,
@@ -333,16 +334,18 @@ export class PromptLoopController {
       loop.errors++;
     }
     if (loop.status !== 'running') return;
-    const decision = evaluateLoopTurn({ ...loop, turn, answer });
-    if (turn.status === 'completed' && (loop.attempt.rollover || !loop.sessionId
-      || (turn.output?.response?.session?.id || turn.output?.sessionId))) {
-      await this.#bindConversation(loop, turn, decision);
+    let decision = evaluateLoopTurn({ ...loop, turn, answer });
+    const limit = turn.status === 'failed' && turn.error?.code === CONVERSATION_LIMIT;
+    const hasCompletedBinding = turn.status === 'completed' && (loop.attempt.rollover || !loop.sessionId
+      || (turn.output?.response?.session?.id || turn.output?.sessionId));
+    const bound = (limit || hasCompletedBinding) && await this.#bindConversation(loop, turn, decision, { limit });
+    if (bound) {
       if (loop.attempt.rollover) {
         loop.pendingRollover = null;
-        // The new conversation has now been proven. Future ordinary
-        // continuations bind to its concrete session on the same tab.
         loop.attempt.rollover = false;
       }
+    } else if (limit && decision.action === 'rollover') {
+      decision = { ...decision, action: 'blocked', reason: 'Could not verify the conversation named by the ChatGPT length alert' };
     }
     if (loop.status !== 'running') return;
     loop.decision = decision;
@@ -350,7 +353,7 @@ export class PromptLoopController {
       threadId: loop.currentThreadId, sessionId: loop.sessionId, turnStatus: turn.status, ...decision });
     if (decision.action === 'complete') return this.#finish(loop, 'completed', decision.reason);
     if (['blocked', 'failed', 'stopped', 'limit'].includes(decision.action)) return this.#finish(loop, decision.action, decision.reason);
-    await this.#bindConversation(loop, turn, decision);
+    if (!bound) await this.#bindConversation(loop, turn, decision);
     if (decision.action === 'rollover') return this.#rollover(loop);
     if (decision.action === 'checkpoint') await this.#snapshot(loop, 'Signal');
     if (loop.status !== 'running') return;
@@ -362,24 +365,28 @@ export class PromptLoopController {
     await this.#publish(loop);
   }
 
-  async #bindConversation(loop, turn, decision) {
+  async #bindConversation(loop, turn, decision, { limit = false } = {}) {
     const thread = await this.turnManager.getThread(loop.currentThreadId);
     loop.abort.signal.throwIfAborted();
     const failureSource = turn.error?.extra?.conversationLimit;
-    const observed = turn.output?.response?.session?.id || turn.output?.sessionId || failureSource?.sessionId;
-    const source = turn.output?.response?.sourceClientId || turn.output?.sourceClientId || failureSource?.sourceClientId || loop.sourceClientId;
+    const observed = limit ? failureSource?.sessionId : turn.output?.response?.session?.id || turn.output?.sessionId;
+    const source = limit ? failureSource?.sourceClientId : turn.output?.response?.sourceClientId || turn.output?.sourceClientId || loop.sourceClientId;
     const sessionId = loop.sessionId || observed || thread?.sessionId;
+    if (limit && (!failureSource?.sessionId || !failureSource?.sourceClientId)) return false;
     if (decision.action === 'retry' && !loop.sessionId && !sessionId) return;
-    if (!concreteSession(sessionId) || thread?.sessionId !== sessionId || (observed && observed !== sessionId)
+    if (!isConcreteChatSessionId(sessionId) || thread?.archived || thread?.sessionId !== sessionId || (observed && observed !== sessionId)
       || (loop.sourceClientId && source !== loop.sourceClientId)) {
+      if (limit) return false;
       throw new Error('Could not verify the ChatGPT conversation for the next iteration');
     }
-    if (loop.attempt.rollover && (!observed || observed === loop.chats.at(-2)?.sessionId || !source)) {
+    if (loop.attempt.rollover && (!observed || !source || loop.chats.slice(0, -1).some(chat => chat.sessionId === observed))) {
+      if (limit) return false;
       throw new Error('Could not verify delivery into the new ChatGPT conversation');
     }
     loop.sessionId = sessionId;
     loop.sourceClientId = source;
     loop.chats.at(-1).sessionId = sessionId;
+    return true;
   }
 
   async #checkProgress(loop, turn, save) {

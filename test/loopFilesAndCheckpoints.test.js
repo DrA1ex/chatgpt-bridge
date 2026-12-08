@@ -198,6 +198,48 @@ test('typed context limit rolls exactly once with the original attachments and t
   assert.equal(manager.sends.length, 2);
 });
 
+test('a proved length alert on the replacement opener retains its chat and respects the rollover ceiling', async () => {
+  const manager = new Manager();
+  let opens = 0;
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5, rollover: {
+    async open() { opens++; return { sourceClientId: 'replacement-tab', browserTabId: 31 }; },
+  } });
+  await controller.start({ threadId: 'target', message: 'Original task', sourceClientId: 'source', rules: {
+    contextLimitAction: 'rollover', rollover: { max: 1, checkpoint: 'none' },
+  } });
+  manager.finish(limit);
+  await until(() => manager.sends.length === 2);
+  const { input, options } = manager.sends[1];
+  assert.deepEqual(options.loopBinding.previousSessionIds, ['original']);
+  manager.threads.get(input.threadId).sessionId = 'replacement-chat';
+  manager.finish({ status: 'failed', error: { ...limit.error,
+    extra: { conversationLimit: { sessionId: 'replacement-chat', sourceClientId: 'replacement-tab' } },
+  } });
+  const run = await until(() => controller.get('target').status === 'blocked' && controller.get('target'));
+  assert.equal(run.decision.rule, 'Rollover limit');
+  assert.equal(run.pendingRollover, undefined);
+  assert.deepEqual(run.chats.map(chat => chat.sessionId), ['original', 'replacement-chat']);
+  assert.equal(run.history.at(-1).sessionId, 'replacement-chat');
+  assert.equal(run.history.at(-1).errorCode, 'CHATGPT_CONVERSATION_LIMIT');
+  assert.equal(opens, 1);
+});
+
+test('a typed limit with the wrong source cannot open a replacement tab', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5, rollover: {
+    async open() { assert.fail('Unexpected replacement tab for a mismatched source'); },
+  } });
+  await controller.start({ threadId: 'target', message: 'Original task', sourceClientId: 'source', rules: { contextLimitAction: 'rollover' } });
+  manager.finish({ status: 'failed', error: { ...limit.error,
+    extra: { conversationLimit: { sessionId: 'original', sourceClientId: 'wrong-tab' } },
+  } });
+  const run = await until(() => controller.get('target').status === 'blocked' && controller.get('target'));
+  assert.match(run.reason, /Could not verify the conversation/);
+  assert.equal(run.history.at(-1).errorCode, 'CHATGPT_CONVERSATION_LIMIT');
+  assert.equal(run.rollovers, 0);
+  assert.equal(manager.sends.length, 1);
+});
+
 test('required missing checkpoint, ambiguous open and stop during open cannot produce a second write', async () => {
   for (const boundary of ['checkpoint', 'open', 'cancel']) {
     const manager = new Manager();

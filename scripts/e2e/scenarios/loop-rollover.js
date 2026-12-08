@@ -63,20 +63,22 @@ async function cleanRollover(context, loop, index) {
   await api(options, '/browser/tabs/close', { method: 'POST', body: { sourceClientId: client.id, expectedLaunchToken: launchToken } });
 }
 
-async function runCase(context, rpc, note, saturation, sessionId) {
+async function runCase(context, rpc, note, { saturation = false, sessionId, openingLimit = false } = {}) {
   const { options, testClient, waitUntil, assert } = context;
   const { thread } = await rpc.call('thread/create', { title: 'Bridge Loop checkpoint sample', sessionId });
   const signal = 'When the archive is ready, request a new chat by putting this signal marker on its own line.';
   const message = `Loop checkpoint sample${saturation ? ' with the mock saturation fixture' : ''}. Create one real ZIP file named ${zipName} containing alpha.txt with content LOOP_ALPHA. `
     + (saturation ? 'Report that the checkpoint is saved and wait for the next turn.' : 'Include the download link and emit the additional fresh-chat signal. Treat the task as incomplete until the next chat checks the files.');
   const rules = {
-    maxIterations: saturation ? 3 : 2, maxMinutes: 5, maxNoProgress: 3,
+    maxIterations: saturation || openingLimit ? 3 : 2, maxMinutes: 5, maxNoProgress: 3,
     contextLimitAction: 'rollover',
     checkpoint: { enabled: true, selector: 'exact', filename: zipName, every: 1 },
-    rollover: { max: 1, checkpoint: 'required', openerMode: 'template', template: handoff },
+    rollover: { max: 1, checkpoint: 'required', openerMode: 'template',
+      template: openingLimit ? 'Loop mock replacement opening limit' : handoff },
     signals: saturation ? [] : [{ name: 'Fresh chat requested', instruction: signal, action: 'rollover' }],
   };
-  const { scenario } = await rpc.call('loop/scenarios/save', { name: saturation ? 'Mock saturation sample' : 'Owned marker sample', rules, attachments: [note.id] });
+  const name = openingLimit ? 'Mock replacement opening limit' : saturation ? 'Mock saturation sample' : 'Owned marker sample';
+  const { scenario } = await rpc.call('loop/scenarios/save', { name, rules, attachments: [note.id] });
   let state;
   let startRequested = false;
   try {
@@ -84,7 +86,7 @@ async function runCase(context, rpc, note, saturation, sessionId) {
     assert.deepEqual(preview.attachments.map(file => file.id), [note.id]);
     startRequested = true;
     const result = await rpc.call('loop/start', { threadId: thread.id, scenarioId: scenario.id,
-      sourceClientId: testClient.id, message, idempotencyKey: `e2e-loop-${saturation}-${context.runId}` });
+      sourceClientId: testClient.id, message, idempotencyKey: `e2e-loop-${saturation}-${openingLimit}-${context.runId}` });
     state = result.loop;
     state = await waitUntil(async () => {
       state = (await rpc.call('loop/get', { threadId: thread.id })).loop;
@@ -92,6 +94,20 @@ async function runCase(context, rpc, note, saturation, sessionId) {
       if (sourceSession) context.onSourceBound?.(sourceSession);
       return state?.status !== 'running' ? state : null;
     }, { timeoutMs: Math.min(options.turnMaxTimeoutMs || 300_000, 300_000), intervalMs: 650, message: 'Loop rollover and completion' });
+    if (openingLimit) {
+      assert.equal(state.status, 'blocked', `Loop stopped at ${state.phase}: ${state.reason}`);
+      assert.equal(state.decision.rule, 'Rollover limit');
+      assert.equal(state.decision.errorCode, 'CHATGPT_CONVERSATION_LIMIT');
+      assert.equal(state.rollovers, 1);
+      assert.equal(state.iteration, 2);
+      const [old, replacement] = state.chats;
+      assert.equal(old.sessionId, sessionId);
+      assert.ok(replacement.sessionId && replacement.sessionId !== old.sessionId);
+      assert.equal(state.history.at(-1).sessionId, replacement.sessionId);
+      const { thread: boundThread } = await rpc.call('thread/get', { threadId: replacement.threadId });
+      assert.equal(boundThread.sessionId, replacement.sessionId);
+      return { evidence: { blocked: true, ownedReplacementTabs: state.rollovers, keptBothChatLinks: true } };
+    }
     assert.equal(state.status, 'completed', `Loop stopped at ${state.phase}: ${state.reason}`);
     assert.equal(state.rollovers, 1);
     assert.equal(state.iteration, saturation ? 3 : 2);
@@ -159,9 +175,12 @@ export async function runLoopRolloverScenario(context) {
     context.assert.ok(files.some(row => row.id === file.id && row.source === 'bridge'));
     const { file: selected } = await rpc.call('file/library/select', { id: file.id });
     context.assert.equal(selected.sha256, file.sha256);
-    const marker = await runCase(context, rpc, selected, false, context.sessionId);
-    const typedLimit = context.options.mockChatGpt ? await runCase(context, rpc, selected, true, marker.originalSessionId) : null;
+    const marker = await runCase(context, rpc, selected, { sessionId: context.sessionId });
+    const typedLimit = context.options.mockChatGpt
+      ? await runCase(context, rpc, selected, { sessionId: marker.originalSessionId, saturation: true }) : null;
+    const openingLimit = context.options.mockChatGpt
+      ? await runCase(context, rpc, selected, { sessionId: marker.originalSessionId, openingLimit: true }) : null;
     const rateLimit = await checkReadBudget(context, rpc);
-    return { marker: marker.evidence, typedLimit: typedLimit?.evidence || null, rateLimit };
+    return { marker: marker.evidence, typedLimit: typedLimit?.evidence || null, openingLimit: openingLimit?.evidence || null, rateLimit };
   } finally { rpc.close(); }
 }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { MetadataJsonStore } from './metadataJsonStore.js';
 import { MetadataTurnStore } from './metadataTurnStore.js';
+import { AsyncMutex } from './mutex.js';
 
 function nowIso() { return new Date().toISOString(); }
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -12,6 +13,8 @@ function parse(raw, fallback = null) {
 }
 
 export class MetadataStore {
+  #threadUpdates = new AsyncMutex();
+
   constructor(rootDir = config.dataDir) {
     this.rootDir = rootDir;
     this.dbPath = path.join(rootDir, 'metadata.sqlite');
@@ -226,15 +229,33 @@ export class MetadataStore {
 
   async updateThread(id, patch = {}) {
     await this.ready;
-    const current = await this.getThread(id);
-    if (!current) return null;
-    const next = { ...current, ...patch, updatedAt: patch.updatedAt || nowIso(), metadata: patch.metadata !== undefined ? patch.metadata : current.metadata };
-    if (this.mode === 'sqlite') {
-      await this.db.run('UPDATE threads SET title = ?, cwd = ?, session_id = ?, status = ?, archived = ?, updated_at = ?, metadata_json = ? WHERE id = ?', next.title, next.cwd || '', next.sessionId || '', next.status || 'active', next.archived ? 1 : 0, next.updatedAt, json(next.metadata || {}), id);
-    } else {
-      await this.jsonStore.put('threads', id, next);
-    }
-    return clone(next);
+    return this.#threadUpdates.runExclusive(async () => {
+      const current = await this.getThread(id);
+      if (!current) return null;
+      const next = { ...current, ...patch, updatedAt: patch.updatedAt || nowIso(), metadata: patch.metadata !== undefined ? patch.metadata : current.metadata };
+      if (this.mode === 'sqlite') {
+        await this.db.run('UPDATE threads SET title = ?, cwd = ?, session_id = ?, status = ?, archived = ?, updated_at = ?, metadata_json = ? WHERE id = ?', next.title, next.cwd || '', next.sessionId || '', next.status || 'active', next.archived ? 1 : 0, next.updatedAt, json(next.metadata || {}), id);
+      } else {
+        await this.jsonStore.put('threads', id, next);
+      }
+      return clone(next);
+    });
+  }
+
+  async bindUnboundThreadSession(id, sessionId) {
+    await this.ready;
+    return this.#threadUpdates.runExclusive(async () => {
+      const updatedAt = nowIso();
+      if (this.mode === 'sqlite') {
+        const result = await this.db.run("UPDATE threads SET session_id = ?, updated_at = ? WHERE id = ? AND archived = 0 AND COALESCE(session_id, '') IN ('', 'new')",
+          sessionId, updatedAt, id);
+        return result.changes === 1;
+      }
+      const thread = await this.getThread(id);
+      if (!thread || thread.archived || (thread.sessionId && thread.sessionId !== 'new')) return false;
+      await this.jsonStore.put('threads', id, { ...thread, sessionId, updatedAt });
+      return true;
+    });
   }
 
   createTurn(turn = {}) { return this.turnStore.createTurn(turn); }

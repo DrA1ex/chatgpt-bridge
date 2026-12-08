@@ -5,6 +5,10 @@ export const BROWSER_LAUNCH_HASH_KEY = 'chatgpt-bridge-launch';
 export const BROWSER_LAUNCH_SERVER_HASH_KEY = 'chatgpt-bridge-server';
 export const BROWSER_LAUNCH_TOKEN_RE = /^bridge-[a-z0-9][a-z0-9_-]{7,127}$/i;
 
+export function isConcreteChatSessionId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) && value !== 'new';
+}
+
 export function safeChatGptUrl(value = 'https://chatgpt.com/') {
   const parsed = new URL(String(value || 'https://chatgpt.com/'));
   if (!CHATGPT_ORIGINS.has(parsed.origin.toLowerCase()) || parsed.username || parsed.password) {

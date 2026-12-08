@@ -102,6 +102,7 @@ async function responseForPrompt(prompt, context = {}) {
   if (source.startsWith('Continue the original task') && context.previousAssistant === 'Loop saturation sample saved.') {
     return { conversationLimit: true };
   }
+  if (source.startsWith('Loop mock replacement opening limit')) return { conversationLimit: true };
   if (source.startsWith('Loop checkpoint handoff')) {
     const names = new Set(context.attachments.map(item => item.name));
     if (!names.has('bridge-loop-note.txt') || !names.has('bridge-loop-checkpoint.zip')) return { answer: 'The exact handoff files are missing.' };

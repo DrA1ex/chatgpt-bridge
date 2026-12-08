@@ -14,6 +14,7 @@ import {
   publicThread,
   publicTurn,
   publishResponseSources,
+  persistTurnFailure,
   textFromInput,
   TurnItemWrites,
 } from './turn/turnManagerSupport.js';
@@ -473,13 +474,8 @@ export class TurnManager extends EventEmitter {
       } else if (normalPipelineStarted) {
         await this.#record(turnId, 'normal.pipeline.failed', { message: err.message || String(err), code: err.code || '', recoverable: true });
       }
-      const code = err.name === 'AbortError' ? 'TURN_INTERRUPTED' : err.code || 'TURN_FAILED';
-      const status = code === 'TURN_INTERRUPTED' ? 'interrupted' : 'failed';
-      if (controller.signal.aborted && ['cancelled', 'interrupted'].includes((await this.getTurn(turnId))?.status)) return;
-      const error = { code, message: err.message || String(err), recoverable: status !== 'interrupted',
-        ...(err.extra ? { extra: err.extra } : {}), ...(err.delivery ? { delivery: err.delivery } : {}) };
-      const updated = await this.metadataStore.updateTurn(turnId, { status, completedAt: nowIso(), error });
-      await this.#record(turnId, status === 'interrupted' ? 'turn/interrupted' : 'turn/failed', { turn: updated, error });
+      await persistTurnFailure({ metadataStore: this.metadataStore, turn, cause: err, runtimeOptions, signal: controller.signal,
+        record: (type, data) => this.#record(turnId, type, data) });
     } finally {
       this.#clearTurnRuntime(turnId, controller);
     }

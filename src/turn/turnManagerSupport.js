@@ -1,4 +1,7 @@
 import { makeRequestId } from '../protocol.js';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
+import { RequestTerminalCode } from '../bridge/state/requestEvents.js';
+import { CONVERSATION_LIMIT } from './promptLoopRules.js';
 
 export function nowIso() { return new Date().toISOString(); }
 export function clean(value) { return typeof value === 'string' ? value.trim() : ''; }
@@ -33,6 +36,29 @@ export function publicThread(thread) {
   return { ...thread, metadata };
 }
 export function publicTurn(turn) { return turn ? { ...turn } : null; }
+
+export async function persistTurnFailure({ metadataStore, turn, cause, runtimeOptions, signal, record }) {
+  const code = cause?.name === 'AbortError' ? 'TURN_INTERRUPTED' : cause?.code || 'TURN_FAILED';
+  const status = code === 'TURN_INTERRUPTED' ? 'interrupted' : 'failed';
+  const error = { code, message: cause?.message || String(cause), recoverable: status !== 'interrupted',
+    ...(cause?.extra ? { extra: cause.extra } : {}), ...(cause?.delivery ? { delivery: cause.delivery } : {}) };
+  const limit = error.extra?.conversationLimit;
+  const input = turn.input;
+  if (code === CONVERSATION_LIMIT && cause.canonicalTerminal?.code === RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT
+    && input?.metadata?.promptLoopId && runtimeOptions.signal && !signal.aborted
+    && ['new', 'new_per_turn'].includes(input.sessionPolicy) && !isConcreteChatSessionId(input.sessionId)
+    && limit?.sourceClientId && (!input.sourceClientId || input.sourceClientId === limit.sourceClientId)
+    && isConcreteChatSessionId(limit.sessionId) && !runtimeOptions.loopBinding?.previousSessionIds?.includes(limit.sessionId)) {
+    // The reducer requires exact submitted-turn evidence before raising this alert.
+    try { await metadataStore.bindUnboundThreadSession(turn.threadId, limit.sessionId); }
+    catch (bindingError) {
+      error.extra = { ...error.extra, conversationLimit: { ...limit, bindingError: bindingError.message || String(bindingError) } };
+    }
+  }
+  if (signal.aborted && ['cancelled', 'interrupted'].includes((await metadataStore.getTurn(turn.id))?.status)) return;
+  const updated = await metadataStore.updateTurn(turn.id, { status, completedAt: nowIso(), error });
+  await record(status === 'interrupted' ? 'turn/interrupted' : 'turn/failed', { turn: updated, error });
+}
 
 export class TurnItemWrites {
   #pending = new Set();

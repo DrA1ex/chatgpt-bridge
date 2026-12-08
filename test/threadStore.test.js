@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { MetadataStore } from '../src/metadataStore.js';
 import { TurnManager } from '../src/turnManager.js';
 import { CodexRpcServer } from '../src/codexRpcServer.js';
+import { RequestTerminalCode } from '../src/bridge/state/requestEvents.js';
 
 async function waitForTurnStatus(manager, turnId, expectedStatus = 'completed', { timeoutMs = 1500, intervalMs = 25 } = {}) {
   const startedAt = Date.now();
@@ -32,6 +33,42 @@ function fakeBridge() {
     async fetchArtifact() { throw new Error('not used'); },
   };
 }
+
+test('only a canonical limit from the expected new Loop source binds an unbound thread', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-limit-binding-'));
+  const metadataStore = new MetadataStore(root);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  let evidence;
+  const manager = new TurnManager({ metadataStore, bridge: { async sendRequest() {
+    if (evidence.concurrentSession) await metadataStore.updateThread(evidence.threadId, { sessionId: evidence.concurrentSession });
+    throw Object.assign(new Error('ChatGPT reached the conversation length limit'), {
+      code: 'CHATGPT_CONVERSATION_LIMIT', canonicalTerminal: { code: evidence.terminal },
+      extra: { conversationLimit: { sessionId: evidence.sessionId, sourceClientId: evidence.sourceClientId } },
+    });
+  } } });
+  for (const [changes, expected] of [
+    [{}, 'new-conversation'],
+    [{ sourceClientId: 'other-tab' }, ''],
+    [{ sessionId: 'already-used' }, ''],
+    [{ terminal: 'effect_failed' }, ''],
+    [{ concurrentSession: 'bound-elsewhere' }, 'bound-elsewhere'],
+  ]) {
+    const thread = await manager.createThread({ title: 'Rollover source' });
+    evidence = { threadId: thread.id, sourceClientId: 'owned-tab', sessionId: 'new-conversation',
+      terminal: RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT, ...changes };
+    const { turn } = await manager.startTurn({ threadId: thread.id, message: 'A new Loop message', newSession: true,
+      sourceClientId: 'owned-tab', metadata: { promptLoopId: 'test-loop' } }, {
+      signal: new AbortController().signal,
+      loopBinding: { sourceClientId: 'owned-tab', previousSessionIds: ['already-used'] },
+    });
+    const failed = await waitForTurnStatus(manager, turn.id, 'failed');
+    assert.equal(failed.error.code, 'CHATGPT_CONVERSATION_LIMIT');
+    assert.equal((await manager.getThread(thread.id)).sessionId, expected);
+  }
+});
 
 test('MetadataStore stores threads, turns, and items', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-meta-'));
@@ -71,6 +108,10 @@ test('JSON metadata updates preserve legacy history without rewriting the snapsh
     store.addTurnEvent('first', { type: 'turn/completed' }),
     store.updateItem('answer', { content: { text: 'Ready' } }),
   ]);
+  assert.deepEqual(await Promise.all([
+    store.bindUnboundThreadSession('original', 'retained-session'),
+    store.bindUnboundThreadSession('original', 'later-session'),
+  ]), [true, false]);
   assert.equal(await fs.readFile(basePath, 'utf8'), base);
 
   const eventsDirectory = path.join(dir, 'metadata-records');
@@ -79,6 +120,7 @@ test('JSON metadata updates preserve legacy history without rewriting the snapsh
   const reopened = new MetadataStore(dir);
   await reopened.ready;
   assert.equal((await reopened.getThread('original')).title, 'Imported chat');
+  assert.equal((await reopened.getThread('original')).sessionId, 'retained-session');
   assert.equal((await reopened.getTurnByIdempotencyKey('submit-1')).id, 'first');
   assert.equal((await reopened.getItem('answer')).content.text, 'Ready');
   assert.deepEqual((await reopened.listTurnEvents('first')).map(event => event.type), ['turn/queued', 'prompt.sent', 'turn/completed']);

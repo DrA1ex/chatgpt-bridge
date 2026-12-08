@@ -14,6 +14,7 @@ export async function writeLoopEvidence(reportDir, report) {
     checkpointSize: count(data.checkpointSize),
   } : null;
   const rate = scenario?.data?.rateLimit;
+  const openingLimit = scenario?.data?.openingLimit;
   const preflight = report.browserPreflight;
   const evidence = {
     runId: report.runId,
@@ -25,6 +26,8 @@ export async function writeLoopEvidence(reportDir, report) {
     scenarioStatus: scenario?.status || 'not_started',
     markerRollover: rollover(scenario?.data?.marker),
     typedLimitRollover: rollover(scenario?.data?.typedLimit),
+    replacementOpeningLimit: openingLimit ? { blocked: openingLimit.blocked === true,
+      ownedReplacementTabs: count(openingLimit.ownedReplacementTabs), keptBothChatLinks: openingLimit.keptBothChatLinks === true } : null,
     readBudget: rate ? { secondLimit: count(rate.secondLimit), queued: rate.queued === true,
       writeBudgetUnchanged: rate.writeBudgetUnchanged === true } : null,
     cleanup: { conversationDeleted: report.cleanup?.deleted === true, tabClosed: report.cleanup?.tabClosed === true,
