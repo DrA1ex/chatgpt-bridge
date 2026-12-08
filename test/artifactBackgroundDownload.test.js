@@ -47,14 +47,19 @@ async function loadArtifactTransfer(overrides = {}) {
   return { ...context.ChatGptArtifactTransfer, ...context.ChatGptArtifactDom };
 }
 
-async function assertExactBrowserDownload({ roleLink = false, resourceRow = false, previewOnly = false, buttonOnly = false, generatedCard = false } = {}) {
+async function assertExactBrowserDownload({ roleLink = false, resourceRow = false, previewOnly = false, buttonOnly = false, generatedCard = false, namedGeneratedLink = false } = {}) {
+  const generated = generatedCard || namedGeneratedLink;
   const parserCore = await loadArtifactParserCore();
   let fileName = 'workflow-fixed.zip';
   let root = {};
-  const generatedUrl = 'https://chatgpt.com/backend-api/estuary/content?fn=bridge-generic-card-qa.csv&sig=EXAMPLE';
+  const generatedName = namedGeneratedLink ? 'checkpoint.zip' : 'bridge-generic-card-qa.csv';
+  const generatedUrl = `https://chatgpt.com/backend-api/estuary/content?fn=${generatedName}&sig=EXAMPLE`;
   const csv = 'name,value\nNorth,14\nSouth,27\n';
+  const expectedBytes = namedGeneratedLink
+    ? Buffer.from('UEsDBBQAAAAAAAAAIQAgMDo2BgAAAAYAAAAJAAAAaGVsbG8udHh0aGVsbG8KUEsBAhQDFAAAAAAAAAAhACAwOjYGAAAABgAAAAkAAAAAAAAAAAAAAIABAAAAAGhlbGxvLnR4dFBLBQYAAAAAAQABADcAAAAtAAAAAAA=', 'base64')
+    : Buffer.from(csv);
   const fileLookups = [];
-  const factory = await loadArtifactTransfer(generatedCard ? {
+  const factory = await loadArtifactTransfer(generated ? {
     ChatGptConversationReconciliation: {
       async readGeneratedFile(messageId, name) {
         fileLookups.push({ messageId, name });
@@ -63,7 +68,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     },
     fetch: async url => {
       assert.equal(url, generatedUrl);
-      return new Response(csv, { headers: { 'content-type': 'text/csv' } });
+      return new Response(expectedBytes, { headers: { 'content-type': namedGeneratedLink ? 'application/zip' : 'text/csv' } });
     },
   } : {});
   if (resourceRow) {
@@ -75,8 +80,12 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     fileName = 'bridge-weather-proof.csv';
     root = parseCapturedHtml(`<section><p><strong>${fileName}</strong></p><span>CSV · 3 rows · Verified</span><button><span>Download</span></button></section>`);
   }
+  if (namedGeneratedLink) {
+    fileName = generatedName;
+    root = parseCapturedHtml(`<section><div data-response-body="message-test"><p><span role="link" aria-label="Download ${fileName}">${fileName}</span></p></div></section>`);
+  }
   if (generatedCard) {
-    fileName = 'bridge-generic-card-qa.csv';
+    fileName = generatedName;
     const fixture = await fs.readFile('test/fixtures/chat-dom/captured/artifact-generated-card/01-final.html', 'utf8');
     root = parseCapturedHtml(fixture);
   }
@@ -102,7 +111,8 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     expectedNames: [fileName],
   });
   let clicks = 0;
-  const action = buttonOnly || generatedCard ? root.querySelector('button') : {
+  const action = namedGeneratedLink ? root.querySelector('[role="link"]')
+    : buttonOnly || generatedCard ? root.querySelector('button') : {
     tagName: roleLink ? 'SPAN' : 'A',
     href: roleLink ? '' : url,
     getAttribute(name) { return { href: this.href, role: actionRole, 'aria-label': actionLabel }[name] ?? null; },
@@ -110,7 +120,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     closest(selector) { return this.matches(selector) ? this : null; },
   };
   action.click = () => {
-    assert.equal(generatedCard, false, 'A verified generated file must be read without clicking its UI button');
+    assert.equal(generated, false, 'A verified generated file must be read without clicking its UI action');
     assert.ok(requests.some((entry) => entry.type === 'bridge.download.capture.activate'));
     assert.equal(resourceRow, false, 'The same-file native download button takes precedence');
     clicks += 1;
@@ -150,7 +160,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     isUsableButton: isVisible,
     isVisible,
   });
-  if (buttonOnly || generatedCard) {
+  if (buttonOnly || generated) {
     assert.equal(artifactDom.artifactFileName(action, root), fileName);
     locator = artifactDom.artifactLocatorMeta(action, root);
   }
@@ -169,7 +179,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     async armPageArtifactCapture() {
       return { captureId: 'page-capture', wait: new Promise(() => {}), cancel() {}, addExpectedNames() {} };
     },
-    artifactFileName(element, scope) { return previewOnly || buttonOnly || generatedCard ? artifactDom.artifactFileName(element, scope) : fileName; },
+    artifactFileName(element, scope) { return previewOnly || buttonOnly || generated ? artifactDom.artifactFileName(element, scope) : fileName; },
     artifactLocatorMeta(element) {
       return previewOnly ? { ...locator, actionAriaLabel: element.getAttribute('aria-label') } : locator;
     },
@@ -200,7 +210,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
       return root;
     },
     getFinalAssistantNode() {
-      if (generatedCard) return root.querySelector('[data-response-body]');
+      if (generated) return root.querySelector('[data-response-body]');
       return roleLink ? finalResponse : null;
     },
     getExtensionPort() { return {}; },
@@ -238,7 +248,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     },
   });
 
-  if (generatedCard) {
+  if (generated) {
     assert.deepEqual(fileLookups, [{ messageId: 'message-test', name: fileName }]);
     assert.deepEqual(requests, []);
     assert.equal(clicks, 0);
@@ -247,7 +257,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     const done = sent.find(entry => entry.type === 'artifact.data.done');
     const encoded = sent.filter(entry => entry.type === 'artifact.data.chunk').map(entry => entry.contentBase64).join('');
     assert.equal(done?.captureSource, 'chatgpt-interpreter-file');
-    assert.equal(Buffer.from(encoded, 'base64').toString('utf8'), csv);
+    assert.deepEqual(Buffer.from(encoded, 'base64'), expectedBytes);
     return;
   }
 
@@ -278,6 +288,9 @@ test('artifact transfer clicks a scoped Download button and imports the exact CS
 
 test('a late-mounted generated Download card retrieves CSV bytes using its final message identity',
   () => assertExactBrowserDownload({ generatedCard: true }));
+
+test('an exact named ChatGPT Download link retrieves its file through the owned assistant message',
+  () => assertExactBrowserDownload({ namedGeneratedLink: true }));
 
 test('artifact transfer resolves a generic ChatGPT ZIP action label without an exposed filename', async () => {
   const factory = await loadArtifactTransfer();

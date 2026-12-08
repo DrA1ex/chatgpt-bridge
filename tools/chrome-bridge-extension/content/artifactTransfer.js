@@ -333,14 +333,19 @@
         });
 
         const action = resolvedAction.element;
-        if (resolvedAction.selection?.exactName && !artifact.nativeResourceRow && action.matches?.('button:not([aria-label])')
-          && /^(?:Download|Скачать)$/i.test(resolvedAction.descriptor?.actionLabel?.trim())) {
+        const fileName = artifact.name || artifact.fileName;
+        const ariaLabel = action.getAttribute?.('aria-label')?.trim();
+        const namedDownload = action.matches?.('button, [role="link"]')
+          && (ariaLabel === `Download ${fileName}` || ariaLabel === `Скачать ${fileName}`);
+        const legacyDownload = action.matches?.('button:not([aria-label])')
+          && /^(?:Download|Скачать)$/i.test(resolvedAction.descriptor?.actionLabel?.trim());
+        if (fileName && resolvedAction.selection?.exactName && !artifact.nativeResourceRow && (namedDownload || legacyDownload)) {
           const currentRoot = artifactSourceRoot(artifact);
           const message = currentRoot ? getFinalAssistantNode?.(currentRoot) : null;
           const messageId = message?.contains?.(action)
             && (message.getAttribute('data-message-id') || message.getAttribute('data-response-body'));
           const generated = messageId && await globalThis.ChatGptConversationReconciliation?.readGeneratedFile(
-            messageId, artifact.name || artifact.fileName, { signal },
+            messageId, fileName, { signal },
           );
           checkFileRateLimit(generated?.rateLimit);
           if (generated) diagnostic('artifact.interpreter_file.lookup', { artifactId: artifact.id, status: generated.status, reason: generated.reason });
