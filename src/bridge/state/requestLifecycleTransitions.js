@@ -16,6 +16,7 @@ import {
   appendDiagnostics,
   applyArtifactUpdate,
   applyObservation,
+  applySourceConnection,
   applySourceData,
   applyTerminalSnapshot,
   terminalResult,
@@ -294,7 +295,7 @@ export function reduceRequestLifecycleTransition(state, event) {
         return {
           state: appendDiagnostics({
             ...withDeadline,
-            source: { ...withDeadline.source, connection: SourceConnection.DISCONNECTED },
+            source: applySourceConnection(withDeadline.source, SourceConnection.DISCONNECTED, event),
           }, [{ code: 'source_heartbeat_deadline_reached', message: String(data.message || 'Source heartbeat deadline reached'), data }]),
           effects: [], deadlines: [], diagnostics: [],
         };

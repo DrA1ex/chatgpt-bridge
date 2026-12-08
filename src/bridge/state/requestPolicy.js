@@ -45,6 +45,7 @@ export function createInitialRequestState(options = {}) {
       leaseId: String(options.leaseId || ''),
       ownerServerInstanceId: String(options.ownerServerInstanceId || ''),
       connection: options.sourceClientId ? SourceConnection.CONNECTED : SourceConnection.UNKNOWN,
+      disconnectedAt: 0,
       conversationId: String(options.conversationId || options.sessionId || ''),
       url: String(options.url || ''),
       observationEpoch: '',

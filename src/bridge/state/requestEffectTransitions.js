@@ -7,7 +7,7 @@ import {
   SourceConnection,
   SubmissionState,
 } from './requestEvents.js';
-import { appendDiagnostics, terminalResult, transitionTime } from './requestTransitions.js';
+import { appendDiagnostics, applySourceConnection, terminalResult, transitionTime } from './requestTransitions.js';
 import { effectDomain, effectSlot, withEffectSlot } from './requestMachineSupport.js';
 
 const EFFECT_EVENTS = new Set([
@@ -155,7 +155,7 @@ export function reduceRequestEffectTransition(state, event) {
       return {
         state: appendDiagnostics({
           ...uncertainState,
-          source: { ...uncertainState.source, connection: SourceConnection.RECONCILING },
+          source: applySourceConnection(uncertainState.source, SourceConnection.RECONCILING, event),
           blocker: RequestBlocker.RECOVERY,
         }, [{
           code: 'browser_effect_uncertain',
@@ -229,7 +229,7 @@ export function reduceRequestEffectTransition(state, event) {
         return {
           state: appendDiagnostics({
             ...reconciledState,
-            source: { ...reconciledState.source, connection: SourceConnection.CONNECTED },
+            source: applySourceConnection(reconciledState.source, SourceConnection.CONNECTED, event),
             blocker: RequestBlocker.NONE,
           }, [{ code: 'browser_effect_reconciled', message: String(data.message || 'Browser effect outcome was proved after reload'), data }]),
           effects: resumePreparation ? [{
@@ -265,7 +265,7 @@ export function reduceRequestEffectTransition(state, event) {
         return {
           state: appendDiagnostics({
             ...reconciledState,
-            source: { ...reconciledState.source, connection: SourceConnection.CONNECTED },
+            source: applySourceConnection(reconciledState.source, SourceConnection.CONNECTED, event),
             blocker: RequestBlocker.NONE,
           }, [{ code: 'browser_effect_proved_not_started', message: String(data.message || 'Browser effect was proved not to have started and will be retried with the same logical identity'), data }]),
           effects: [{

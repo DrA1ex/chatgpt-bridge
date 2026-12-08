@@ -4,10 +4,13 @@ import {
   ArtifactState,
   GenerationState,
   RequestDeadlineKind,
+  RequestEventType,
   RequestLifecycle,
   SourceConnection,
+  createRequestEvent,
 } from '../src/bridge/state/requestEvents.js';
 import { createInitialRequestState } from '../src/bridge/state/requestPolicy.js';
+import { reduceRequestState } from '../src/bridge/state/requestMachine.js';
 import { deadlineIntentsForRequest } from '../src/bridge/deadlines/requestDeadlinePolicy.js';
 
 const options = {
@@ -65,15 +68,29 @@ test('artifact settling uses probe and settle deadlines instead of the request w
   ].sort());
 });
 
-test('disconnected sources receive only a reconnect deadline', () => {
-  const base = state();
-  const intents = deadlineIntentsForRequest({
-    ...base,
-    source: { ...base.source, connection: SourceConnection.DISCONNECTED },
-  }, options);
-  assert.equal(intents.length, 1);
-  assert.equal(intents[0].kind, RequestDeadlineKind.SOURCE_RECONNECT);
-  assert.equal(intents[0].dueAt, 1_200);
+test('a disconnect after a long turn starts a full reconnect window, once per outage', () => {
+  let current = state({ generation: GenerationState.ACTIVE });
+  const update = (type, at, data = {}) => {
+    const outcome = reduceRequestState(current, createRequestEvent(type, current.requestId, data, { occurredAt: at, receivedAt: at }));
+    assert.equal(outcome.accepted, true);
+    current = outcome.state;
+    return deadlineIntentsForRequest(current, options);
+  };
+
+  const [disconnected] = update(RequestEventType.CONNECTION_CHANGED, 10_000, { connected: false });
+  assert.equal(disconnected.kind, RequestDeadlineKind.SOURCE_RECONNECT);
+  assert.equal(disconnected.dueAt, 11_000);
+
+  const repeated = update(RequestEventType.CONNECTION_CHANGED, 10_500, { connected: false });
+  assert.equal(repeated.length, 1);
+  assert.equal(repeated[0].dueAt, disconnected.dueAt);
+
+  const connected = update(RequestEventType.HEARTBEAT, 10_750);
+  assert.equal(connected.some(item => item.kind === RequestDeadlineKind.SOURCE_RECONNECT), false);
+
+  const [nextDisconnect] = update(RequestEventType.DEADLINE_REACHED, 11_250, { kind: RequestDeadlineKind.HARD_LIVENESS });
+  assert.equal(nextDisconnect.kind, RequestDeadlineKind.SOURCE_RECONNECT);
+  assert.equal(nextDisconnect.dueAt, 12_250);
 });
 
 test('either explicit effect domain suppresses overlapping snapshot and artifact probes', () => {
