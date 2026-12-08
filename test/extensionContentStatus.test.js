@@ -93,15 +93,9 @@ test('extension manifest loads the extension API and runtime configuration befor
 });
 
 
-test('extension records the prompt boundary before submit and exposes it through the shared observation kernel', async () => {
+test('extension exposes its prompt boundary through the shared observation kernel', async () => {
   const source = await readContentRuntimeSource();
-  const commands = await fs.readFile(path.resolve('tools/chrome-bridge-extension/content/requestPromptCommands.js'), 'utf8');
   const monitor = await fs.readFile(path.resolve('tools/chrome-bridge-extension/content/requestMonitor.js'), 'utf8');
-  const baselineIndex = commands.indexOf('pendingSubmittedTurnBaseline: submissionBaseline');
-  const armIndex = commands.indexOf('turnCaptureArmed: true');
-  const submitIndex = commands.indexOf("await enterPrompt(message, request, { kind: 'prompt' })");
-  assert.ok(baselineIndex >= 0 && armIndex > baselineIndex && submitIndex > armIndex);
-  assert.match(commands, /await waitForSubmittedUserTurnAnchor\(request, submissionBaseline/);
   assert.match(source, /promptBoundary/);
   assert.match(monitor, /refreshRequestTurnAnchors\(request\)/);
   assert.match(monitor, /scheduleTabObservation\(reason, 0\)/);

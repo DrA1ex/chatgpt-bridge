@@ -39,6 +39,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
   const options = { sessionId: 'session-admission', ...(loopTarget ? { loopTarget } : {}) };
   let session = ['empty', 'new'].includes(loopTarget) ? { id: 'new', url: 'https://chatgpt.com/' } : { id: options.sessionId };
   let sent = 0;
+  let boundary;
   const commands = context.ChatGptRequestPromptCommands.createRequestPromptCommands({
     REQUEST_STATE: { createRequestState() { throw new Error('prompt continuation must retain its request state'); } },
     applyModelOptions: async () => {},
@@ -49,7 +50,9 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     collectAndEmit: () => {},
     diagnostic: () => {},
     emitChatEvent: () => {},
-    enterPrompt: async (_message, _request, submitOptions) => {
+    enterPrompt: async (message, value, submitOptions) => {
+      boundary = { armed: value.turnCaptureArmed, baseline: [...value.pendingSubmittedTurnBaseline],
+        matchesMessage: value.pendingSubmittedTurnExpectedText === message };
       if (sessionAfterComposer) session = sessionAfterComposer;
       submitOptions.onSubmissionBoundary?.();
       sent++;
@@ -110,6 +113,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     errors,
     effectResults,
     sent: () => sent,
+    boundary: () => boundary,
     async submit() {
       await commands.handlePromptSend({
         type: 'prompt.send',
@@ -153,6 +157,7 @@ test('prompt submission admits the exact new user-turn key returned by ChatGPT',
   await harness.submit();
 
   assert.equal(harness.errors.length, 0);
+  assert.deepEqual(harness.boundary(), { armed: true, baseline: ['user-existing'], matchesMessage: true });
   assert.equal(harness.effectResults.length, 1);
   assert.equal(harness.effectResults[0]?.submittedUserTurnKey, 'user-new');
 });

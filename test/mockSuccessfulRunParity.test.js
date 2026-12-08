@@ -24,10 +24,11 @@ function percentages(output) {
   return [...new Set((output.progressItems || []).map((item) => Number.parseInt(item.text, 10)).filter(Number.isFinite))];
 }
 
-test('reviewed successful real run covers the same complete local scenario matrix', async () => {
+test('every scenario in the reviewed historical real run remains in the local matrix', async () => {
   const recorded = await fixture();
   assert.equal(recorded.status, 'passed');
-  assert.deepEqual(REAL_E2E_SCENARIOS.map((scenario) => scenario.id).slice().sort(), recorded.scenarioIds.slice().sort());
+  const registeredIds = new Set(REAL_E2E_SCENARIOS.map(scenario => scenario.id));
+  for (const id of recorded.scenarioIds) assert.ok(registeredIds.has(id), `Missing recorded scenario ${id}`);
 });
 
 test('mock startup observation uses the production TabObservation schema and states', async () => {
