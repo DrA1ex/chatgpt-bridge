@@ -1563,7 +1563,9 @@
                 </div>
                 <div class="loop-grid">
                   <div class="loop-field-group">
-                    <label for="loopCheckpointSelector">Match file by</label>
+                    <div class="loop-label-row">
+                      <label for="loopCheckpointSelector">Match file by</label>
+                    </div>
                     <select id="loopCheckpointSelector">
                       <option value="sole">Sole eligible file</option>
                       <option value="exact">Exact filename</option>
@@ -1572,7 +1574,9 @@
                     <span class="loop-field-help">Pick "Sole eligible file" if each turn outputs one artifact.</span>
                   </div>
                   <div id="loopCheckpointFilenameField" class="loop-field-group" hidden>
-                    <label for="loopCheckpointFilename">Filename or pattern</label>
+                    <div class="loop-label-row">
+                      <label for="loopCheckpointFilename">Filename or pattern</label>
+                    </div>
                     <input id="loopCheckpointFilename" type="text" maxlength="180" placeholder="snapshot.zip or *.zip">
                     <span class="loop-field-help">Matches the file produced in the newest completed turn.</span>
                   </div>
@@ -4714,19 +4718,13 @@ import katex from './vendor/katex.mjs';
 
   function clearTurnView(clearThread = false) {
     stopPolling();
-    const previousTurnId = currentTurnId;
     setCurrentTurnId('');
     historicalStepsByTurn.clear();
     currentTurn = null;
     currentItems = [];
     threadItems = [];
     threadTurns = [];
-    if (previousTurnId) {
-      for (const [key, box] of [...itemDomByKey]) {
-        box.remove();
-        itemDomByKey.delete(key);
-      }
-    }
+    itemDomByKey.clear();
     lastAnswer = '';
     $('currentTurn').textContent = '—';
     $('currentSession').textContent = '—';
@@ -4891,7 +4889,12 @@ import katex from './vendor/katex.mjs';
   });
 
   $('attachFilesBtn').addEventListener('click', () => $('fileInput').click());
-  $('filePreviewDialog').addEventListener('close', () => previewRequest?.abort());
+  $('filePreviewDialog').addEventListener('close', event => {
+    if (event.currentTarget.open) return;
+    previewRequest?.abort();
+    previewRequest = null;
+    $('filePreviewBody').replaceChildren();
+  });
   document.addEventListener('click', handleArtifactDownload);
   $('fileInput').addEventListener('change', () => {
     selectedFiles.push(...$('fileInput').files);
