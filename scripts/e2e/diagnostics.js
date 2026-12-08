@@ -1,6 +1,37 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+export async function writeLoopEvidence(reportDir, report) {
+  const scenario = report.scenarios.find(entry => entry.id === 'loop-rollover');
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const rollover = (data) => data ? {
+    completion: data.completion === true,
+    iterations: count(data.iterations),
+    ownedReplacementTabs: count(data.ownedReplacementTabs),
+    keptOriginalChatLink: data.keptOriginalChatLink === true,
+    uploadedNoteAndVerifiedZip: data.uploadedNoteAndVerifiedZip === true,
+    checkpointSize: count(data.checkpointSize),
+  } : null;
+  const rate = scenario?.data?.rateLimit;
+  const evidence = {
+    runId: report.runId,
+    status: report.status,
+    transport: report.mockChatGpt ? 'mock' : 'chrome',
+    bootstrapCompleted: Boolean(report.bootstrap),
+    scenarioStatus: scenario?.status || 'not_started',
+    markerRollover: rollover(scenario?.data?.marker),
+    typedLimitRollover: rollover(scenario?.data?.typedLimit),
+    readBudget: rate ? { secondLimit: count(rate.secondLimit), queued: rate.queued === true,
+      writeBudgetUnchanged: rate.writeBudgetUnchanged === true } : null,
+    cleanup: { conversationDeleted: report.cleanup?.deleted === true, tabClosed: report.cleanup?.tabClosed === true,
+      failed: report.cleanup?.failed === true },
+  };
+  await fs.mkdir(reportDir, { recursive: true });
+  const file = path.join(reportDir, 'loop-evidence.json');
+  await fs.writeFile(file, `${JSON.stringify(evidence, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  return file;
+}
+
 export async function writeFinalDiagnostics({ reportDir, report, timeline, consoleLogPath = '', writeZip }) {
   await fs.mkdir(reportDir, { recursive: true });
   const jsonPath = path.join(reportDir, 'report.json');

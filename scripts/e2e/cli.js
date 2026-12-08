@@ -44,6 +44,7 @@ export function parseArgs(argv) {
     extensionReloadPolicy: process.env.E2E_EXTENSION_RELOAD || 'if-needed',
     extensionReloadPolicyExplicit: Boolean(process.env.E2E_EXTENSION_RELOAD),
     mockChatGpt: process.env.E2E_MOCK_CHATGPT === '1',
+    evidenceOnly: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -77,6 +78,7 @@ export function parseArgs(argv) {
     else if (arg === '--force-reload-extension') { options.extensionReloadPolicy = 'always'; options.extensionReloadPolicyExplicit = true; }
     else if (arg === '--no-reload-extension') { options.extensionReloadPolicy = 'never'; options.extensionReloadPolicyExplicit = true; }
     else if (arg === '--mock-chatgpt' || arg === '--local-chatgpt') options.mockChatGpt = true;
+    else if (arg === '--evidence-only') options.evidenceOnly = true;
     else if (arg === '--list-scenarios') options.listScenarios = true;
     else if (arg === '--color') options.colorMode = 'always';
     else if (arg === '--no-color') options.colorMode = 'never';
@@ -91,6 +93,14 @@ export function parseArgs(argv) {
     if (!options.reportDirExplicit) options.reportDir = path.join(process.cwd(), '.bridge-data', 'e2e', 'last-local-e2e');
   }
   options.scenarioIds = expandScenarioSelectors(options.scenarios);
+  if (options.evidenceOnly) {
+    if (options.scenarioIds.length !== 1 || options.scenarioIds[0] !== 'loop-rollover') {
+      throw new Error('--evidence-only requires --scenario loop-rollover');
+    }
+    if (options.captureDomFixtures || options.capturePageLayout || options.verbose) {
+      throw new Error('--evidence-only excludes raw diagnostics and DOM capture');
+    }
+  }
   if (!options.reportDirExplicit) {
     const requestedReportKey = options.scenarios.length === 1
       ? String(options.scenarios[0] || '').trim().toLowerCase().replaceAll('_', '-')
@@ -145,6 +155,7 @@ Options:
   --force-reload-extension Reload the unpacked extension even when it is already current
   --no-reload-extension   Skip the startup extension reload prompt
   --mock-chatgpt          Use the deterministic local ChatGPT layout/state machine
+  --evidence-only        Save only sanitized outcome evidence for the loop-rollover scenario
   --color                 Force ANSI colors in E2E console output
   --no-color              Disable ANSI colors in E2E console output
 

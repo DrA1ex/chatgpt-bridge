@@ -75,6 +75,16 @@ BROWSER_READ_PER_SECOND=1 BROWSER_WRITE_PER_MINUTE=180 \
 
 The test uses the one-read window to queue the second model-list operation and checks that the write count stays unchanged. The mock invocation uses a higher minute budget for the rapid two-case cleanup. A live `loop-rollover` run can exercise the same two-read check by setting `BROWSER_READ_PER_SECOND=1` on its isolated Bridge.
 
+For authenticated Loop verification, connect a signed-in disposable Chrome profile to the isolated Bridge first. Supply that Bridge's loopback URL and a fresh report directory:
+
+```bash
+node scripts/e2e-real.js --base-url "$isolated_bridge_url" --no-start-server \
+  --no-open-browser --no-reload-extension --scenario loop-rollover \
+  --evidence-only --report-dir "$fresh_report_dir"
+```
+
+The runner opens its test tab through the connected extension. `--evidence-only` writes a single `loop-evidence.json` with results and counts. This mode skips browser diagnostic archives, transcript and DOM capture, conversation URLs, and attachment identities.
+
 Start only the visual fixture/state-machine server:
 
 ```bash

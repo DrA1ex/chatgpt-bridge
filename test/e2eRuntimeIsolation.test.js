@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { writeLoopEvidence } from '../scripts/e2e/diagnostics.js';
 import { resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
 
 test('mock E2E auto-start uses fresh isolated API and extension tokens', async () => {
@@ -45,4 +47,28 @@ test('live or externally managed E2E keeps explicitly supplied credentials', asy
 
   assert.equal(options.apiToken, 'live-api');
   assert.equal(options.bridgeToken, 'live-bridge');
+});
+
+test('Loop evidence excludes raw diagnostic and conversation data', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-evidence-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const privateText = 'private-test-field';
+  const report = {
+    runId: '012345abcdef', status: 'failed', mockChatGpt: false,
+    bootstrap: { sessionId: privateText }, error: { message: privateText },
+    bridgeEvents: [{ data: privateText }], cleanup: { failed: true, clientId: privateText },
+    scenarios: [{ id: 'loop-rollover', status: 'failed', data: {
+      marker: { completion: true, iterations: 2, checkpointSize: privateText, attachmentId: privateText },
+    } }],
+  };
+  const file = await writeLoopEvidence(directory, report);
+  assert.deepEqual(await fs.readdir(directory), ['loop-evidence.json']);
+  const saved = await fs.readFile(file, 'utf8');
+  assert.ok(!saved.includes(privateText));
+  const evidence = JSON.parse(saved);
+  assert.equal(evidence.transport, 'chrome');
+  assert.equal(evidence.bootstrapCompleted, true);
+  assert.equal(evidence.markerRollover.iterations, 2);
+  assert.equal(evidence.markerRollover.checkpointSize, null);
+  assert.equal(evidence.cleanup.failed, true);
 });

@@ -27,7 +27,7 @@ import { createWorkflowE2eRuntime } from './e2e/workflow-runtime.js';
 import { runCoreScenarios } from './e2e/scenarios/core.js';
 import { createCoreScenarioContextFactory } from './e2e/core-scenario-context.js';
 import { runWorkflowProjectScenarios } from './e2e/scenarios/workflows-projects.js';
-import { writeFinalDiagnostics } from './e2e/diagnostics.js';
+import { writeFinalDiagnostics, writeLoopEvidence } from './e2e/diagnostics.js';
 import { collectE2eIssues, writeE2eIssueSummary } from './e2e/error-summary.js';
 import { prepareIsolatedE2eTab } from './e2e/startup-extension.js';
 import { browserOwnershipIdentity, findOwnedBrowserClient, quiesceBrowserWork } from './e2e/scenario-recovery.js';
@@ -44,6 +44,7 @@ process.env.BRIDGE_DISABLE_NOTIFICATIONS = '1';
 const TERMINAL_TURN_STATUSES = new Set(['completed', 'completed_without_artifact', 'failed', 'interrupted', 'cancelled']);
 let consoleLogPath = '';
 let e2eConsole = null;
+let evidenceOnly = false;
 const turnLogContexts = new Map();
 const FAST_EFFORT = 'instant';
 const DEFAULT_REASONING_EFFORT = 'high';
@@ -77,6 +78,7 @@ function writeConsoleLine(line) {
   try { fsSync.appendFileSync(consoleLogPath, `${line.endsWith('\n') ? line : `${line}\n`}`); } catch {}
 }
 function testLog(level, scope, message, fields = {}) {
+  if (evidenceOnly) return;
   if (e2eConsole) {
     const method = String(level || 'info').toLowerCase();
     const writer = typeof e2eConsole[method] === 'function' ? e2eConsole[method] : e2eConsole.info;
@@ -177,6 +179,7 @@ async function startBridgeIfNeeded(options, { deferConsoleOutput = false } = {})
   const bufferedOutput = [];
   let consoleOutputReleased = !deferConsoleOutput;
   const forwardChildOutput = (stream, prefix, chunk) => {
+    if (options.evidenceOnly) return;
     const text = String(chunk);
     writeConsoleLine(`${nowIso()} [bridge:${prefix}] ${text.replace(/\n$/, '')}`);
     if (consoleOutputReleased) stream.write(chunk);
@@ -685,9 +688,10 @@ async function run() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) return printHelp();
   if (options.listScenarios) { console.log(formatScenarioList()); return; }
+  evidenceOnly = options.evidenceOnly;
   const runId = randomUUID().replaceAll('-', '').slice(0, 12);
   await resolveBridgeRuntime(options, runId, { publicBaseUrl: config.publicBaseUrl, dataDir: config.dataDir });
-  consoleLogPath = await initializeDiagnostics(options, runId, nowIso());
+  if (!evidenceOnly) consoleLogPath = await initializeDiagnostics(options, runId, nowIso());
   const consoleStartedAt = Date.now();
   e2eConsole = createE2eConsole({
     startedAt: consoleStartedAt,
@@ -739,6 +743,9 @@ async function run() {
     log: testLog,
   });
   const timeline = []; const workDir = await fs.mkdtemp(path.join(os.tmpdir(), `bridge-real-e2e-${runId}-`));
+  const saveCheckpoint = async () => {
+    if (!evidenceOnly) await writeDiagnosticCheckpoint(options.reportDir, report, timeline);
+  };
   let ownedServer = null; let mockChatGptRuntime = null; let testClient = null; let launchToken = ''; let sessionId = ''; let sessionUrl = ''; let previousSelectedClientId = ''; let primaryError = null; let liveDebugTrace = null; let pageLayoutCapture = null;
   activeInterruptedRun = { options, report, timeline, interruption, get ownedServer() { return ownedServer; } };
   const effortState = { expectedUiEffort: '' };
@@ -773,14 +780,14 @@ async function run() {
           eventTypes: synced.events.map((event) => event.type),
           passivePromptHelperValidated: true,
         };
-        await writeDiagnosticCheckpoint(options.reportDir, report, timeline);
+        await saveCheckpoint();
         return synced;
       })();
     }
     return workflowSharedContextPromise;
   };
   const logEvent = (type, data = {}) => timeline.push({ at: nowIso(), type, ...data });
-  await writeDiagnosticCheckpoint(options.reportDir, report, timeline);
+  await saveCheckpoint();
   pageLayoutCapture = createPageLayoutCapture({
     enabled: options.capturePageLayout,
     reportDir: options.reportDir,
@@ -802,7 +809,7 @@ async function run() {
     waitUntil,
     testLog,
     logEvent,
-    checkpoint: () => writeDiagnosticCheckpoint(options.reportDir, report, timeline),
+    checkpoint: saveCheckpoint,
     checkpointWarning: (id, error) => step(`Warning: could not write diagnostic checkpoint after ${id}: ${error.message}`),
     capturePageLayout: (...args) => pageLayoutCapture.capture(...args),
   });
@@ -827,7 +834,7 @@ async function run() {
     const before = await clientSnapshot(options); previousSelectedClientId = String(before.selectedClientId || '');
     const opened = await prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId });
     ownedServer?.releaseConsoleOutput?.();
-    liveDebugTrace = await startLiveDebugTrace(options, testLog);
+    if (!evidenceOnly) liveDebugTrace = await startLiveDebugTrace(options, testLog);
     report.extensionStartupReload = opened.extensionStartupReload;
     launchToken = opened.launchToken; testClient = { ...opened.client, launchToken: opened.client?.launchToken || launchToken };
     assert(testClient?.id, 'Isolated tab has no bridge client id');
@@ -850,7 +857,7 @@ async function run() {
     sessionUrl = conversation.url;
     report.bootstrap = { requestId: bootstrap.requestId || '', expected: bootstrapExpected, sessionId, sessionUrl };
     logEvent('session.bootstrapped', report.bootstrap);
-    await writeDiagnosticCheckpoint(options.reportDir, report, timeline);
+    await saveCheckpoint();
     await runCoreScenarios(buildCoreScenarioContext({ sessionId, sessionUrl, testClient }));
     await runWorkflowProjectScenarios({
       scenario, options, workDir, runId, marker, sessionId, testClient, effortFor, FAST_EFFORT,
@@ -889,10 +896,12 @@ async function run() {
       });
       testLog(report.interruptedWorkCleanup.settled ? 'ok' : 'warn', 'runner', 'Interrupted bridge work cleanup completed', report.interruptedWorkCleanup);
     }
-    try {
-      report.bridgeEvents = (await api(options, '/events?limit=5000')).events || [];
-      report.debugEvents = (await api(options, '/debug/events?limit=5000')).events || [];
-    } catch (err) { report.diagnosticsCollectionError = err.message; }
+    if (!evidenceOnly) {
+      try {
+        report.bridgeEvents = (await api(options, '/events?limit=5000')).events || [];
+        report.debugEvents = (await api(options, '/debug/events?limit=5000')).events || [];
+      } catch (err) { report.diagnosticsCollectionError = err.message; }
+    }
     if (testClient?.id) await pageLayoutCapture?.capture('run-final', { phase: 'final', status: report.status, requestId: testClient.activeRequest?.requestId || '' });
     if (testClient?.id && !options.keepSession) {
       try {
@@ -952,19 +961,27 @@ async function run() {
     report.finishedAt = nowIso();
     report.failureSummary = collectE2eIssues({ report, scenarioFailures, primaryError });
     try {
-      const outputs = await writeFinalDiagnostics({ reportDir: options.reportDir, report, timeline, consoleLogPath, writeZip });
-      step(`Report: ${outputs.jsonPath}`);
-      const ratio = outputs.bundle?.uncompressedSize ? Math.round((outputs.verified[outputs.bundlePath] / outputs.bundle.uncompressedSize) * 100) : 100;
-      step(`Diagnostic bundle: ${outputs.bundlePath} (${outputs.verified[outputs.bundlePath]} bytes, ${ratio}% of raw payload)`);
+      if (evidenceOnly) {
+        const file = await writeLoopEvidence(options.reportDir, report);
+        console.log(`Loop E2E ${report.status}. Sanitized evidence saved to ${file}`);
+      } else {
+        const outputs = await writeFinalDiagnostics({ reportDir: options.reportDir, report, timeline, consoleLogPath, writeZip });
+        step(`Report: ${outputs.jsonPath}`);
+        const ratio = outputs.bundle?.uncompressedSize ? Math.round((outputs.verified[outputs.bundlePath] / outputs.bundle.uncompressedSize) * 100) : 100;
+        step(`Diagnostic bundle: ${outputs.bundlePath} (${outputs.verified[outputs.bundlePath]} bytes, ${ratio}% of raw payload)`);
+      }
     } catch (diagnosticsError) {
       report.diagnosticsWriteError = diagnosticsError.message;
       report.failureSummary = collectE2eIssues({ report, scenarioFailures, primaryError: primaryError || diagnosticsError });
       step(`FAILED to finalize diagnostics: ${diagnosticsError.message}`);
-      try {
-        await fs.mkdir(options.reportDir, { recursive: true });
-        await fs.writeFile(path.join(options.reportDir, 'DIAGNOSTICS_WRITE_ERROR.txt'), `${diagnosticsError.stack || diagnosticsError.message}\n`);
-        await writeDiagnosticCheckpoint(options.reportDir, report, timeline);
-      } catch {}
+      if (evidenceOnly) console.error('Could not write sanitized Loop evidence. Use a fresh report directory.');
+      else {
+        try {
+          await fs.mkdir(options.reportDir, { recursive: true });
+          await fs.writeFile(path.join(options.reportDir, 'DIAGNOSTICS_WRITE_ERROR.txt'), `${diagnosticsError.stack || diagnosticsError.message}\n`);
+          await saveCheckpoint();
+        } catch {}
+      }
       if (!interruption.requested) {
         report.status = 'failed';
         if (!report.error) report.error = { message: diagnosticsError.message, stack: diagnosticsError.stack };
@@ -977,7 +994,7 @@ async function run() {
       if (ownedServer) await fs.rm(options.serverDataDir, { recursive: true, force: true }).catch(() => {});
       await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
       report.failureSummary = collectE2eIssues({ report, scenarioFailures, primaryError });
-      writeE2eIssueSummary(report.failureSummary, { writeLine: (output) => writeConsoleLine(`${nowIso()} ${output}`) });
+      if (!evidenceOnly) writeE2eIssueSummary(report.failureSummary, { writeLine: (output) => writeConsoleLine(`${nowIso()} ${output}`) });
     }
   }
   activeInterruptedRun = null;
@@ -988,6 +1005,10 @@ async function run() {
 process.on('SIGTERM', () => requestInterruption('SIGTERM'));
 process.on('SIGINT', () => requestInterruption('SIGINT'));
 run().catch((err) => {
-  if (!err?.e2eSummaryPrinted) { const text = `FAILED [e2e] ${err.stack || err.message || String(err)}`; console.error(text); writeConsoleLine(`${nowIso()} ${text}`); }
+  if (!err?.e2eSummaryPrinted) {
+    const text = evidenceOnly ? 'Loop E2E setup failed before sanitized evidence could be written.' : `FAILED [e2e] ${err.stack || err.message || String(err)}`;
+    console.error(text);
+    writeConsoleLine(`${nowIso()} ${text}`);
+  }
   process.exitCode = 1;
 });
