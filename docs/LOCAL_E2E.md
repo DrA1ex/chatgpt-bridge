@@ -73,9 +73,9 @@ BROWSER_READ_PER_SECOND=1 BROWSER_WRITE_PER_MINUTE=180 \
   node scripts/e2e-real.js --mock-chatgpt --no-reload-extension --scenario loop-rollover
 ```
 
-The test uses the one-read window to queue the second model-list operation and checks that the write count stays unchanged. The mock invocation uses a higher minute budget for the rapid two-case cleanup. A live `loop-rollover` run can exercise the same two-read check by setting `BROWSER_READ_PER_SECOND=1` on its isolated Bridge.
+The test uses the one-read window to queue the second model-list operation and checks that the write count stays unchanged. The mock invocation uses a higher minute budget for setup and cleanup across its three cases. A live `loop-rollover` run can exercise the same two-read check by setting `BROWSER_READ_PER_SECOND=1` on its isolated Bridge.
 
-For authenticated Loop verification, connect a signed-in disposable Chrome profile to the isolated Bridge first. Supply that Bridge's loopback URL and a fresh report directory:
+For authenticated Loop verification, use a disposable profile created from Chrome's profile menu and sign in manually in that profile. Load the extension packaged by the isolated epic Bridge in that profile only. Use a separate loopback port and data directory for the epic Bridge. Supply its loopback URL and a fresh report directory:
 
 ```bash
 node scripts/e2e-real.js --base-url "$isolated_bridge_url" --no-start-server \

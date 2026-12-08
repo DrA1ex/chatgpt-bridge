@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { on } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,12 +60,18 @@ test('only a canonical limit from the expected new Loop source binds an unbound 
     const thread = await manager.createThread({ title: 'Rollover source' });
     evidence = { threadId: thread.id, sourceClientId: 'owned-tab', sessionId: 'new-conversation',
       terminal: RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT, ...changes };
-    const { turn } = await manager.startTurn({ threadId: thread.id, message: 'A new Loop message', newSession: true,
+    const turnId = `limit-${thread.id}`;
+    const events = on(manager, `turn:${turnId}`, { signal: AbortSignal.timeout(5_000) });
+    await manager.startTurn({ id: turnId, threadId: thread.id, message: 'A new Loop message', newSession: true,
       sourceClientId: 'owned-tab', metadata: { promptLoopId: 'test-loop' } }, {
       signal: new AbortController().signal,
       loopBinding: { sourceClientId: 'owned-tab', previousSessionIds: ['already-used'] },
     });
-    const failed = await waitForTurnStatus(manager, turn.id, 'failed');
+    for await (const [event] of events) {
+      if (event.type === 'turn/failed') break;
+    }
+    const failed = await manager.getTurn(turnId);
+    assert.equal(failed.status, 'failed');
     assert.equal(failed.error.code, 'CHATGPT_CONVERSATION_LIMIT');
     assert.equal((await manager.getThread(thread.id)).sessionId, expected);
   }
