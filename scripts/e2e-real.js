@@ -749,6 +749,7 @@ async function run() {
     if (!evidenceOnly) await writeDiagnosticCheckpoint(options.reportDir, report, timeline);
   };
   let ownedServer = null; let mockChatGptRuntime = null; let testClient = null; let launchToken = ''; let sessionId = ''; let sessionUrl = ''; let previousSelectedClientId = ''; let primaryError = null; let liveDebugTrace = null; let pageLayoutCapture = null;
+  let ownedEvidenceTab = null;
   activeInterruptedRun = { options, report, timeline, interruption, get ownedServer() { return ownedServer; } };
   const effortState = { expectedUiEffort: '' };
   const scenarioFailures = []; const effortFor = (scope, desired, reason) => {
@@ -843,7 +844,13 @@ async function run() {
       const before = await clientSnapshot(options);
       previousSelectedClientId = String(before.selectedClientId || '');
     }
-    const opened = await prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId, openerId });
+    const opened = await prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId, openerId,
+      signal: interruption.signal,
+      onOwnedTabAdmitted(receipt) {
+        ownedEvidenceTab = receipt;
+        report.sourceTabAdmitted = true;
+      },
+    });
     ownedServer?.releaseConsoleOutput?.();
     if (!evidenceOnly) liveDebugTrace = await startLiveDebugTrace(options, testLog);
     report.extensionStartupReload = opened.extensionStartupReload;
@@ -854,6 +861,7 @@ async function run() {
     await pageLayoutCapture.capture('startup-ready', { phase: 'startup' });
     logEvent('tab.opened', { clientId: testClient.id, openedBy: opened.openedBy, launchToken, bootstrapClientId: opened.bootstrapClientId || '', targetUrl: opened.targetUrl || '' });
     if (evidenceOnly) {
+      report.sourceComposerReady = true;
       await scenario('loop-rollover', () => runLoopRolloverScenario({
         options, runId, testClient, api, assert, waitUntil,
         onSourceBound(observedSessionId) {
@@ -925,11 +933,11 @@ async function run() {
       } catch (err) { report.diagnosticsCollectionError = err.message; }
     }
     if (testClient?.id) await pageLayoutCapture?.capture('run-final', { phase: 'final', status: report.status, requestId: testClient.activeRequest?.requestId || '' });
-    if (testClient?.id && !options.keepSession) {
+    if ((ownedEvidenceTab || testClient?.id) && !options.keepSession) {
       try {
         if (evidenceOnly) {
           report.cleanup = await cleanupLoopEvidenceTab({ options, api, waitUntil }, {
-            browserTabId: testClient.browserTabId, launchToken, sessionId,
+            ...ownedEvidenceTab, sessionId,
           });
         } else if (sessionId && sessionUrl) {
           const identity = browserOwnershipIdentity(testClient, launchToken);
@@ -957,14 +965,14 @@ async function run() {
           }
         }
       } catch (cleanupError) {
-        report.cleanup = { failed: true, error: cleanupError.message, attempts: cleanupError.cleanupAttempts || [], sessionId, sessionUrl, clientId: testClient.id };
+        report.cleanup = { failed: true, error: cleanupError.message, attempts: cleanupError.cleanupAttempts || [], sessionId, sessionUrl, clientId: testClient?.id || '' };
         if (!interruption.requested) {
           report.status = 'failed';
           if (!report.error) report.error = { message: cleanupError.message, stack: cleanupError.stack };
           if (!primaryError) primaryError = cleanupError;
         }
       }
-    } else if (testClient?.id) report.cleanup = { skipped: true, reason: '--keep-session', sessionId, sessionUrl, clientId: testClient.id };
+    } else if (ownedEvidenceTab || testClient?.id) report.cleanup = { skipped: true, reason: '--keep-session', sessionId, sessionUrl, clientId: testClient?.id || '' };
     if (!evidenceOnly) {
       try {
         const snapshot = await clientSnapshot(options);

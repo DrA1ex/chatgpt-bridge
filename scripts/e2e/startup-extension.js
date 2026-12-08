@@ -41,7 +41,9 @@ export async function inspectLoopBrowser(options, api) {
   const compatibleBridge = versionAtLeast(status.extensionCompatibility?.minExtensionVersion, minExtensionVersion)
     && versionAtLeast(status.extensionCompatibility?.minContentVersion, minContentVersion);
   const clients = Array.isArray(status.clients) ? status.clients : [];
-  const eligible = clients.filter(client => client.ready && client.capabilities?.browserTabs === true
+  const eligible = clients.filter(client => client.id && client.ready
+    && Number.isInteger(client.browserTabId) && client.browserTabId >= 0
+    && client.capabilities?.browserTabs === true && client.capabilities?.sessionDeletion === true
     && !client.activeRequest && !client.releasePending && !client.quarantined
     && client.compatible !== false && client.compatibility?.compatible !== false
     && client.extensionProtocolVersion === protocolVersion
@@ -55,11 +57,17 @@ export async function inspectLoopBrowser(options, api) {
   };
 }
 
-export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, step, runId, openerId = '' } = {}) {
+export async function prepareIsolatedE2eTab(options, {
+  api, waitUntil, testLog, step, runId, openerId = '', signal, onOwnedTabAdmitted,
+} = {}) {
   const launchToken = `bridge-real-e2e-${runId}`;
+  signal?.throwIfAborted();
   const opened = await api(options, '/browser/tabs/open', {
     method: 'POST',
-    timeoutMs: 55_000,
+    // Let an admitted open return its receipt during graceful interruption.
+    // The server can spend 15s on the command before its 45s admission wait.
+    timeoutMs: options.evidenceOnly ? 65_000 : 55_000,
+    ignoreRunAbort: options.evidenceOnly,
     body: {
       url: 'https://chatgpt.com/',
       active: !options.evidenceOnly,
@@ -77,10 +85,12 @@ export async function prepareIsolatedE2eTab(options, { api, waitUntil, testLog, 
   assert.equal(opened.client.launchToken, launchToken, `Opened tab launch token mismatch: expected ${launchToken}, got ${opened.client.launchToken || '(empty)'}`);
   if (options.evidenceOnly) {
     assert(opened.openedBy === 'extension' && opened.launchToken === launchToken
-      && opened.sourceClientId === openerId
-      && Number.isInteger(opened.tabId) && opened.client.browserTabId === opened.tabId,
+      && openerId && opened.sourceClientId === openerId && opened.client.id !== openerId
+      && Number.isInteger(opened.tabId) && opened.tabId >= 0 && opened.client.browserTabId === opened.tabId,
       'Loop evidence requires an exact extension-owned tab receipt');
+    onOwnedTabAdmitted?.({ browserTabId: opened.tabId, launchToken });
   }
+  signal?.throwIfAborted();
 
   const extensionStartupReload = await maybeReloadE2eExtension(options, {
     api,

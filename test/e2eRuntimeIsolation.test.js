@@ -6,6 +6,7 @@ import path from 'node:path';
 import { writeLoopEvidence } from '../scripts/e2e/diagnostics.js';
 import { resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
 import { inspectLoopBrowser, prepareIsolatedE2eTab } from '../scripts/e2e/startup-extension.js';
+import { cleanupLoopEvidenceTab } from '../scripts/e2e/loop-tab-cleanup.js';
 import { cleanRollover } from '../scripts/e2e/scenarios/loop-rollover.js';
 import { EXTENSION_COMPATIBILITY } from '../src/extensionCompatibility.js';
 
@@ -58,13 +59,16 @@ const exactTabClient = {
   clientVersion: EXTENSION_COMPATIBILITY.minContentVersion,
   extensionProtocolVersion: EXTENSION_COMPATIBILITY.protocolVersion,
   browserTabId: 20, launchToken: 'bridge-real-e2e-sample', url: 'https://chatgpt.com/',
-  session: { id: 'new' }, capabilities: { browserTabs: true },
+  session: { id: 'new' }, capabilities: { browserTabs: true, sessionDeletion: true },
 };
 
 test('Loop preflight uses only public status and requires a compatible Bridge and idle extension', async () => {
   const status = { extensionCompatibility: { ...EXTENSION_COMPATIBILITY }, clients: [
     { ...exactTabClient, id: 'leased', activeRequest: { requestId: 'running' } },
-    { ...exactTabClient, id: 'outdated', clientVersion: '4.9.4' }, exactTabClient,
+    { ...exactTabClient, id: 'outdated', clientVersion: '4.9.4' },
+    { ...exactTabClient, id: 'no-tab-id', browserTabId: null },
+    { ...exactTabClient, id: 'no-deletion', capabilities: { browserTabs: true } },
+    exactTabClient,
   ] };
   const api = async (options, route, request) => {
     assert.equal(options.apiToken, '');
@@ -73,8 +77,8 @@ test('Loop preflight uses only public status and requires a compatible Bridge an
     return status;
   };
   assert.deepEqual(await inspectLoopBrowser({ apiToken: 'unused' }, api),
-    { result: 'ready', connected: 3, eligible: 1, openerId: 'tab' });
-  status.clients = status.clients.slice(0, 2);
+    { result: 'ready', connected: 5, eligible: 1, openerId: 'tab' });
+  status.clients.pop();
   assert.equal((await inspectLoopBrowser({}, api)).result, 'no_compatible_idle_browser');
   status.extensionCompatibility.minExtensionVersion = '2.9.4';
   assert.equal((await inspectLoopBrowser({}, api)).result, 'bridge_incompatible');
@@ -83,10 +87,12 @@ test('Loop preflight uses only public status and requires a compatible Bridge an
 test('sanitized Loop startup tests the exact receipt without selecting a global tab', async () => {
   const options = { evidenceOnly: true, extensionReloadPolicy: 'never', autoOpenBrowser: false };
   const calls = [];
+  const admitted = [];
   const receipt = { openedBy: 'extension', sourceClientId: 'idle-opener', tabId: 20,
     launchToken: exactTabClient.launchToken, client: exactTabClient };
   const context = {
     openerId: 'idle-opener', runId: 'sample', step: () => {}, testLog: () => {}, waitUntil: check => check(),
+    onOwnedTabAdmitted: tab => admitted.push(tab),
     async api(_options, route, { body } = {}) {
       calls.push(route);
       if (route === '/browser/clients') return { clients: [exactTabClient] };
@@ -103,6 +109,54 @@ test('sanitized Loop startup tests the exact receipt without selecting a global 
   receipt.tabId++;
   await assert.rejects(prepareIsolatedE2eTab(options, context), /exact extension-owned tab receipt/);
   assert.equal(calls.at(-1), '/browser/tabs/open');
+  assert.deepEqual(admitted, [{ browserTabId: exactTabClient.browserTabId, launchToken: exactTabClient.launchToken }]);
+});
+
+test('Loop evidence can close a proved source tab when startup is interrupted or the composer fails readiness', async () => {
+  for (const interrupt of [true, false]) {
+    const options = { evidenceOnly: true, extensionReloadPolicy: 'never', autoOpenBrowser: false };
+    const controller = new AbortController();
+    const failure = new Error(interrupt ? 'Interrupted during open' : 'Composer never became ready');
+    let ownedTab;
+    const source = { ...exactTabClient, composerReady: false };
+    const other = { ...source, id: 'idle-opener', browserTabId: 21, launchToken: 'bridge-other-owned-tab' };
+    let clients = [other];
+    let opens = 0;
+    async function api(_options, route, request) {
+      if (route === '/browser/tabs/open') {
+        opens++;
+        assert.equal(request.ignoreRunAbort, true);
+        clients.push(source);
+        if (interrupt) controller.abort(failure);
+        return { openedBy: 'extension', sourceClientId: other.id, tabId: source.browserTabId,
+          launchToken: source.launchToken, client: source };
+      }
+      if (route === '/browser/clients') return { clients };
+      assert.equal(route, '/browser/tabs/close');
+      assert.equal(request.ignoreRunAbort, true);
+      assert.equal(request.body.sourceClientId, source.id);
+      assert.equal(request.body.expectedLaunchToken, source.launchToken);
+      clients = clients.filter(client => client !== source);
+      return { tabId: source.browserTabId, closing: true };
+    }
+    await assert.rejects(prepareIsolatedE2eTab(options, {
+      api, openerId: other.id, runId: 'sample', step: () => {}, signal: controller.signal,
+      onOwnedTabAdmitted: receipt => { ownedTab = receipt; },
+      async waitUntil(check) {
+        assert.equal(interrupt, false);
+        assert.equal(await check(), null);
+        throw failure;
+      },
+    }), error => error === failure);
+    const waitUntil = async check => {
+      const current = await check();
+      assert.ok(current);
+      return current;
+    };
+    assert.deepEqual(await cleanupLoopEvidenceTab({ options, api, waitUntil }, ownedTab), { deleted: false, tabClosed: true });
+    assert.deepEqual(clients, [other]);
+    assert.equal(opens, 1);
+  }
 });
 
 test('Loop evidence cleanup can close a created replacement only while its exact tab is empty', async () => {
@@ -152,6 +206,7 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   const privateText = 'private-test-field';
   const report = {
     runId: '012345abcdef', status: 'failed', mockChatGpt: false,
+    sourceTabAdmitted: true, sourceComposerReady: false,
     sessionId: privateText,
     browserPreflight: { result: 'bridge_incompatible', connected: 2, eligible: 0, openerId: privateText },
     bootstrap: { sessionId: privateText }, error: { message: privateText },
@@ -168,6 +223,8 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   assert.equal(evidence.transport, 'chrome');
   assert.deepEqual(evidence.browserPreflight, { result: 'bridge_incompatible', connected: 2, eligible: 0 });
   assert.equal(evidence.bootstrapCompleted, true);
+  assert.equal(evidence.sourceTabAdmitted, true);
+  assert.equal(evidence.sourceComposerReady, false);
   assert.equal(evidence.sourceConversationBound, true);
   assert.equal(evidence.markerRollover.iterations, 2);
   assert.equal(evidence.markerRollover.checkpointSize, null);
