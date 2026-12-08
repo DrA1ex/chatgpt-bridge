@@ -15,8 +15,8 @@ const COMMAND_FILES = [
 ];
 const sources = await Promise.all(COMMAND_FILES.map((file) => fs.readFile(path.resolve(file), 'utf8')));
 
-function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequestKey = '' } = {}) {
-  const context = { console };
+function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequestKey = '', loopTarget, sessionAfterComposer } = {}) {
+  const context = { console, URL };
   context.globalThis = context;
   vm.createContext(context);
   for (const source of sources) vm.runInContext(source, context);
@@ -36,6 +36,9 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
   const errors = [];
   const effectResults = [];
   const turns = [{ key: 'user-existing' }];
+  const options = { sessionId: 'session-admission', ...(loopTarget ? { loopTarget } : {}) };
+  let session = loopTarget === 'empty' ? { id: 'new', url: 'https://chatgpt.com/' } : { id: options.sessionId };
+  let sent = 0;
   const commands = context.ChatGptRequestPromptCommands.createRequestPromptCommands({
     REQUEST_STATE: { createRequestState() { throw new Error('prompt continuation must retain its request state'); } },
     applyModelOptions: async () => {},
@@ -46,12 +49,16 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     collectAndEmit: () => {},
     diagnostic: () => {},
     emitChatEvent: () => {},
-    enterPrompt: async () => {},
+    enterPrompt: async (_message, _request, submitOptions) => {
+      if (sessionAfterComposer) session = sessionAfterComposer;
+      submitOptions.onSubmissionBoundary?.();
+      sent++;
+    },
     findStopButton: () => null,
     getActiveRequest: () => activeRequest,
     getAssistantNodes: () => [],
     getConnectedServerInstanceId: () => 'server-admission',
-    getCurrentSession: () => ({ id: 'session-admission' }),
+    getCurrentSession: () => session,
     getTurnNodes: () => turns,
     isGenerating: () => false,
     markRequestProgress: () => {},
@@ -92,7 +99,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
       responseEpoch: request.responseEpoch,
     },
     message: 'admission check prompt',
-    options: { sessionId: 'session-admission' },
+    options,
     attachments: [],
   });
   const previousEffectId = initialPlan.steps.find((step) => step.kind === 'model.apply').effectId;
@@ -102,6 +109,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     request,
     errors,
     effectResults,
+    sent: () => sent,
     async submit() {
       await commands.handlePromptSend({
         type: 'prompt.send',
@@ -111,7 +119,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
         ownerServerInstanceId: request.ownerServerInstanceId,
         responseEpoch: request.responseEpoch,
         message: 'admission check prompt',
-        options: { sessionId: 'session-admission' },
+        options,
         attachments: [],
         executionPlan,
         executionStepOnly: true,
@@ -147,4 +155,20 @@ test('prompt submission admits the exact new user-turn key returned by ChatGPT',
   assert.equal(harness.errors.length, 0);
   assert.equal(harness.effectResults.length, 1);
   assert.equal(harness.effectResults[0]?.submittedUserTurnKey, 'user-new');
+});
+
+test('a Loop validates the live conversation again immediately before the composer sends', async () => {
+  const anchor = { key: 'user-new' };
+  for (const loopTarget of ['existing', 'empty']) {
+    const switched = makeHarness({ loopTarget, anchor, requestKeyAfterAnchor: anchor.key,
+      sessionAfterComposer: { id: 'different-conversation', url: 'https://chatgpt.com/c/different-conversation' } });
+    await switched.submit();
+    assert.equal(switched.errors[0]?.code, 'LOOP_SOURCE_CHANGED');
+    assert.equal(switched.sent(), 0);
+    assert.equal(switched.effectResults.length, 0);
+    const expected = makeHarness({ loopTarget, anchor, requestKeyAfterAnchor: anchor.key });
+    await expected.submit();
+    assert.equal(expected.errors.length, 0);
+    assert.equal(expected.sent(), 1);
+  }
 });

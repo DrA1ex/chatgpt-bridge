@@ -13,5 +13,19 @@
     return key;
   }
 
-  globalThis.ChatGptRequestPromptAdmission = Object.freeze({ requireNewUserTurnAnchor });
+  function requireLoopTarget(options, session) {
+    if (!options.loopTarget) return;
+    if (options.loopTarget === 'existing' && options.sessionId && session?.id === options.sessionId) return;
+    if (options.loopTarget === 'empty' && session?.id === 'new') {
+      try {
+        const url = new URL(session.url);
+        if (url.pathname === '/' && ['https://chatgpt.com', 'https://chat.openai.com'].includes(url.origin)) return;
+      } catch {}
+    }
+    const error = new Error('The ChatGPT tab changed conversations before the Loop could send');
+    error.code = 'LOOP_SOURCE_CHANGED';
+    throw error;
+  }
+
+  globalThis.ChatGptRequestPromptAdmission = Object.freeze({ requireNewUserTurnAnchor, requireLoopTarget });
 })();

@@ -61,6 +61,7 @@
       const commandId = String(payload.commandId || '');
       const message = String(payload.message || '');
       const options = payload.options || {};
+      const requireLoopTarget = () => PROMPT_ADMISSION.requireLoopTarget(options, getCurrentSession());
       const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
       if (!requestId) {
         diagnostic('prompt.execution.invalid_identity', { commandId, requestId, reason: 'request_id_missing' });
@@ -165,7 +166,8 @@
             previousSessionId: String(getCurrentSession()?.id || ''),
           };
           await runObservedRequestEffect(request, currentStepKind, async () => {
-            await applySessionOptions(options, request);
+            if (options.loopTarget) requireLoopTarget();
+            else await applySessionOptions(options, request);
             await waitForChatPageReady(request, { stage: 'session' });
           }, { effect: currentStep, evidence: sessionEvidence });
           scheduleTabObservation('prompt.execution.session_applied', 0);
@@ -174,6 +176,7 @@
 
         if (currentStepKind === 'model.apply') {
           await runObservedRequestEffect(request, currentStepKind, async () => {
+            if (options.loopTarget) requireLoopTarget();
             const applied = await applyModelOptions(options, request);
             await waitForChatPageReady(request, { stage: 'model', settleMs: 400 });
             return applied;
@@ -190,6 +193,7 @@
           if (!attachments.length) throw Object.assign(new Error('Execution plan requested attachment upload without attachments'), { code: 'REQUEST_EXECUTION_PLAN_INVALID' });
           setRequestPhase(request, 'attachments_uploading', { attachmentCount: attachments.length });
           await runObservedRequestEffect(request, currentStepKind, async () => {
+            if (options.loopTarget) requireLoopTarget();
             await attachFiles(attachments, request);
           }, { effect: currentStep, evidence: {
             attachmentCount: attachments.length,
@@ -238,7 +242,9 @@
         });
 
         await runObservedRequestEffect(request, currentStepKind, async () => {
-          await enterPrompt(message, request, { kind: 'prompt' });
+          if (options.loopTarget) requireLoopTarget();
+          await enterPrompt(message, request, { kind: 'prompt',
+            ...(options.loopTarget ? { onSubmissionBoundary: requireLoopTarget } : {}) });
           request.update('request.anchor_updated', { sentAt: Date.now() });
           setRequestPhase(request, 'prompt_submitted', { meaningful: true });
           const submittedUserTurn = await waitForSubmittedUserTurnAnchor(request, submissionBaseline, { kind: 'prompt', replace: false, timeoutMs: 5_000 });

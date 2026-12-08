@@ -83,6 +83,7 @@ function preconditionsFor(kind, { request, message, options, attachments }) {
     leaseId: request.leaseId,
     ownerServerInstanceId: request.ownerServerInstanceId,
     responseEpoch: request.responseEpoch,
+    ...(options?.loopTarget ? { loopTarget: options.loopTarget, boundSessionId: options.sessionId || '' } : {}),
   };
   if (kind === 'session.apply') return {
     ...common,

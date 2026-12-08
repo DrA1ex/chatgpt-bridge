@@ -45,7 +45,6 @@ export class TurnManager extends EventEmitter {
     this.#notify('thread/created', { thread: publicThread(thread) });
     return publicThread(thread);
   }
-
   async listThreads(filter = {}) {
     return (await this.metadataStore.listThreads(filter)).map(publicThread);
   }
@@ -361,6 +360,7 @@ export class TurnManager extends EventEmitter {
         sourceClientId: req.sourceClientId || '',
         autoOpenTab: typeof req.autoOpenTab === 'boolean' ? req.autoOpenTab : undefined,
         captureDomTimeline: Boolean(req.captureDomTimeline || req.metadata?.captureDomTimeline),
+        ...(loopMarker && req.sessionId ? { loopTarget: 'existing' } : runtimeOptions.loopBinding?.launchToken ? { loopTarget: 'empty' } : {}),
       }, {
         onEvent: (event) => this.#record(turnId, event.type || 'chat/event', event),
         onThinkingUpdate: (text, payload) => writes.track(reasoningTracker.updateThinking(text, payload)),
