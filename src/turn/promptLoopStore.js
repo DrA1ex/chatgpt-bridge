@@ -29,7 +29,7 @@ export class PromptLoopStore {
     return structuredClone(this.#scenarios);
   }
 
-  async saveScenario({ id, name, rules, savedAttachments } = {}) {
+  async saveScenario({ id, name, rules, savedAttachments, promptTemplate } = {}) {
     return this.#scenarioWrites.runExclusive(async () => {
       await this.ready;
       const title = typeof name === 'string' ? name.trim() : '';
@@ -40,8 +40,15 @@ export class PromptLoopStore {
       if (this.#scenarios.some(item => item.id !== id && item.name.toLowerCase() === title.toLowerCase())) {
         throw new Error('A Loop scenario already has this name');
       }
+      let template = previous?.promptTemplate || '';
+      if (promptTemplate !== undefined) {
+        if (typeof promptTemplate !== 'string') throw new Error('Scenario prompt template must be text');
+        template = promptTemplate.trim();
+        if (template.length > 20_000) throw new Error('Scenario prompt template must contain at most 20,000 characters');
+      }
       const scenario = { id: id || randomUUID(), name: title, rules: normalizeLoopRules(rules ?? {}),
-        attachments: savedAttachments ?? previous?.attachments ?? [] };
+        attachments: savedAttachments ?? previous?.attachments ?? [],
+        ...(template ? { promptTemplate: template } : {}) };
       await this.#replaceScenarios([...this.#scenarios.filter(item => item.id !== scenario.id), scenario]);
       return structuredClone(scenario);
     });

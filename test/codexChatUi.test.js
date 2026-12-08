@@ -22,7 +22,19 @@ import {
 } from '../tools/codex-chat-ui/ui-core.js';
 import { readApiToken, startCodexChatUi } from '../tools/codex-chat-ui/server.js';
 import { sendWebSocketFrame } from '../src/runtime/wsSend.js';
-import { checkpointSummary, loopOwnsThread, loopSummary } from '../tools/codex-chat-ui/loop-ui.js';
+import {
+  LOOP_PRESETS,
+  buildResumeOpener,
+  checkpointSummary,
+  describeLoopPolicy,
+  detectLoopPreset,
+  isRolloverActive,
+  loopOwnsThread,
+  loopSummary,
+  planResumeFiles,
+  validateLoopDependencies,
+} from '../tools/codex-chat-ui/loop-ui.js';
+import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -450,4 +462,86 @@ test('rate budget messages distinguish Bridge counters from ChatGPT throttle hin
   assert.match(browserRateNoticeText({ ...lane, category: 'read', source: 'chatgpt', operation: 'history.read' }, clock), /ChatGPT throttled browser reads .*123/);
   assert.match(browserRateBudgetText({ read: lane, write: lane, maxWaitMs: 2000,
     upstream: [{ operation: 'history.read', retryAt: 999 }] }, clock), /Reads .*1 queued · retry after 123\nWrites .*\nMaximum queue wait 2s\nChatGPT throttled history.read · retry after 999/);
+});
+
+test('Loop presets are backend-valid, detectable, and summarize their active capabilities', () => {
+  for (const [name, preset] of Object.entries(LOOP_PRESETS)) {
+    const normalized = normalizeLoopRules(preset);
+    assert.equal(detectLoopPreset(normalized), name);
+  }
+  assert.equal(isRolloverActive(LOOP_PRESETS.simple), false);
+  assert.equal(isRolloverActive(LOOP_PRESETS.rollover), true);
+  assert.equal(isRolloverActive({
+    ...LOOP_PRESETS.simple,
+    signals: [{ name: 'Fresh chat', action: 'rollover', instruction: 'Roll over early.' }],
+  }), true);
+  assert.equal(describeLoopPolicy(LOOP_PRESETS.simple), 'Up to 25 turns · 60 min limit · Single chat');
+  assert.equal(describeLoopPolicy(LOOP_PRESETS.rollover), 'Up to 50 turns · 120 min limit · Rollover up to 2 chats');
+  assert.equal(describeLoopPolicy(LOOP_PRESETS.deliverable), 'Up to 50 turns · 120 min limit · Rollover up to 3 chats · Checkpoints (sole file)');
+  assert.equal(validateLoopDependencies(LOOP_PRESETS.simple), null);
+  assert.equal(validateLoopDependencies(LOOP_PRESETS.deliverable), null);
+  assert.deepEqual(validateLoopDependencies({
+    ...LOOP_PRESETS.rollover,
+    rollover: { ...LOOP_PRESETS.rollover.rollover, checkpoint: 'required' },
+  }), { tab: 'rollover', message: 'Enable Checkpoints to attach a checkpoint file on rollover.' });
+  assert.deepEqual(validateLoopDependencies({
+    ...LOOP_PRESETS.simple,
+    signals: [{ name: 'Save', action: 'checkpoint', instruction: 'Save snapshot.' }],
+  }), { tab: 'signals', message: 'Enable Checkpoints to use a checkpoint signal rule.' });
+});
+
+test('unlimited turns and rollovers normalize, evaluate, and format cleanly', () => {
+  const policy = normalizeLoopRules({
+    maxIterations: 0,
+    maxMinutes: 0,
+    contextLimitAction: 'rollover',
+    rollover: { max: 0, unlimited: true, openerMode: 'original', checkpoint: 'none' },
+  });
+  assert.equal(policy.maxIterations, 0);
+  assert.equal(policy.rollover.unlimited, true);
+  assert.equal(describeLoopPolicy(policy), 'Unlimited turns · Unlimited rollovers');
+  assert.match(loopSummary({ status: 'running', phase: 'turn', iteration: 12, maxIterations: 0 }), /Turn 12 \(unlimited\)/);
+  const continued = evaluateLoopTurn({
+    policy,
+    signals: { completion: 'DONE', custom: [] },
+    turn: { status: 'completed' },
+    answer: 'Still working',
+    iteration: 999,
+    errors: 0,
+    noProgress: 0,
+    rollovers: 0,
+  });
+  assert.equal(continued.action, 'continue');
+  const rolledOver = evaluateLoopTurn({
+    policy,
+    signals: { completion: 'DONE', custom: [] },
+    turn: { status: 'failed', error: { code: 'CHATGPT_CONVERSATION_LIMIT', message: 'Limit' } },
+    answer: '',
+    iteration: 999,
+    errors: 0,
+    noProgress: 0,
+    rollovers: 50,
+  });
+  assert.equal(rolledOver.action, 'rollover');
+});
+
+test('resume helpers preserve starting attachments, latest checkpoint, and opener template', () => {
+  const start = { id: 'f1', name: 'brief.pdf', size: 100, sha256: 'aaa' };
+  const cp = { id: 'f2', name: 'result.zip', size: 200, sha256: 'bbb' };
+  const conflict = { id: 'f3', name: 'brief.pdf', size: 999, sha256: 'ccc' };
+  assert.deepEqual(planResumeFiles({ attachments: [start], checkpoints: [cp] }), {
+    files: [start, cp],
+    skippedCheckpoint: false,
+  });
+  assert.deepEqual(planResumeFiles({ attachments: [start], checkpoints: [conflict] }), {
+    files: [start],
+    skippedCheckpoint: true,
+  });
+  assert.equal(buildResumeOpener({
+    prompt: 'Build the model',
+    sessionId: 'chat-1',
+    policy: { rollover: { openerMode: 'template', template: 'Resume {{previousSessionId}} with {{checkpointName}}: {{originalPrompt}}' } },
+    checkpoints: [cp],
+  }), 'Resume chat-1 with result.zip: Build the model');
+  assert.equal(buildResumeOpener({ prompt: 'Build the model', policy: LOOP_PRESETS.simple }), 'Build the model');
 });

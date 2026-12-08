@@ -701,3 +701,48 @@ test('rollover accepts only an exact extension receipt and an empty tab', async 
   await assert.rejects(openLoopRollover(bridge, options), /empty ChatGPT tab/);
   await assert.rejects(openLoopRollover(bridge, { ...options, sourceClientId: 'missing' }), /exact Loop source/);
 });
+
+test('library reuses locally cached historical attachments without re-fetching from Chrome', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const stored = await fileStore.putArtifact({ artifactId: 'hist-art-1', name: 'trip.pdf', content: 'pdf-bytes-123' });
+  const importedThread = { ...thread, metadata: { importedChat: true, importedHistory: { source: 'conversation-record' } } };
+  const items = [
+    { type: 'user_message', status: 'completed', turnId: 'u1', content: {
+      imported: true, sourceMessageId: 'user-msg-1',
+      historyAttachments: [{
+        artifactId: 'hist-art-1', name: 'trip.pdf', size: stored.size, attachmentIndex: 0,
+        uploadIdentity: 'a'.repeat(64),
+      }],
+    } },
+  ];
+  const metadataStore = { rootDir: root, getThread: async id => (id === thread.id ? importedThread : null) };
+  const turnManager = { listTurns: async () => [], getItems: async () => items };
+  const existingChats = { historyView: async (_, selectedItems) => ({ items: selectedItems }) };
+  let fetchCalls = 0;
+  const bridge = {
+    health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' } }] }),
+    async fetchArtifact(id) {
+      fetchCalls++;
+      assert.equal(id, 'hist-art-1');
+      return stored;
+    },
+  };
+  const files = new LoopFiles({ fileStore, metadataStore, turnManager, existingChats, bridge });
+  const before = await files.list('target');
+  const histEntry = before.files.find(file => file.source === 'history');
+  assert.ok(histEntry);
+  assert.equal(histEntry.cached, false);
+
+  const first = await files.select({ threadId: 'target', id: histEntry.id, selectionIdentity: histEntry.selectionIdentity, sourceClientId: 'source' });
+  assert.equal(fetchCalls, 1);
+  assert.equal(first.name, 'trip.pdf');
+
+  const after = await files.list('target');
+  const cachedEntry = after.files.find(file => file.id === histEntry.id);
+  assert.equal(cachedEntry.cached, true);
+
+  const second = await files.select({ threadId: 'target', id: histEntry.id, selectionIdentity: histEntry.selectionIdentity, sourceClientId: 'source' });
+  assert.equal(fetchCalls, 1, 'second select must reuse local verified cache without calling Chrome');
+  assert.equal(second.id, first.id);
+  assert.equal(second.sha256, first.sha256);
+});

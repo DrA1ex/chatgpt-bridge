@@ -4,6 +4,9 @@ const outcomes = {
   running: 'Running', completed: 'Task completed', blocked: 'Unable to continue', limit: 'Turn limit reached',
   stopped: 'Stopped', failed: 'Failed', interrupted: 'Interrupted',
 };
+const outcomeTones = {
+  running: 'warn', completed: 'good', blocked: 'bad', failed: 'bad', interrupted: 'bad', limit: '', stopped: '',
+};
 const phases = {
   preparing: 'Preparing', submitting: 'Submitting', turn: 'Waiting for the turn', waiting: 'Waiting to continue',
   verifying_checkpoint: 'Verifying checkpoint', opening_tab: 'Opening a new ChatGPT tab',
@@ -13,6 +16,121 @@ const actions = {
   checkpoint: 'Save checkpoint and continue', rollover: 'Open a new chat', retry: 'Retry verified unsent turn',
 };
 const sources = { bridge: 'Bridge upload', project: 'Project', history: 'Earlier message' };
+
+const SIGNAL_TEMPLATES = {
+  no_progress: { name: 'No progress', action: 'blocked', instruction: 'Emit this marker if you have not made meaningful progress toward the goal after 3 consecutive turns.' },
+  blocked: { name: 'Blocked', action: 'blocked', instruction: 'Emit this marker if required information, access, or files are missing and you cannot proceed.' },
+  checkpoint: { name: 'Save checkpoint', action: 'checkpoint', instruction: 'Emit this marker after producing an updated deliverable file that should be saved as a checkpoint.' },
+  rollover: { name: 'Continue in new chat', action: 'rollover', instruction: 'Emit this marker when the conversation is getting long and should continue in a fresh chat.' },
+};
+
+export const LOOP_PRESETS = {
+  simple: {
+    maxIterations: 25, maxErrors: 1, maxNoProgress: 0, maxMinutes: 60, contextLimitAction: 'stop',
+    rollover: { max: 1, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
+    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0 }, signals: [],
+  },
+  rollover: {
+    maxIterations: 50, maxErrors: 1, maxNoProgress: 0, maxMinutes: 120, contextLimitAction: 'rollover',
+    rollover: { max: 2, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
+    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0 }, signals: [],
+  },
+  deliverable: {
+    maxIterations: 50, maxErrors: 1, maxNoProgress: 5, maxMinutes: 120, contextLimitAction: 'rollover',
+    rollover: { max: 3, unlimited: false, openerMode: 'original', template: '', checkpoint: 'optional' },
+    checkpoint: { enabled: true, selector: 'sole', filename: '', every: 0 }, signals: [],
+  },
+};
+
+export function isRolloverActive(policy) {
+  return policy?.contextLimitAction === 'rollover'
+    || Boolean(policy?.signals?.some(signal => signal.action === 'rollover'));
+}
+
+export function detectLoopPreset(policy) {
+  if (!policy) return '';
+  const hasSignals = Boolean(policy.signals?.length);
+  if (hasSignals) return '';
+  const cpEnabled = Boolean(policy.checkpoint?.enabled);
+  const rolloverOn = isRolloverActive(policy);
+  if (!cpEnabled && !rolloverOn && !policy.maxNoProgress) return 'simple';
+  if (!cpEnabled && rolloverOn && !policy.maxNoProgress) return 'rollover';
+  if (cpEnabled && rolloverOn && (policy.rollover?.checkpoint || 'none') !== 'none') return 'deliverable';
+  return '';
+}
+
+export function describeLoopPolicy(policy) {
+  if (!policy) return '';
+  const parts = [];
+  const turns = Number(policy.maxIterations);
+  if (turns === 0) parts.push('Unlimited turns');
+  else if (Number.isFinite(turns) && turns > 0) parts.push(`Up to ${turns} ${turns === 1 ? 'turn' : 'turns'}`);
+  const mins = Number(policy.maxMinutes);
+  if (Number.isFinite(mins) && mins > 0) parts.push(`${mins} min limit`);
+  if (isRolloverActive(policy)) {
+    if (policy.rollover?.unlimited) {
+      parts.push('Unlimited rollovers');
+    } else {
+      const max = Number(policy.rollover?.max ?? 0);
+      parts.push(max > 0 ? `Rollover up to ${max} ${max === 1 ? 'chat' : 'chats'}` : 'Rollover (0 chats allowed)');
+    }
+  } else {
+    parts.push('Single chat');
+  }
+  if (policy.checkpoint?.enabled) {
+    const mode = policy.checkpoint.selector === 'sole'
+      ? 'sole file'
+      : (policy.checkpoint.filename?.trim() || policy.checkpoint.selector);
+    parts.push(`Checkpoints (${mode})`);
+  }
+  const signalCount = policy.signals?.length || 0;
+  if (signalCount) parts.push(`${signalCount} custom ${signalCount === 1 ? 'signal' : 'signals'}`);
+  return parts.join(' · ');
+}
+
+export function planResumeFiles(loop) {
+  const base = (loop?.attachments || []).filter(file => file?.id);
+  const files = [...new Map(base.map(file => [file.id, file])).values()];
+  const latest = loop?.checkpoints?.at(-1);
+  if (!latest?.id) return { files, skippedCheckpoint: false };
+  if (files.some(file => file.id === latest.id)) return { files, skippedCheckpoint: false };
+  const sameName = files.filter(file => file.name && file.name === latest.name);
+  if (sameName.some(file => (latest.sha256 && file.sha256 && latest.sha256 !== file.sha256)
+    || (Number.isSafeInteger(latest.size) && Number.isSafeInteger(file.size) && latest.size !== file.size))) {
+    return { files, skippedCheckpoint: true };
+  }
+  if (!sameName.length) files.push(latest);
+  return { files, skippedCheckpoint: false };
+}
+
+export function buildResumeOpener(loop, checkpoint = loop?.checkpoints?.at(-1)) {
+  const originalPrompt = String(loop?.prompt || '').trim();
+  const policy = loop?.policy;
+  if (policy?.rollover?.openerMode === 'template' && policy.rollover.template) {
+    const values = {
+      originalPrompt,
+      previousSessionId: loop?.sessionId || loop?.chats?.at(-1)?.sessionId || '',
+      checkpointName: checkpoint?.name || '',
+    };
+    const rendered = policy.rollover.template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key) => (
+      Object.hasOwn(values, key) ? values[key] : match
+    )).trim();
+    if (rendered) return rendered;
+  }
+  if (originalPrompt) return originalPrompt;
+  return 'Continue the original task using the attached starting files and latest checkpoint.';
+}
+
+export function validateLoopDependencies(policy) {
+  if (!policy) return null;
+  if (isRolloverActive(policy) && policy.rollover?.checkpoint && policy.rollover.checkpoint !== 'none' && !policy.checkpoint?.enabled) {
+    return { tab: 'rollover', message: 'Enable Checkpoints to attach a checkpoint file on rollover.' };
+  }
+  if (policy.signals?.some(signal => signal.action === 'checkpoint') && !policy.checkpoint?.enabled) {
+    return { tab: 'signals', message: 'Enable Checkpoints to use a checkpoint signal rule.' };
+  }
+  return null;
+}
 
 export function loopOwnsThread(loop, threadId) {
   return Boolean(threadId && loop && (loop.threadId === threadId || loop.currentThreadId === threadId
@@ -28,7 +146,8 @@ export function loopSummary(loop) {
   else if (pending?.target) rollover = 'Replacement tab admitted, delivery unconfirmed';
   else if (Number.isInteger(pending?.createdBrowserTabId)) rollover = 'Replacement tab created, connection unconfirmed';
   else if (pending) rollover = 'Replacement tab creation unconfirmed';
-  return [detail, `Turn ${loop.iteration} of ${loop.maxIterations}`, loop.decision?.rule, loop.reason, rollover, pending?.openError]
+  const turnText = loop.maxIterations > 0 ? `Turn ${loop.iteration} of ${loop.maxIterations}` : `Turn ${loop.iteration} (unlimited)`;
+  return [detail, turnText, loop.decision?.rule, loop.reason, rollover, pending?.openError]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }
 
@@ -40,53 +159,82 @@ export function checkpointSummary(result) {
   return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, message].filter(Boolean).join('\n');
 }
 
+function formatBytes(bytes) {
+  if (bytes == null || !Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function fileDescription(file) {
   return [file.name, file.size == null ? '' : `${file.size.toLocaleString()} bytes`, file.sha256 ? `SHA-256 ${file.sha256}` : '']
     .filter(Boolean).join(' · ');
 }
 
-function element(tag, text = '') {
+function element(tag, text = '', className = '') {
   const node = globalThis.document.createElement(tag);
   if (text) node.textContent = text;
+  if (className) node.className = className;
   return node;
 }
-
-function option(text, value) {
-  const node = element('option', text);
-  node.value = value;
-  return node;
-}
-
-function button(text, onClick) {
-  const node = element('button', text);
-  node.type = 'button';
-  node.className = 'ghost';
-  node.addEventListener('click', onClick);
-  return node;
-}
-
+function option(text, value) { const node = element('option', text); node.value = value; return node; }
+function button(text, onClick) { const node = element('button', text, 'ghost'); node.type = 'button'; node.addEventListener('click', onClick); return node; }
 function listFiles(host, files, noFilesText) {
-  host.replaceChildren(...(files.length ? files.map(file => element('li', fileDescription(file))) : [element('li', noFilesText)]));
+  host.replaceChildren(...(files.length ? files.map(file => element('li', fileDescription(file))) : [element('li', noFilesText, 'loop-file-empty')]));
 }
 
-export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments, onArmedChange, navigate, stop }) {
+export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachments, onArmedChange, navigate, createNewChat, notify, stop }) {
   const $ = id => globalThis.document.getElementById(id);
   const dialog = $('loopDialog');
   const form = $('loopForm');
   const library = $('libraryDialog');
   const signals = $('loopSignals');
   const scenarioSelect = $('loopScenario');
+  const stepTabs = Array.from(dialog.querySelectorAll('[data-loop-tab]'));
+  const stepPanels = Array.from(dialog.querySelectorAll('[data-loop-panel]'));
+  const presetCards = Array.from(dialog.querySelectorAll('[data-loop-preset]'));
+
   let scenarios = [];
+  let detectedChatFiles = [];
   let armed = null;
   let current = null;
+  let activeView = 'config';
+  let activeTab = 'basics';
   let scope = 0;
   let busy = false;
   let libraryRequest = null;
+  let tipTimer = 0;
 
   function setMessage(id, text, error = false) {
     const node = $(id);
     node.textContent = text;
     node.classList.toggle('error', error);
+  }
+
+  function hideTooltip() { clearTimeout(tipTimer); tipTimer = 0; $('loopTooltip').hidden = true; }
+  function placeTooltip(x, y) {
+    const tip = $('loopTooltip');
+    if (tip.hidden) return;
+    const rect = tip.getBoundingClientRect();
+    const maxX = Math.max(8, globalThis.window.innerWidth - rect.width - 12);
+    const maxY = Math.max(8, globalThis.window.innerHeight - rect.height - 12);
+    tip.style.left = `${Math.min(Math.max(8, x + 12), maxX)}px`;
+    tip.style.top = `${Math.min(Math.max(8, y + 14), maxY)}px`;
+  }
+  function scheduleTooltip(text, x, y) {
+    hideTooltip();
+    tipTimer = setTimeout(() => {
+      const tip = $('loopTooltip');
+      tip.textContent = text;
+      tip.hidden = false;
+      placeTooltip(x, y);
+    }, 100);
+  }
+
+  function selectStepTab(name) {
+    activeTab = name;
+    for (const tab of stepTabs) tab.setAttribute('aria-selected', String(tab.dataset.loopTab === name));
+    for (const panel of stepPanels) panel.hidden = panel.dataset.loopPanel !== name;
   }
 
   function invalidatePreview() {
@@ -103,52 +251,202 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     onArmedChange();
   }
 
+  function readSignalsDraft() {
+    return Array.from(signals.children, row => ({
+      name: row.querySelector('[data-name]').value,
+      instruction: row.querySelector('[data-instruction]').value,
+      action: row.querySelector('[data-action]').value,
+    }));
+  }
+
   function readCheckpoint() {
-    if (!$('loopCheckpointEnabled').checked) return { enabled: false, selector: 'sole', every: 0 };
+    if (!$('loopCheckpointEnabled').checked) return { enabled: false, selector: 'sole', filename: '', every: 0 };
     return {
       enabled: true,
       selector: $('loopCheckpointSelector').value,
       filename: $('loopCheckpointFilename').value,
-      every: $('loopCheckpointEvery').valueAsNumber,
+      every: $('loopCheckpointEveryOff').checked ? 0 : $('loopCheckpointEvery').valueAsNumber,
+    };
+  }
+
+  function findModelNoProgressRow() {
+    return Array.from(signals.children).find(row => (
+      row.querySelector('[data-action]').value === 'blocked'
+      && row.querySelector('[data-name]').value.trim().toLowerCase() === 'no progress'
+    )) || null;
+  }
+
+  function readDraftPolicy() {
+    const signalList = readSignalsDraft();
+    const contextLimitAction = $('loopContextLimit').value;
+    const rolloverOn = contextLimitAction === 'rollover' || signalList.some(signal => signal.action === 'rollover');
+    const openerMode = $('loopOpenerMode').value;
+    const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
+    const rolloverMax = Number.isFinite($('loopRolloverMax').valueAsNumber) ? $('loopRolloverMax').valueAsNumber : 1;
+    return {
+      maxIterations: turnsUnlimited ? 0 : $('loopMaxTurns').valueAsNumber,
+      maxErrors: $('loopMaxErrors').valueAsNumber,
+      maxNoProgress: $('loopNoProgressOff').checked ? 0 : $('loopNoProgress').valueAsNumber,
+      maxMinutes: $('loopMaxMinutesUnlimited').checked ? 0 : $('loopMaxMinutes').valueAsNumber,
+      contextLimitAction,
+      rollover: rolloverOn
+        ? { max: rolloverMax, unlimited: $('loopRolloverUnlimited').checked, openerMode, template: openerMode === 'template' ? $('loopOpenerTemplate').value : '', checkpoint: $('loopRolloverCheckpoint').value }
+        : { max: rolloverMax, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
+      checkpoint: readCheckpoint(),
+      signals: signalList,
     };
   }
 
   function readPolicy() {
-    if (!form.reportValidity()) return null;
-    return {
-      maxIterations: $('loopMaxTurns').valueAsNumber,
-      maxErrors: $('loopMaxErrors').valueAsNumber,
-      maxNoProgress: $('loopNoProgress').valueAsNumber,
-      maxMinutes: $('loopMaxMinutes').valueAsNumber,
-      contextLimitAction: $('loopContextLimit').value,
-      rollover: {
-        max: $('loopRolloverMax').valueAsNumber,
-        openerMode: $('loopOpenerMode').value,
-        template: $('loopOpenerTemplate').value,
-        checkpoint: $('loopRolloverCheckpoint').value,
-      },
-      checkpoint: readCheckpoint(),
-      signals: Array.from(signals.children, row => ({
-        name: row.querySelector('[data-name]').value,
-        instruction: row.querySelector('[data-instruction]').value,
-        action: row.querySelector('[data-action]').value,
-      })),
-    };
+    const invalid = form.querySelector(':invalid');
+    if (invalid) {
+      const panel = invalid.closest('[data-loop-panel]');
+      if (panel?.dataset.loopPanel) selectStepTab(panel.dataset.loopPanel);
+      invalid.reportValidity();
+      invalid.focus();
+      return null;
+    }
+    return readDraftPolicy();
+  }
+
+  function updatePill(id, text, tone = '') {
+    const node = $(id);
+    if (!node) return;
+    node.textContent = text;
+    node.className = `loop-pill${tone ? ` ${tone}` : ''}`;
+  }
+
+  function syncNumMode({ inputId, wrapId, badgeId, onBtnId, offBtnId, quickId, off, parentDisabled = false }) {
+    const input = $(inputId);
+    input.disabled = parentDisabled || off;
+    input.required = !parentDisabled && !off;
+    $(wrapId).hidden = off;
+    $(badgeId).hidden = !off;
+    $(onBtnId).setAttribute('aria-pressed', String(!off));
+    $(offBtnId).setAttribute('aria-pressed', String(off));
+    if (quickId) $(quickId).classList.toggle('is-inert', off);
   }
 
   function updateFields() {
-    const enabled = $('loopCheckpointEnabled').checked;
-    $('loopCheckpointOptions').hidden = !enabled;
-    $('loopCheckpointFilenameField').hidden = !enabled || $('loopCheckpointSelector').value === 'sole';
+    const cpEnabled = $('loopCheckpointEnabled').checked;
+    const signalRows = Array.from(signals.children);
+    const hasRolloverSignal = signalRows.some(row => row.querySelector('[data-action]').value === 'rollover');
+    const rolloverOn = $('loopContextLimit').value === 'rollover' || hasRolloverSignal;
+    const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
+    const minutesUnlimited = $('loopMaxMinutesUnlimited').checked;
+    const noProgressOff = $('loopNoProgressOff').checked;
+    const cpEveryOff = $('loopCheckpointEveryOff').checked;
+    const rolloverUnlimited = $('loopRolloverUnlimited').checked;
+
+    syncNumMode({ inputId: 'loopMaxTurns', wrapId: 'loopMaxTurnsWrap', badgeId: 'loopMaxTurnsUnlimitedBadge', onBtnId: 'loopMaxTurnsBoundedBtn', offBtnId: 'loopMaxTurnsUnlimitedBtn', quickId: 'loopMaxTurnsQuick', off: turnsUnlimited });
+    syncNumMode({ inputId: 'loopMaxMinutes', wrapId: 'loopMaxMinutesWrap', badgeId: 'loopMaxMinutesUnlimitedBadge', onBtnId: 'loopMaxMinutesBoundedBtn', offBtnId: 'loopMaxMinutesUnlimitedBtn', quickId: 'loopMaxMinutesQuick', off: minutesUnlimited });
+    syncNumMode({ inputId: 'loopNoProgress', wrapId: 'loopNoProgressWrap', badgeId: 'loopNoProgressOffBadge', onBtnId: 'loopNoProgressLimitBtn', offBtnId: 'loopNoProgressOffBtn', off: noProgressOff });
+    syncNumMode({ inputId: 'loopCheckpointEvery', wrapId: 'loopCheckpointEveryWrap', badgeId: 'loopCheckpointEveryOffBadge', onBtnId: 'loopCheckpointEveryLimitBtn', offBtnId: 'loopCheckpointEveryOffBtn', off: cpEveryOff, parentDisabled: !cpEnabled });
+    syncNumMode({ inputId: 'loopRolloverMax', wrapId: 'loopRolloverMaxWrap', badgeId: 'loopRolloverUnlimitedBadge', onBtnId: 'loopRolloverBoundedBtn', offBtnId: 'loopRolloverUnlimitedBtn', off: rolloverUnlimited, parentDisabled: !rolloverOn });
+
+    // Checkpoints panel visibility
+    $('loopCheckpointOffNote').hidden = cpEnabled;
+    $('loopCheckpointOptions').hidden = !cpEnabled;
+    $('loopCheckpointFilenameField').hidden = !cpEnabled || $('loopCheckpointSelector').value === 'sole';
     $('loopCheckpointFilename').required = !$('loopCheckpointFilenameField').hidden;
     $('loopCheckpointFilename').disabled = $('loopCheckpointFilenameField').hidden;
-    $('loopCheckpointEvery').disabled = !enabled;
-    $('loopOpenerTemplateField').hidden = $('loopOpenerMode').value !== 'template';
-    $('loopOpenerTemplate').required = !$('loopOpenerTemplateField').hidden;
-    $('loopOpenerTemplate').disabled = $('loopOpenerTemplateField').hidden;
-    $('loopAddSignal').disabled = signals.children.length >= 12;
+
+    // Rollover panel visibility
+    $('loopRolloverOffNote').hidden = rolloverOn;
+    $('loopRolloverOptions').hidden = !rolloverOn;
+    $('loopRolloverMaxHelp').textContent = rolloverUnlimited
+      ? 'Unlimited new chats; Bridge rate budgets still apply.' : 'Upper limit on rollover tabs for this run (0–5).';
+    const templateVisible = rolloverOn && $('loopOpenerMode').value === 'template';
+    $('loopOpenerTemplateField').hidden = !templateVisible;
+    $('loopOpenerTemplate').required = templateVisible;
+    $('loopOpenerTemplate').disabled = !templateVisible;
+    $('loopRolloverCheckpointWarn').hidden = !(rolloverOn && $('loopRolloverCheckpoint').value !== 'none' && !cpEnabled);
+    $('loopSeedOpenerFromChat').hidden = !getContext().firstUserMessage;
+
+    // Model-judged "No progress" sync (Gap D)
+    const modelNoProgressRow = findModelNoProgressRow();
+    const hasModelNoProgress = Boolean(modelNoProgressRow);
+    $('loopModelNoProgressEnabled').checked = hasModelNoProgress;
+    $('loopModelNoProgressField').hidden = !hasModelNoProgress;
+    $('loopModelStallBox').classList.toggle('active', hasModelNoProgress);
+    const modelTextInput = $('loopModelNoProgressText');
+    if (hasModelNoProgress && globalThis.document.activeElement !== modelTextInput) {
+      modelTextInput.value = modelNoProgressRow.querySelector('[data-instruction]').value;
+    }
+
+    // No-progress footgun warning on Basics
+    const noProgress = noProgressOff ? 0 : $('loopNoProgress').valueAsNumber;
+    const showNoProgressWarn = !cpEnabled && Number.isFinite(noProgress) && noProgress > 0;
+    $('loopNoProgressWarn').hidden = !showNoProgressWarn;
+    if (showNoProgressWarn) {
+      $('loopNoProgressWarnText').textContent = `Checkpoints are off, so every unfinished turn counts as no progress and will stop this Loop after ${noProgress} ${noProgress === 1 ? 'turn' : 'turns'}.`;
+    }
+
+    // Signals panel rows & numbering
+    $('loopSignalsEmpty').hidden = signalRows.length > 0;
+    $('loopAddSignal').disabled = signalRows.length >= 12;
+    for (const [index, row] of signalRows.entries()) {
+      row.querySelector('[data-order]').textContent = `Rule #${index + 1}`;
+      row.querySelector('[data-up]').disabled = index === 0;
+      row.querySelector('[data-down]').disabled = index === signalRows.length - 1;
+      const needsCp = row.querySelector('[data-action]').value === 'checkpoint' && !cpEnabled;
+      row.querySelector('[data-cp-warn]').hidden = !needsCp;
+    }
+
+    // Scenario & disarm controls
+    const selectedScenario = scenarios.find(scenario => scenario.id === scenarioSelect.value);
+    const metaBadge = $('loopScenarioMeta');
+    if (selectedScenario) {
+      const savedCount = selectedScenario.attachments?.length || 0;
+      const tags = ['Saved'];
+      if (selectedScenario.promptTemplate) tags.push('prompt');
+      if (savedCount) tags.push(`${savedCount} ${savedCount === 1 ? 'file' : 'files'}`);
+      metaBadge.textContent = tags.length > 1 ? tags.join(' · ') : 'Saved workflow';
+      metaBadge.className = 'loop-pill active';
+      metaBadge.hidden = false;
+    } else {
+      metaBadge.hidden = true;
+    }
+    $('loopScenarioPromptBar').hidden = !selectedScenario?.promptTemplate;
     $('loopDeleteScenario').disabled = !scenarioSelect.value;
     $('loopDisarm').hidden = !activeArmed();
+
+    // Tab badges
+    updatePill('loopBadgeCheckpoints', cpEnabled ? 'On' : 'Off', cpEnabled ? 'active' : '');
+    const maxRollovers = $('loopRolloverMax').valueAsNumber;
+    if (!rolloverOn) updatePill('loopBadgeRollover', 'Off');
+    else if (rolloverUnlimited) updatePill('loopBadgeRollover', '∞', 'active');
+    else if (Number.isFinite(maxRollovers) && maxRollovers > 0) updatePill('loopBadgeRollover', `≤${maxRollovers}`, 'active');
+    else updatePill('loopBadgeRollover', '0 max', 'warn');
+    updatePill('loopBadgeSignals', String(signalRows.length), signalRows.length ? 'active' : '');
+
+    // Preset highlight & live summary
+    const draft = readDraftPolicy();
+    const matchedPreset = detectLoopPreset(draft);
+    for (const card of presetCards) {
+      card.setAttribute('aria-pressed', String(card.dataset.loopPreset === matchedPreset));
+    }
+    const summaryHost = $('loopLiveSummary');
+    summaryHost.replaceChildren(
+      element('strong', 'Summary:'),
+      element('span', describeLoopPolicy(draft) || 'Configure limits above'),
+    );
+
+    // Visual execution flow preview
+    const flowSteps = [
+      { label: 'Turn 1', tone: 'active' },
+      { label: turnsUnlimited ? '∞ Turns' : `≤${draft.maxIterations || 0} turns`, tone: turnsUnlimited ? 'warn' : 'active' },
+      cpEnabled ? { label: `Track ${draft.checkpoint.selector === 'sole' ? 'sole file' : (draft.checkpoint.filename?.trim() || draft.checkpoint.selector)}`, tone: 'active' } : null,
+      rolloverOn ? { label: rolloverUnlimited ? 'Rollover ∞' : `Rollover ≤${draft.rollover.max}`, tone: rolloverUnlimited ? 'warn' : 'active' } : { label: 'Single chat', tone: '' },
+      hasModelNoProgress ? { label: 'Model stall stop', tone: 'active' } : null,
+      { label: 'Done marker', tone: 'active' },
+    ].filter(Boolean);
+    const flowNodes = [];
+    for (const [idx, step] of flowSteps.entries()) {
+      if (idx > 0) flowNodes.push(element('span', '→', 'loop-flow-arrow'));
+      flowNodes.push(element('span', step.label, `loop-flow-step${step.tone ? ` ${step.tone}` : ''}`));
+    }
+    $('loopFlowPreview').replaceChildren(...flowNodes);
   }
 
   function addSignal(signal = {}) {
@@ -156,36 +454,41 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     row.querySelector('[data-name]').value = signal.name || '';
     row.querySelector('[data-instruction]').value = signal.instruction || '';
     row.querySelector('[data-action]').value = signal.action || 'blocked';
-    row.querySelector('[data-up]').addEventListener('click', () => {
-      row.previousElementSibling?.before(row);
-      invalidatePreview();
-    });
-    row.querySelector('[data-down]').addEventListener('click', () => {
-      row.nextElementSibling?.after(row);
-      invalidatePreview();
-    });
+    row.querySelector('[data-up]').addEventListener('click', () => { row.previousElementSibling?.before(row); updateFields(); invalidatePreview(); });
+    row.querySelector('[data-down]').addEventListener('click', () => { row.nextElementSibling?.after(row); updateFields(); invalidatePreview(); });
     row.querySelector('[data-remove]').addEventListener('click', () => { row.remove(); updateFields(); invalidatePreview(); });
+    row.querySelector('[data-enable-cp]').addEventListener('click', () => { $('loopCheckpointEnabled').checked = true; updateFields(); invalidatePreview(); });
     signals.append(row);
     updateFields();
     return row;
   }
 
-  function fillPolicy(policy = {}) {
-    $('loopMaxTurns').value = policy.maxIterations ?? 50;
-    $('loopMaxErrors').value = policy.maxErrors ?? 1;
-    $('loopNoProgress').value = policy.maxNoProgress ?? 5;
-    $('loopMaxMinutes').value = policy.maxMinutes ?? 60;
-    $('loopContextLimit').value = policy.contextLimitAction ?? 'stop';
-    $('loopRolloverMax').value = policy.rollover?.max ?? 1;
-    $('loopOpenerMode').value = policy.rollover?.openerMode ?? 'original';
-    $('loopOpenerTemplate').value = policy.rollover?.template ?? '';
-    $('loopRolloverCheckpoint').value = policy.rollover?.checkpoint ?? 'none';
-    $('loopCheckpointEnabled').checked = policy.checkpoint?.enabled ?? false;
-    $('loopCheckpointSelector').value = policy.checkpoint?.selector ?? 'sole';
-    $('loopCheckpointFilename').value = policy.checkpoint?.filename ?? '';
-    $('loopCheckpointEvery').value = policy.checkpoint?.every ?? 0;
+  function fillPolicy(policy = LOOP_PRESETS.simple) {
+    const source = policy || LOOP_PRESETS.simple;
+    const turnsUnlimited = source.maxIterations === 0;
+    $('loopMaxTurnsUnlimited').checked = turnsUnlimited;
+    $('loopMaxTurns').value = turnsUnlimited ? 50 : (source.maxIterations ?? LOOP_PRESETS.simple.maxIterations);
+    const minutesUnlimited = source.maxMinutes === 0;
+    $('loopMaxMinutesUnlimited').checked = minutesUnlimited;
+    $('loopMaxMinutes').value = minutesUnlimited ? 60 : (source.maxMinutes ?? 60);
+    $('loopMaxErrors').value = source.maxErrors ?? 1;
+    const noProgressOff = !source.maxNoProgress;
+    $('loopNoProgressOff').checked = noProgressOff;
+    $('loopNoProgress').value = noProgressOff ? 5 : source.maxNoProgress;
+    $('loopContextLimit').value = source.contextLimitAction ?? 'stop';
+    $('loopRolloverUnlimited').checked = source.rollover?.unlimited === true;
+    $('loopRolloverMax').value = source.rollover?.max ?? 1;
+    $('loopOpenerMode').value = source.rollover?.openerMode ?? 'original';
+    $('loopOpenerTemplate').value = source.rollover?.template ?? '';
+    $('loopRolloverCheckpoint').value = source.rollover?.checkpoint ?? 'none';
+    $('loopCheckpointEnabled').checked = source.checkpoint?.enabled ?? false;
+    $('loopCheckpointSelector').value = source.checkpoint?.selector ?? 'sole';
+    $('loopCheckpointFilename').value = source.checkpoint?.filename ?? '';
+    const cpEveryOff = !source.checkpoint?.every;
+    $('loopCheckpointEveryOff').checked = cpEveryOff;
+    $('loopCheckpointEvery').value = cpEveryOff ? 5 : source.checkpoint.every;
     signals.replaceChildren();
-    for (const signal of policy.signals || []) addSignal(signal);
+    for (const signal of source.signals || []) addSignal(signal);
     updateFields();
     invalidatePreview();
   }
@@ -195,17 +498,59 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     const saved = scenarios.find(scenario => scenario.id === scenarioSelect.value)?.attachments || [];
     const { uploaded, pending, project } = getContext();
     const files = [...new Map([...saved, ...uploaded].map(file => [file.id, file])).values(), ...pending];
-    listFiles($('loopAttachmentList'), files, 'No files selected');
+    listFiles($('loopAttachmentList'), files, 'No starting files selected');
     $('loopProjectAttachment').hidden = !project;
+    const attachedIds = new Set(files.map(file => file.id).filter(Boolean));
+    const unattached = detectedChatFiles.filter(file => !attachedIds.has(file.id));
+    $('loopDetectedFilesBar').hidden = unattached.length === 0;
+    if (unattached.length > 0) {
+      $('loopDetectedFilesText').textContent = `Detected ${unattached.length} reusable ${unattached.length === 1 ? 'file' : 'files'} from this chat/project that can be attached for rollover.`;
+    }
     invalidatePreview();
+  }
+
+  function applyScenarioSelection(id) {
+    scenarioSelect.value = scenarios.some(scenario => scenario.id === id) ? id : '';
+    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
+    $('loopScenarioName').value = selected?.name || '';
+    $('loopScenarioPrompt').value = selected?.promptTemplate || '';
+    $('loopSaveFiles').checked = false;
+    fillPolicy(selected?.rules || LOOP_PRESETS.simple);
+    renderAttachments();
+    if (selected?.promptTemplate && !getContext().message.trim() && setPrompt) {
+      setPrompt(selected.promptTemplate);
+      setMessage('loopConfigStatus', `Loaded prompt template from "${selected.name}" into the composer.`);
+    }
+    renderScenarioList();
+  }
+
+  function renderScenarioList() {
+    const host = $('loopScenarioList');
+    if (!scenarios.length) { host.replaceChildren(element('div', 'No saved workflows yet. Save your current setup above to reuse it later.', 'loop-empty')); return; }
+    const rows = scenarios.map(scenario => {
+      const item = element('div', '', `loop-scenario-item${scenario.id === scenarioSelect.value ? ' active' : ''}`);
+      const info = element('div', '', 'loop-scenario-item-info');
+      info.append(element('div', scenario.name, 'loop-scenario-item-name'), element('div', describeLoopPolicy(scenario.rules) || 'Saved workflow', 'loop-scenario-item-sub'));
+      const actionsBox = element('div', '', 'loop-scenario-item-actions');
+      actionsBox.append(
+        button('Load', () => { applyScenarioSelection(scenario.id); renderView('config'); }),
+        button('Delete', () => deleteScenarioById(scenario.id)),
+      );
+      item.append(info, actionsBox);
+      return item;
+    });
+    host.replaceChildren(...rows);
   }
 
   function loadScenarioOptions(id = '') {
     scenarioSelect.replaceChildren(option('Quick setup', ''), ...scenarios.map(scenario => option(scenario.name, scenario.id)));
     scenarioSelect.value = scenarios.some(scenario => scenario.id === id) ? id : '';
-    $('loopScenarioName').value = scenarios.find(scenario => scenario.id === scenarioSelect.value)?.name || '';
+    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
+    $('loopScenarioName').value = selected?.name || '';
+    $('loopScenarioPrompt').value = selected?.promptTemplate || '';
     $('loopSaveFiles').checked = false;
     updateFields();
+    renderScenarioList();
   }
 
   async function perform(task) {
@@ -213,16 +558,18 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     const opened = scope;
     busy = true;
     setMessage('loopConfigStatus', '');
+    setMessage('loopManageStatus', '');
     try {
       const completion = task(() => scope === opened && dialog.open);
       $('loopEditor').inert = true;
+      $('loopManagePane').inert = true;
       await completion;
-    }
-    catch (error) {
-      if (scope === opened && dialog.open) setMessage('loopConfigStatus', error.message, true);
+    } catch (error) {
+      if (scope === opened && dialog.open) setMessage(activeView === 'manage' ? 'loopManageStatus' : 'loopConfigStatus', error.message, true);
     } finally {
       busy = false;
       $('loopEditor').inert = false;
+      $('loopManagePane').inert = false;
     }
   }
 
@@ -230,17 +577,20 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     if (dialog.open) return;
     current = loop;
     history = [];
+    detectedChatFiles = [];
     const opened = ++scope;
-    const threadId = getContext().threadId;
+    const { threadId, cwd } = getContext();
     const selected = activeArmed();
+    selectStepTab('basics');
     renderView(loop?.status === 'running' ? 'history' : 'config');
     dialog.showModal();
     setMessage('loopHistoryStatus', '');
+    setMessage('loopManageStatus', '');
     loadScenarioOptions(selected?.scenarioId);
     updateRun(loop);
     $('loopScenario').disabled = true;
     setMessage('loopConfigStatus', '');
-    fillPolicy(selected?.rules);
+    fillPolicy(selected?.rules || LOOP_PRESETS.simple);
     renderAttachments();
     await Promise.all([
       rpc('loop/scenarios/list', {}).then(result => {
@@ -252,6 +602,11 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
         .finally(() => { if (opened === scope) $('loopScenario').disabled = false; }),
       threadId ? loadHistory(threadId, opened) : Promise.resolve(),
       loadCheckpointThreads(threadId, opened),
+      threadId ? rpc('file/library/list', { threadId, cwd }).then(result => {
+        if (opened !== scope) return;
+        detectedChatFiles = (result.files || []).filter(file => file.source === 'history' || file.source === 'project');
+        renderAttachments();
+      }).catch(() => {}) : Promise.resolve(),
     ]);
   }
 
@@ -264,7 +619,7 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
       for (const thread of threads || []) {
         if (!thread.archived && thread.sessionId) field.append(option(thread.title || 'Untitled chat', thread.id));
       }
-      if (Array.from(field.options).some(option => option.value === threadId)) field.value = threadId;
+      if (Array.from(field.options).some(opt => opt.value === threadId)) field.value = threadId;
     } catch (error) {
       if (scope === opened) setMessage('loopCheckpointResult', error.message, true);
     }
@@ -283,100 +638,166 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
   }
 
   function renderView(view) {
-    $('loopConfigPane').hidden = view !== 'config';
+    activeView = view;
+    hideTooltip();
+    const isConfig = view === 'config';
+    $('loopConfigPane').hidden = !isConfig;
+    $('loopManagePane').hidden = view !== 'manage';
     $('loopHistoryPane').hidden = view !== 'history';
-    $('loopConfigTab').setAttribute('aria-pressed', String(view === 'config'));
+    $('loopHeaderWorkflow').hidden = !isConfig;
+    $('loopHeaderModeLabel').hidden = isConfig;
+    $('loopHeaderModeLabel').textContent = view === 'manage' ? 'Manage workflows' : 'Run history';
+    $('loopToggleSaveDrawer').hidden = !isConfig;
+    $('loopHistoryTab').hidden = !isConfig;
+    $('loopConfigTab').hidden = isConfig;
+    $('loopToggleSaveDrawer').setAttribute('aria-pressed', String(view === 'manage'));
+    $('loopConfigTab').setAttribute('aria-pressed', String(isConfig));
     $('loopHistoryTab').setAttribute('aria-pressed', String(view === 'history'));
   }
 
+  async function resumeInNewChat(loop) {
+    if (!loop?.policy || !createNewChat) return;
+    try {
+      if (dialog.open) dialog.close();
+      await createNewChat();
+      const { files, skippedCheckpoint } = planResumeFiles(loop);
+      if (replaceAttachments) replaceAttachments(files);
+      else for (const file of files) addAttachment?.(file);
+      setPrompt?.(buildResumeOpener(loop));
+      arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy });
+      notify?.(skippedCheckpoint
+        ? 'Ready to continue in a new chat (latest checkpoint skipped due to a filename conflict) — review and press Send.'
+        : 'Ready to continue in a new chat with starting files and latest checkpoint — review and press Send.');
+    } catch (error) {
+      notify?.(error.message, true);
+    }
+  }
+
   function renderHistory(loops) {
+    const badge = $('loopHistoryBadge');
+    const running = loops.some(loop => loop.status === 'running');
+    badge.hidden = loops.length === 0;
+    badge.textContent = running ? 'Live' : String(loops.length);
+    badge.className = running ? 'loop-pill warn' : 'loop-pill';
+
     const host = $('loopRunList');
     const openRuns = new Set(Array.from(host.querySelectorAll('details[open]'), node => node.dataset.runId));
     const records = loops.map((loop, index) => {
       const card = element('details');
       card.dataset.runId = loop.id;
       card.open = openRuns.has(loop.id) || index === 0;
-      card.append(element('summary', [loop.scenario, loopSummary(loop)].filter(Boolean).join(' · ')));
-      if (loop.startedAt) card.append(element('p', new Date(loop.startedAt).toLocaleString()));
-      if (loop.status === 'running') card.append(button('Stop Loop', stop));
-      if (loop.decision) {
-        const detail = decisionDescription(loop.decision);
-        card.append(element('p', detail));
+
+      const summary = element('summary');
+      const tone = outcomeTones[loop.status] || '';
+      summary.append(element('span', outcomes[loop.status] || loop.status, `loop-pill${tone ? ` ${tone}` : ''}`));
+      summary.append(element('span', [loop.scenario, loopSummary(loop)].filter(Boolean).join(' · ')));
+      card.append(summary);
+
+      const body = element('div', '', 'loop-run-body');
+      if (loop.startedAt) body.append(element('p', `Started ${new Date(loop.startedAt).toLocaleString()}`));
+      const actionsRow = element('div', '', 'loop-row-actions');
+      if (loop.status === 'running') {
+        actionsRow.append(button('Stop Loop', stop));
+      } else if (loop.policy && current?.status !== 'running') {
+        const lastChat = loop.chats?.at(-1);
+        if (lastChat && navigate) {
+          const btn = button('Resume in last chat', async () => {
+            try {
+              dialog.close();
+              await navigate(lastChat);
+              arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy });
+              setPrompt?.('Continue the original task using the plan and results already recorded in this conversation.');
+              notify?.('Ready to resume in the last chat — review the prompt and press Send.');
+            } catch (error) {
+              notify?.(error.message, true);
+            }
+          });
+          btn.classList.add('loop-btn-accent');
+          actionsRow.append(btn);
+        }
+        if (createNewChat) {
+          const btn = button('Resume in new chat', () => resumeInNewChat(loop));
+          btn.classList.add('loop-btn-accent');
+          actionsRow.append(btn);
+        }
+        actionsRow.append(button('Reuse settings in Setup', () => {
+          scenarioSelect.value = '';
+          $('loopScenarioName').value = '';
+          $('loopScenarioPrompt').value = '';
+          fillPolicy(loop.policy);
+          renderAttachments();
+          selectStepTab('basics');
+          renderView('config');
+          setMessage('loopConfigStatus', 'Loaded settings from previous run. Adjust if needed and click "Use for next message" to resume.');
+        }));
       }
-      if (loop.pendingRollover?.rateLimit?.recommendation) {
-        card.append(element('p', loop.pendingRollover.rateLimit.recommendation));
-      }
-      const counters = [`${loop.errors || 0} consecutive errors`, `${loop.noProgress || 0} completed turns without progress`, `${loop.rollovers || 0} rollovers`];
-      if (loop.deadlineAt && loop.status === 'running') counters.push(`deadline ${new Date(loop.deadlineAt).toLocaleTimeString()}`);
-      card.append(element('p', counters.join(' · ')));
+      if (actionsRow.children.length) body.append(actionsRow);
+      if (loop.decision) body.append(element('p', decisionDescription(loop.decision)));
+      if (loop.pendingRollover?.rateLimit?.recommendation) body.append(element('p', loop.pendingRollover.rateLimit.recommendation));
+      const metrics = element('div', '', 'loop-run-metrics');
+      metrics.append(
+        element('span', `${loop.errors || 0} errors`, 'loop-pill'),
+        element('span', `${loop.noProgress || 0} no-progress`, 'loop-pill'),
+        element('span', `${loop.rollovers || 0} rollovers`, 'loop-pill'),
+      );
+      if (loop.deadlineAt && loop.status === 'running') metrics.append(element('span', `Deadline ${new Date(loop.deadlineAt).toLocaleTimeString()}`, 'loop-pill warn'));
+      body.append(metrics);
+
       const chats = loop.chats || [];
       if (chats.length) {
+        body.append(element('h4', 'Chats'));
         const list = element('ul');
         for (const [chatIndex, chat] of chats.entries()) {
           const item = element('li');
           const label = chatIndex === 0 ? 'Original chat' : `Continued chat ${chatIndex}`;
-          item.append(button(`${label}${chat.threadId === loop.currentThreadId ? ' · Current' : ''}`, () => {
-            dialog.close();
-            navigate(chat);
-          }));
+          item.append(button(`${label}${chat.threadId === loop.currentThreadId ? ' · Current' : ''}`, () => { dialog.close(); navigate(chat); }));
           if (/^[A-Za-z0-9_-]{1,128}$/.test(chat.sessionId || '')) {
-            const link = element('a', 'View in ChatGPT');
-            link.href = `https://chatgpt.com/c/${encodeURIComponent(chat.sessionId)}`;
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
+            const link = Object.assign(element('a', 'View in ChatGPT'), { href: `https://chatgpt.com/c/${encodeURIComponent(chat.sessionId)}`, target: '_blank', rel: 'noopener noreferrer' });
             item.append(' ', link);
           }
           list.append(item);
         }
-        card.append(list);
+        body.append(list);
       }
       if (loop.attachments?.length) {
-        card.append(element('h4', 'Starting attachments'));
-        const list = element('ul');
+        body.append(element('h4', 'Starting attachments'));
+        const list = element('ul', '', 'loop-file-list');
         listFiles(list, loop.attachments, '');
-        card.append(list);
+        body.append(list);
       }
-      if (loop.checkpointStatus && (loop.checkpointStatus.state !== 'invalid' || !loop.checkpointFailures?.length)) {
-        card.append(element('p', checkpointSummary(loop.checkpointStatus)));
-      }
+      if (loop.checkpointStatus && (loop.checkpointStatus.state !== 'invalid' || !loop.checkpointFailures?.length)) body.append(element('p', checkpointSummary(loop.checkpointStatus)));
       if (loop.checkpointFailures?.length) {
-        card.append(element('h4', 'Checkpoint failures'));
+        body.append(element('h4', 'Checkpoint failures'));
         const list = element('ul');
-        for (const result of loop.checkpointFailures) {
-          list.append(element('li', `Turn ${result.iteration} · ${checkpointSummary(result)}`));
-        }
-        card.append(list);
+        for (const result of loop.checkpointFailures) list.append(element('li', `Turn ${result.iteration} · ${checkpointSummary(result)}`));
+        body.append(list);
       }
       if (loop.checkpoints?.length) {
-        card.append(element('h4', 'Saved checkpoints'));
+        body.append(element('h4', 'Saved checkpoints'));
         const list = element('ul');
         for (const file of loop.checkpoints) {
           const item = element('li', `Turn ${file.iteration} · ${fileDescription(file)}`);
-          if (file.id) {
-            const link = element('a', 'Download');
-            link.href = `/attachment/${encodeURIComponent(file.id)}`;
-            link.download = file.name;
-            item.append(' ', link);
-          }
+          if (file.id) item.append(' ', Object.assign(element('a', 'Download'), { href: `/attachment/${encodeURIComponent(file.id)}`, download: file.name }));
           list.append(item);
         }
-        card.append(list);
+        body.append(list);
       }
       if (loop.signals?.completion) {
         const marks = element('details');
         marks.append(element('summary', 'Run markers'), element('p', `Completion · ${loop.signals.completion}`));
         for (const signal of loop.signals.custom || []) marks.append(element('p', `${signal.name} · ${signal.marker}`));
-        card.append(marks);
+        body.append(marks);
       }
       if (loop.history?.length) {
-        card.append(element('h4', 'Turn decisions'));
+        body.append(element('h4', 'Turn decisions'));
         const decisions = element('ul');
         for (const entry of [...loop.history].reverse()) decisions.append(element('li', `Turn ${entry.iteration} · ${decisionDescription(entry)}`));
-        card.append(decisions);
+        body.append(decisions);
       }
+      card.append(body);
       return card;
     });
-    host.replaceChildren(...(records.length ? records : [element('p', 'No Loop runs in this chat.')]));
+    host.replaceChildren(...(records.length ? records : [element('div', 'No Loop runs in this chat yet.', 'loop-empty')]));
   }
 
   function decisionDescription(entry) {
@@ -392,109 +813,317 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     renderHistory(loop ? [loop, ...history.filter(record => record.id !== loop.id)] : history);
   }
 
+  function setLibraryLoader(text = '') { $('libraryLoader').hidden = !text; $('libraryLoaderText').textContent = text; }
+
+  function setLibraryDisabled(disabled) {
+    for (const row of $('libraryList').children) {
+      row.classList.toggle('is-disabled', disabled);
+      const box = row.querySelector('input[type="checkbox"]');
+      if (box) box.disabled = disabled;
+    }
+    $('librarySelectAll').disabled = disabled;
+    $('libraryClearAll').disabled = disabled;
+  }
+
+  function updateLibrarySelection() {
+    const req = libraryRequest;
+    const count = req ? req.selected.size : 0;
+    const total = req ? req.files.size : 0;
+    $('librarySelectionCount').textContent = `${count} of ${total} selected`;
+    $('libraryAttach').textContent = count > 1 ? `Attach selected (${count})` : (count === 1 ? 'Attach 1 file' : 'Attach selected');
+    $('libraryAttach').disabled = !req || req.selecting || count === 0;
+    $('libraryClearAll').disabled = !req || req.selecting || count === 0;
+    $('librarySelectAll').disabled = !req || req.selecting || total === 0 || count === total;
+  }
+
   function libraryIsCurrent(request) {
     if (request !== libraryRequest || !library.open) return false;
-    const context = getContext();
-    if (request.threadId === context.threadId && request.sourceClientId === context.sourceClientId && request.cwd === context.cwd) return true;
+    const ctx = getContext();
+    if (request.threadId === ctx.threadId && request.sourceClientId === ctx.sourceClientId && request.cwd === ctx.cwd) return true;
+    setLibraryLoader('');
     setMessage('libraryStatus', 'The selected chat, tab or project changed. Reopen the Library for the current composer.', true);
-    $('libraryFiles').disabled = true;
+    setLibraryDisabled(true);
     $('libraryAttach').disabled = true;
     return false;
   }
 
   async function openLibrary() {
     if (library.open) return;
-    const { threadId, sourceClientId, cwd } = getContext();
-    const request = { threadId, sourceClientId, cwd, files: new Map() };
+    const { threadId, sourceClientId, cwd, uploaded } = getContext();
+    const attachedIds = new Set((uploaded || []).map(file => file.id).filter(Boolean));
+    const request = { threadId, sourceClientId, cwd, files: new Map(), selected: new Set(), selecting: false };
     libraryRequest = request;
-    $('libraryFiles').replaceChildren();
+    $('libraryList').replaceChildren();
+    $('libraryToolbar').hidden = true;
+    $('libraryEmpty').hidden = true;
     $('libraryAttach').disabled = true;
+    $('libraryAttach').textContent = 'Attach selected';
     $('libraryScope').textContent = '';
-    setMessage('libraryStatus', 'Looking up files…');
+    setMessage('libraryStatus', '');
+    setLibraryLoader('Loading available files…');
     library.showModal();
     try {
       const result = await rpc('file/library/list', { threadId, cwd });
       if (!libraryIsCurrent(request)) return;
+      setLibraryLoader('');
       $('libraryScope').textContent = result.remoteAvailable
-        ? 'Files available to this composer.' : 'Bridge uploads, project files and attachments from this chat. Remote ChatGPT Library browsing is unavailable.';
+        ? 'Select one or more files to attach to this composer.'
+        : 'Bridge uploads, project files, and attachments from this chat.';
       for (const file of result.files || []) {
         if (!file?.id || !file.name || !file.selectionIdentity) continue;
         request.files.set(file.id, file);
-        const size = file.size == null ? '' : ` · ${file.size.toLocaleString()} bytes`;
-        $('libraryFiles').append(option(`${file.name} · ${sources[file.source] || 'Library'}${size}`, file.id));
+        const row = element('label', '', 'library-item');
+        row.dataset.fileId = file.id;
+        const box = element('input');
+        box.type = 'checkbox';
+        box.addEventListener('change', () => {
+          if (box.checked) request.selected.add(file.id);
+          else request.selected.delete(file.id);
+          row.classList.toggle('selected', box.checked);
+          updateLibrarySelection();
+        });
+        const info = element('div', '', 'library-item-info');
+        const name = element('div', file.name, 'library-item-name');
+        name.title = file.name;
+        const meta = element('div', '', 'library-item-meta');
+        meta.append(element('span', sources[file.source] || 'Library', 'loop-pill'));
+        if (file.size != null) meta.append(element('span', formatBytes(file.size)));
+        if (file.cached) meta.append(element('span', 'Cached', 'loop-pill good'));
+        if (attachedIds.has(file.id)) meta.append(element('span', 'Attached', 'loop-pill active'));
+        info.append(name, meta);
+        row.append(box, info);
+        $('libraryList').append(row);
       }
-      $('libraryFiles').selectedIndex = -1;
-      setMessage('libraryStatus', request.files.size ? '' : 'No reusable files are available for this composer.');
+      $('libraryToolbar').hidden = request.files.size === 0;
+      $('libraryEmpty').hidden = request.files.size > 0;
+      updateLibrarySelection();
     } catch (error) {
-      if (libraryIsCurrent(request)) setMessage('libraryStatus', error.message, true);
+      if (libraryIsCurrent(request)) { setLibraryLoader(''); setMessage('libraryStatus', error.message, true); }
     }
   }
 
-  async function selectLibraryFile() {
+  async function selectLibraryFiles() {
     const request = libraryRequest;
-    const id = $('libraryFiles').value;
-    if (!request || !libraryIsCurrent(request) || !request.files.has(id) || request.selecting) return;
+    const ids = request ? [...request.selected].filter(id => request.files.has(id)) : [];
+    if (!request || !libraryIsCurrent(request) || !ids.length || request.selecting) return;
     request.selecting = true;
     $('libraryAttach').disabled = true;
-    $('libraryFiles').disabled = true;
-    setMessage('libraryStatus', 'Verifying selected file…');
+    setLibraryDisabled(true);
+    setMessage('libraryStatus', '');
+    const errors = [];
+    let attachedCount = 0;
     try {
-      const { file } = await rpc('file/library/select', {
-        threadId: request.threadId, sourceClientId: request.sourceClientId, cwd: request.cwd, id,
-        selectionIdentity: request.files.get(id).selectionIdentity,
-      });
+      for (const [index, id] of ids.entries()) {
+        if (!libraryIsCurrent(request)) return;
+        const entry = request.files.get(id);
+        setLibraryLoader(`Attaching ${index + 1} of ${ids.length}${entry.cached ? ' (cached)' : ''}: ${entry.name}…`);
+        try {
+          const { file } = await rpc('file/library/select', {
+            threadId: request.threadId, sourceClientId: request.sourceClientId, cwd: request.cwd, id,
+            selectionIdentity: entry.selectionIdentity,
+          });
+          if (!libraryIsCurrent(request)) return;
+          if (!file?.id || !file.name) throw new Error('Bridge did not return a verified attachment');
+          addAttachment(file);
+          attachedCount++;
+          request.selected.delete(id);
+          const row = Array.from($('libraryList').children).find(node => node.dataset.fileId === id);
+          if (row) { row.querySelector('input').checked = false; row.classList.remove('selected'); }
+        } catch (error) {
+          errors.push(`${entry.name}: ${error.message}`);
+        }
+      }
       if (!libraryIsCurrent(request)) return;
-      if (!file?.id || !file.name) throw new Error('Bridge did not return a verified attachment');
-      addAttachment(file);
-      library.close();
       renderAttachments();
-    } catch (error) {
-      if (libraryIsCurrent(request)) setMessage('libraryStatus', error.message, true);
+      if (!errors.length) library.close();
+      else setMessage('libraryStatus', `${attachedCount ? `Attached ${attachedCount} of ${ids.length}. ` : ''}${errors.join(' · ')}`, true);
     } finally {
       request.selecting = false;
-      if (libraryIsCurrent(request)) {
-        $('libraryFiles').disabled = false;
-        $('libraryAttach').disabled = !$('libraryFiles').value;
-      }
+      setLibraryLoader('');
+      if (libraryIsCurrent(request)) { setLibraryDisabled(false); updateLibrarySelection(); }
     }
   }
 
-  form.addEventListener('input', () => { updateFields(); invalidatePreview(); });
+  // Tab switching + arrow-key navigation
+  for (const [index, tab] of stepTabs.entries()) {
+    tab.addEventListener('click', () => selectStepTab(tab.dataset.loopTab));
+    tab.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+      event.preventDefault();
+      const next = stepTabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + stepTabs.length) % stepTabs.length];
+      selectStepTab(next.dataset.loopTab);
+      next.focus();
+    });
+  }
+
+  // Quick-start preset cards & cursor-following tooltips
+  for (const card of presetCards) {
+    card.addEventListener('click', () => {
+      hideTooltip();
+      const preset = LOOP_PRESETS[card.dataset.loopPreset];
+      if (!preset) return;
+      scenarioSelect.value = '';
+      $('loopScenarioName').value = '';
+      $('loopScenarioPrompt').value = '';
+      fillPolicy(preset);
+      renderAttachments();
+      renderScenarioList();
+      setMessage('loopConfigStatus', '');
+    });
+  }
+  for (const node of dialog.querySelectorAll('[data-tip]')) {
+    node.addEventListener('mouseenter', e => scheduleTooltip(node.dataset.tip, e.clientX, e.clientY));
+    node.addEventListener('mousemove', e => placeTooltip(e.clientX, e.clientY));
+    node.addEventListener('mouseleave', hideTooltip);
+    node.addEventListener('focus', () => { const r = node.getBoundingClientRect(); scheduleTooltip(node.dataset.tip, r.left + 8, r.bottom - 4); });
+    node.addEventListener('blur', hideTooltip);
+  }
+  $('loopToggleSaveDrawer').addEventListener('click', () => { renderView('manage'); renderScenarioList(); $('loopScenarioName').focus(); });
+
+  // Contextual 1-click fixes & Gap A/B/D/E controls
+  function ensureModelNoProgressSignal() {
+    let row = findModelNoProgressRow();
+    if (!row && signals.children.length < 12) row = addSignal(SIGNAL_TEMPLATES.no_progress);
+    updateFields();
+    invalidatePreview();
+    return row;
+  }
+
+  $('loopFixNoProgressZero').addEventListener('click', () => { $('loopNoProgressOff').checked = true; updateFields(); invalidatePreview(); });
+  $('loopFixNoProgressSignal').addEventListener('click', () => { $('loopNoProgressOff').checked = true; ensureModelNoProgressSignal(); $('loopModelNoProgressText').focus(); });
+  $('loopFixNoProgressEnableCp').addEventListener('click', () => { $('loopCheckpointEnabled').checked = true; updateFields(); invalidatePreview(); selectStepTab('checkpoints'); });
+  function setToggleMode(checkboxId, off, focusInputId) {
+    $(checkboxId).checked = off; updateFields(); invalidatePreview();
+    if (!off && focusInputId) $(focusInputId).focus();
+  }
+  for (const [onId, offId, boxId, inputId] of [
+    ['loopMaxTurnsBoundedBtn', 'loopMaxTurnsUnlimitedBtn', 'loopMaxTurnsUnlimited', 'loopMaxTurns'],
+    ['loopMaxMinutesBoundedBtn', 'loopMaxMinutesUnlimitedBtn', 'loopMaxMinutesUnlimited', 'loopMaxMinutes'],
+    ['loopNoProgressLimitBtn', 'loopNoProgressOffBtn', 'loopNoProgressOff', 'loopNoProgress'],
+    ['loopCheckpointEveryLimitBtn', 'loopCheckpointEveryOffBtn', 'loopCheckpointEveryOff', 'loopCheckpointEvery'],
+    ['loopRolloverBoundedBtn', 'loopRolloverUnlimitedBtn', 'loopRolloverUnlimited', 'loopRolloverMax'],
+  ]) {
+    $(onId).addEventListener('click', () => setToggleMode(boxId, false, inputId));
+    $(offId).addEventListener('click', () => setToggleMode(boxId, true));
+  }
+  for (const btn of dialog.querySelectorAll('[data-set-input]')) {
+    btn.addEventListener('click', () => {
+      const target = $(btn.dataset.setInput);
+      if (!target) return;
+      if (btn.dataset.setInput === 'loopMaxTurns') $('loopMaxTurnsUnlimited').checked = false;
+      if (btn.dataset.setInput === 'loopMaxMinutes') $('loopMaxMinutesUnlimited').checked = false;
+      target.value = btn.dataset.setVal; updateFields(); invalidatePreview();
+    });
+  }
+  for (const btn of dialog.querySelectorAll('[data-step-input]')) {
+    btn.addEventListener('click', () => {
+      const target = $(btn.dataset.stepInput);
+      if (!target || target.disabled) return;
+      const min = target.min === '' ? -Infinity : Number(target.min);
+      const max = target.max === '' ? Infinity : Number(target.max);
+      const base = Number.isFinite(target.valueAsNumber) ? target.valueAsNumber : (Number.isFinite(min) ? min : 0);
+      target.value = String(Math.min(max, Math.max(min, base + (Number(btn.dataset.step) || 0))));
+      updateFields(); invalidatePreview();
+    });
+  }
+  $('loopModelNoProgressEnabled').addEventListener('change', () => {
+    if ($('loopModelNoProgressEnabled').checked) { ensureModelNoProgressSignal(); $('loopModelNoProgressText').focus(); }
+    else { findModelNoProgressRow()?.remove(); updateFields(); invalidatePreview(); }
+  });
+  $('loopModelNoProgressText').addEventListener('input', () => {
+    const row = findModelNoProgressRow();
+    if (row) row.querySelector('[data-instruction]').value = $('loopModelNoProgressText').value;
+    invalidatePreview();
+  });
+  $('loopEnableCpForRollover').addEventListener('click', () => { $('loopCheckpointEnabled').checked = true; updateFields(); invalidatePreview(); });
+  $('loopApplyScenarioPrompt').addEventListener('click', () => {
+    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
+    if (!selected?.promptTemplate) return;
+    setPrompt?.(selected.promptTemplate);
+    setMessage('loopConfigStatus', `Loaded prompt template from "${selected.name}" into the composer.`);
+  });
+  $('loopCopyPromptToScenario').addEventListener('click', () => {
+    const message = getContext().message.trim();
+    if (!message) { setMessage('loopManageStatus', 'Composer prompt is empty.', true); return; }
+    $('loopScenarioPrompt').value = message;
+    $('loopScenarioPrompt').focus();
+    setMessage('loopManageStatus', 'Copied composer prompt into the workflow template. Click "Save workflow" to persist.');
+  });
+  $('loopOpenDetectedLibrary').addEventListener('click', openLibrary);
+  $('loopSeedOpenerFromChat').addEventListener('click', () => {
+    const first = getContext().firstUserMessage;
+    if (!first) return;
+    $('loopOpenerTemplate').value = `Continue this task in a fresh chat using the attached starting files and latest checkpoint ({{checkpointName}}).\n\nOriginal task:\n${first}`;
+    $('loopOpenerTemplate').focus(); updateFields(); invalidatePreview();
+  });
+  for (const chip of dialog.querySelectorAll('[data-insert-var]')) {
+    chip.addEventListener('click', () => {
+      const ta = $('loopOpenerTemplate'), token = chip.dataset.insertVar || '';
+      const start = ta.selectionStart ?? ta.value.length, end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+      ta.focus(); ta.setSelectionRange(start + token.length, start + token.length);
+      updateFields(); invalidatePreview();
+    });
+  }
+  for (const chip of dialog.querySelectorAll('[data-signal-template]')) {
+    chip.addEventListener('click', () => {
+      const template = SIGNAL_TEMPLATES[chip.dataset.signalTemplate];
+      if (!template || signals.children.length >= 12) return;
+      if (template.action === 'checkpoint' && !$('loopCheckpointEnabled').checked) $('loopCheckpointEnabled').checked = true;
+      const row = addSignal(template); invalidatePreview(); row.querySelector('[data-name]').focus();
+    });
+  }
+
+  form.addEventListener('input', event => { if (event.target !== $('loopModelNoProgressEnabled')) { updateFields(); invalidatePreview(); } });
+  form.addEventListener('change', event => { if (event.target !== $('loopModelNoProgressEnabled')) { updateFields(); invalidatePreview(); } });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (busy) return;
     const rules = readPolicy();
     if (!rules) return;
-    if (rules.rollover.checkpoint !== 'none' || rules.signals.some(signal => signal.action === 'checkpoint')) {
-      if (!rules.checkpoint.enabled) {
-        setMessage('loopConfigStatus', 'Enable checkpoint selection for this rule.', true);
-        return;
-      }
+    const dependencyError = validateLoopDependencies(rules);
+    if (dependencyError) {
+      selectStepTab(dependencyError.tab);
+      setMessage('loopConfigStatus', dependencyError.message, true);
+      return;
     }
     arm({ threadId: getContext().threadId, scenarioId: scenarioSelect.value, rules });
     dialog.close();
   });
-  dialog.addEventListener('close', () => { scope++; });
+  dialog.addEventListener('close', () => { scope++; hideTooltip(); });
   $('loopConfigTab').addEventListener('click', () => renderView('config'));
   $('loopHistoryTab').addEventListener('click', () => renderView('history'));
+  $('loopManageBack').addEventListener('click', () => renderView('config'));
   $('loopClose').addEventListener('click', () => dialog.close());
+  $('loopManageClose').addEventListener('click', () => dialog.close());
+  $('loopHistoryClose').addEventListener('click', () => dialog.close());
   $('loopAddSignal').addEventListener('click', () => addSignal().querySelector('[data-name]').focus());
   $('loopDisarm').addEventListener('click', () => { arm(null); dialog.close(); });
   $('loopLibrary').addEventListener('click', openLibrary);
-  scenarioSelect.addEventListener('change', () => {
-    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
-    $('loopScenarioName').value = selected?.name || '';
-    $('loopSaveFiles').checked = false;
-    fillPolicy(selected?.rules);
-    renderAttachments();
-  });
+  scenarioSelect.addEventListener('change', () => applyScenarioSelection(scenarioSelect.value));
+  function deleteScenarioById(id) {
+    if (!id) return;
+    perform(async stillOpen => {
+      await rpc('loop/scenarios/delete', { id });
+      if (!stillOpen()) return;
+      scenarios = scenarios.filter(scenario => scenario.id !== id);
+      if (activeArmed()?.scenarioId === id) arm(null);
+      const wasSelected = scenarioSelect.value === id;
+      loadScenarioOptions(wasSelected ? '' : scenarioSelect.value);
+      if (wasSelected) fillPolicy(LOOP_PRESETS.simple);
+      renderAttachments();
+      setMessage('loopManageStatus', 'Workflow deleted.');
+    });
+  }
   $('loopSaveScenario').addEventListener('click', () => perform(async stillOpen => {
     const rules = readPolicy();
-    if (!rules) return;
+    if (!rules) { renderView('config'); return; }
+    const dependencyError = validateLoopDependencies(rules);
+    if (dependencyError) { renderView('config'); selectStepTab(dependencyError.tab); throw new Error(dependencyError.message); }
     const name = $('loopScenarioName').value.trim();
-    if (!name) throw new Error('Enter a scenario name.');
+    if (!name) { $('loopScenarioName').focus(); throw new Error('Enter a workflow name.'); }
     const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
-    const params = { name, rules, ...(selected?.name === name ? { id: selected.id } : {}) };
+    const params = { name, rules, promptTemplate: $('loopScenarioPrompt').value, ...(selected?.name === name ? { id: selected.id } : {}) };
     if ($('loopSaveFiles').checked) {
       await uploadAttachments();
       if (!stillOpen()) return;
@@ -505,23 +1134,18 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     scenarios = [...scenarios.filter(item => item.id !== scenario.id), scenario];
     loadScenarioOptions(scenario.id);
     renderAttachments();
-    setMessage('loopConfigStatus', `Saved ${scenario.name}.`);
+    setMessage('loopManageStatus', `Saved workflow "${scenario.name}".`);
+    setMessage('loopConfigStatus', `Saved workflow "${scenario.name}".`);
   }));
-  $('loopDeleteScenario').addEventListener('click', () => perform(async stillOpen => {
-    const id = scenarioSelect.value;
-    if (!id) return;
-    await rpc('loop/scenarios/delete', { id });
-    if (!stillOpen()) return;
-    scenarios = scenarios.filter(scenario => scenario.id !== id);
-    if (activeArmed()?.scenarioId === id) arm(null);
-    loadScenarioOptions();
-    fillPolicy();
-    renderAttachments();
-    setMessage('loopConfigStatus', 'Scenario deleted.');
-  }));
+  $('loopDeleteScenario').addEventListener('click', () => deleteScenarioById(scenarioSelect.value));
   $('loopPreviewButton').addEventListener('click', () => perform(async stillOpen => {
     const rules = readPolicy();
     if (!rules) return;
+    const dependencyError = validateLoopDependencies(rules);
+    if (dependencyError) {
+      selectStepTab(dependencyError.tab);
+      throw new Error(dependencyError.message);
+    }
     const { threadId, message, uploaded, pending, project } = getContext();
     const { opener, attachments, effectiveAttachments, checkpoint, blockedReason, attachmentNotice } = await rpc('loop/preview', {
       threadId, message, rules, scenarioId: scenarioSelect.value, attachments: uploaded.map(file => file.id),
@@ -545,10 +1169,22 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     });
     if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint), checkpoint?.state === 'invalid');
   }));
-  $('libraryFiles').addEventListener('change', () => { $('libraryAttach').disabled = !libraryRequest?.files.has($('libraryFiles').value); });
-  $('libraryAttach').addEventListener('click', selectLibraryFile);
-  $('libraryFiles').addEventListener('dblclick', selectLibraryFile);
-  library.addEventListener('close', () => { libraryRequest = null; $('libraryFiles').disabled = false; });
+  function setAllLibrarySelected(checked) {
+    const request = libraryRequest;
+    if (!request || request.selecting) return;
+    request.selected.clear();
+    for (const row of $('libraryList').children) {
+      const box = row.querySelector('input[type="checkbox"]');
+      if (box) box.checked = checked;
+      row.classList.toggle('selected', checked);
+      if (checked && row.dataset.fileId) request.selected.add(row.dataset.fileId);
+    }
+    updateLibrarySelection();
+  }
+  $('librarySelectAll').addEventListener('click', () => setAllLibrarySelected(true));
+  $('libraryClearAll').addEventListener('click', () => setAllLibrarySelected(false));
+  $('libraryAttach').addEventListener('click', selectLibraryFiles);
+  library.addEventListener('close', () => { libraryRequest = null; setLibraryLoader(''); });
 
-  return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments };
+  return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments, resumeInNewChat };
 }

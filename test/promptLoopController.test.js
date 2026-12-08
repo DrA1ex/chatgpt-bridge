@@ -233,4 +233,20 @@ test('only proved non-delivery can enter the consecutive failure retry budget', 
   manager.finish('failed', '');
   await until(() => controller.get('thread').status === 'failed');
   assert.equal(manager.sent.length, 2);
+  assert.equal(controller.get('thread').prompt, 'Work');
+});
+
+test('unlimited turns loop continues past multiple turns until completion marker', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });
+  await controller.start({ threadId: 'thread', message: 'Long task', rules: { maxIterations: 0, maxNoProgress: 0 } });
+  assert.equal(controller.get('thread').maxIterations, 0);
+  const marker = manager.sent[0].params.metadata.promptLoopMarker;
+  manager.finish('completed', 'Turn 1');
+  await until(() => manager.sent.length === 2);
+  manager.finish('completed', 'Turn 2');
+  await until(() => manager.sent.length === 3);
+  manager.finish('completed', `Done\n${marker}`);
+  await until(() => controller.get('thread').status === 'completed');
+  assert.equal(controller.get('thread').iteration, 3);
 });

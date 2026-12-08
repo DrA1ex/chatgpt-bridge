@@ -771,7 +771,7 @@
         return;
       }
       const base64 = String(data.contentBase64 || '');
-      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      const bytes = data.bytes instanceof Uint8Array ? data.bytes : base64ToBytes(base64);
       const uploaded = Number.isInteger(artifact.historySource?.attachmentIndex);
       if (!uploaded) data = { ...data, ...globalThis.ChatGptArtifactImage.normalizeImageArtifact(bytes, {
         ...artifact, ...data, kind: artifact.kind,
@@ -832,14 +832,16 @@
           if (Number.isSafeInteger(artifact.size) && buffer.byteLength !== artifact.size) {
             throw new Error('ChatGPT returned a different file size');
           }
-          const image = globalThis.ChatGptArtifactImage.detectImageMime(new Uint8Array(buffer));
+          const bytes = new Uint8Array(buffer);
+          const image = globalThis.ChatGptArtifactImage.detectImageMime(bytes);
           // Keep the original file name. Only verified raster bytes are served as images.
           const safeMime = image || (mime.startsWith('image/') ? 'application/octet-stream' : mime);
-          return { name: artifact.name, mime: safeMime, contentBase64: arrayBufferToBase64(buffer) };
+          return { name: artifact.name, mime: safeMime, bytes, contentBase64: arrayBufferToBase64(bytes) };
         }
         const contentDisposition = response.headers.get('content-disposition') || '';
         const name = filenameFromContentDisposition(contentDisposition) || artifact.name || guessNameFromUrl(url) || 'artifact';
-        return { name, mime, contentBase64: validateArtifactBuffer(buffer, { ...artifact, name, mime }, url) };
+        const bytes = validateArtifactBytes(new Uint8Array(buffer), { ...artifact, name, mime }, url);
+        return { name, mime, bytes, contentBase64: arrayBufferToBase64(bytes) };
       } catch (fetchErr) {
         if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID' || fetchErr.code === 'CHATGPT_RATE_LIMIT') throw fetchErr;
         if (sameOrigin || typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch artifact: ${fetchErr.message || fetchErr}`);
@@ -930,15 +932,20 @@
       return bytes;
     }
 
+    function base64ToBytes(contentBase64) {
+      const binary = atob(String(contentBase64 || ''));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
     function validateArtifactBuffer(buffer, artifact = {}, url = '') {
       const bytes = validateArtifactBytes(new Uint8Array(buffer), artifact, url);
-      return arrayBufferToBase64(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      return arrayBufferToBase64(bytes);
     }
 
     function validateArtifactBase64(contentBase64, artifact = {}, url = '') {
-      const binary = atob(String(contentBase64 || ''));
-      const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-      validateArtifactBytes(bytes, artifact, url);
+      validateArtifactBytes(base64ToBytes(contentBase64), artifact, url);
       return contentBase64;
     }
 
@@ -959,13 +966,13 @@
     }
   
     function arrayBufferToBase64(buffer) {
-      const bytes = new Uint8Array(buffer);
-      let binary = '';
+      const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+      const parts = [];
       const chunkSize = 0x8000;
       for (let i = 0; i < bytes.length; i += chunkSize) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+        parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
       }
-      return btoa(binary);
+      return btoa(parts.join(''));
     }
   
   

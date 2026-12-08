@@ -107,10 +107,37 @@ export class LoopFiles {
     return [...files.values()].slice(0, 250);
   }
 
+  async #findCachedHistory(selected) {
+    const owner = selected?.owner;
+    if (!owner) return null;
+    const records = await this.fileStore.listFiles();
+    for (let index = records.length - 1; index >= 0; index -= 1) {
+      const record = records[index];
+      const src = record?.source;
+      if (!src || typeof src !== 'object' || src.type !== 'history_attachment') continue;
+      if (src.artifactId !== selected.id || src.sessionId !== owner.sessionId || src.messageId !== owner.messageId
+        || src.attachmentIndex !== owner.attachmentIndex || src.uploadIdentity !== owner.uploadIdentity) continue;
+      if (record.name !== selected.name) continue;
+      if (Number.isSafeInteger(selected.size) && record.size !== selected.size) continue;
+      try { return await this.#verifyRecord(record); } catch {}
+    }
+    return null;
+  }
+
   async list(threadId, cwd) {
-    const files = (await this.library(threadId, cwd)).map(entry => {
+    const raw = await this.library(threadId, cwd);
+    const cachedRecords = await this.fileStore.listFiles();
+    const cachedKeys = new Set();
+    for (const record of cachedRecords) {
+      const src = record?.source;
+      if (src?.type === 'history_attachment') {
+        cachedKeys.add(`${src.artifactId}|${src.sessionId}|${src.messageId}|${src.attachmentIndex}|${src.uploadIdentity}`);
+      }
+    }
+    const files = raw.map(entry => {
       const { owner, ...file } = entry;
-      return { ...file, selectionIdentity: selectionIdentity(entry, threadId, cwd) };
+      const cached = owner ? cachedKeys.has(`${entry.id}|${owner.sessionId}|${owner.messageId}|${owner.attachmentIndex}|${owner.uploadIdentity}`) : true;
+      return { ...file, cached, selectionIdentity: selectionIdentity(entry, threadId, cwd) };
     });
     return { files, remoteAvailable: false };
   }
@@ -121,6 +148,8 @@ export class LoopFiles {
     if (!selected) throw new Error('Choose a file available in this Library view');
     if (identity !== selectionIdentity(selected, threadId, cwd)) throw new Error('The Library selection changed. Reopen the Library and choose the file again');
     if (selected.source !== 'history') return this.#verifyRecord(selected);
+    const cached = await this.#findCachedHistory(selected);
+    if (cached) return cached;
     const validateDispatch = clientId => {
       const source = clientId && clientId === sourceClientId && this.bridge.health().clients?.find(client => client.id === clientId && client.ready
         && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined

@@ -26,6 +26,7 @@ function runRecord(loop) {
 function publicLoop(loop) {
   if (!loop) return null;
   const { params, startKey, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
+  if (params?.message) status.prompt = params.message;
   if (pendingRollover) {
     const { task, launchToken, ...target } = pendingRollover;
     status.pendingRollover = target;

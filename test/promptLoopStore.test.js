@@ -16,13 +16,20 @@ async function temporaryStore(t) {
 test('scenarios survive restarts, detach saved rules and guard duplicate names', async t => {
   const root = await temporaryStore(t);
   const store = new PromptLoopStore(root);
-  const first = await store.saveScenario({ name: 'Project', rules: { maxNoProgress: 10 } });
+  const first = await store.saveScenario({
+    name: 'Project',
+    rules: { maxNoProgress: 10 },
+    promptTemplate: 'Follow the iterative research checklist and update the ZIP each turn.',
+  });
   const second = await store.saveScenario({ name: 'Research' });
   first.rules.maxNoProgress = 100;
   await assert.rejects(() => store.saveScenario({ name: 'project' }), /already has this name/);
   const fresh = new PromptLoopStore(root);
   assert.deepEqual((await fresh.scenarios()).map(s => s.name), ['Project', 'Research']);
   assert.equal((await fresh.scenarios())[0].rules.maxNoProgress, 10);
+  assert.equal((await fresh.scenarios())[0].promptTemplate, 'Follow the iterative research checklist and update the ZIP each turn.');
+  const updated = await fresh.saveScenario({ id: first.id, name: 'Project', rules: { maxNoProgress: 4 } });
+  assert.equal(updated.promptTemplate, 'Follow the iterative research checklist and update the ZIP each turn.');
   assert.deepEqual(await fresh.deleteScenario(second.id), { deleted: true });
   assert.deepEqual((await new PromptLoopStore(root).scenarios()).map(s => s.name), ['Project']);
 });

@@ -48,17 +48,19 @@ export function normalizeLoopRules(value, legacyMaxIterations) {
   };
   const contextLimitAction = choice(policy.contextLimitAction, ['stop', 'rollover'], 'stop', 'context limit action');
   const maxRollovers = integer(policy.rollover?.max, 1, 0, 5, 'Rollover limit');
+  const rolloverUnlimited = policy.rollover?.unlimited === true;
   const checkpointMode = choice(policy.rollover?.checkpoint, ['none', 'optional', 'required'], 'none', 'rollover checkpoint policy');
   if (checkpointMode !== 'none' && !checkpoint.enabled) throw new Error('Enable checkpoint selection for this rollover policy');
   if (rules.some(rule => rule.action === 'checkpoint') && !checkpoint.enabled) throw new Error('Enable checkpoint selection before adding a checkpoint signal');
   return {
-    maxIterations: integer(policy.maxIterations, legacyMaxIterations ?? 50, 1, 500, 'Loop limit'),
+    maxIterations: integer(policy.maxIterations, legacyMaxIterations ?? 50, 0, 500, 'Loop limit'),
     maxErrors: integer(policy.maxErrors, 1, 1, 10, 'Consecutive error limit'),
     maxNoProgress: integer(policy.maxNoProgress, value == null ? 0 : 5, 0, 500, 'No-progress limit'),
     maxMinutes: integer(policy.maxMinutes, value == null ? 0 : 60, 0, 1440, 'Run time limit in minutes'),
     contextLimitAction,
     rollover: {
       max: maxRollovers,
+      unlimited: rolloverUnlimited,
       openerMode: mode,
       template: mode === 'template' ? shortText(policy.rollover?.template, 20_000, 'Rollover opener') : '',
       checkpoint: checkpointMode,
@@ -146,8 +148,8 @@ export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, err
     if (rule) selected = decision(rule.name, rule.action, `Signal received: ${rule.name}`);
   }
   if (selected && ['complete', 'blocked'].includes(selected.action)) return selected;
-  if (iteration >= policy.maxIterations) return iterationLimit();
-  if (selected?.action === 'rollover' && rollovers >= policy.rollover.max) {
+  if (policy.maxIterations > 0 && iteration >= policy.maxIterations) return iterationLimit();
+  if (selected?.action === 'rollover' && !policy.rollover.unlimited && rollovers >= policy.rollover.max) {
     return decision('Rollover limit', 'blocked', 'Rollover limit reached');
   }
   if (turn.status === 'completed' && policy.maxNoProgress && noProgress >= policy.maxNoProgress) {

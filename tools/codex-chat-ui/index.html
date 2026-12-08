@@ -620,39 +620,442 @@
     .conversation-meta { min-width:0; overflow-wrap:anywhere; }
     #refreshHistoryBtn { margin-left:auto; flex:none; font-size:12px; padding:5px 9px; }
     #refreshHistoryBtn[hidden] { display:none; }
-    #loopConfigBtn[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+    #loopConfigBtn[aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:rgba(140,219,202,.1); }
     #loopStatus { display:flex; flex-wrap:wrap; align-items:center; gap:7px; color:var(--muted); padding:3px 4px 0; font-size:12px; overflow-wrap:anywhere; }
     #loopStatus:empty { display:none; }
     #browserRateNotice { margin:3px 4px; color:var(--muted); font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
     #browserRateNotice:empty { display:none; }
     #loopStatus button { font-size:12px; padding:3px 7px; }
-    #loopDialog { width:min(760px,calc(100vw - 32px)); }
-    .loop-dialog-heading { display:flex; justify-content:space-between; align-items:center; gap:10px; }
-    .loop-tabs, .loop-row-actions { display:flex; flex-wrap:wrap; gap:7px; margin-block:8px; }
-    .loop-tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
-    #loopForm, #loopEditor { display:grid; gap:12px; }
-    .loop-section { min-width:0; margin:0; border:1px solid var(--border); border-radius:9px; padding:10px 12px 12px; }
-    .loop-section legend { color:var(--text); font-weight:650; padding-inline:5px; }
-    .loop-section p { margin:6px 0 0; }
-    .loop-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); gap:8px 12px; }
-    .loop-grid label, .loop-section label { display:block; }
-    .loop-grid input, .loop-grid select, .loop-grid textarea { width:100%; min-width:0; }
-    .loop-section input[type=checkbox] { width:auto; }
+    #loopDialog {
+      width:min(840px,calc(100vw - 32px)); height:min(82dvh,700px); max-height:calc(100dvh - 32px);
+      margin:min(5dvh,36px) auto auto; padding:0; overflow:hidden;
+    }
+    #loopDialog[open] { display:flex; flex-direction:column; }
+    #loopDialog [hidden] { display:none !important; }
+    #loopDialog p { margin:0; }
+    #loopDialog .dialog-message { margin-top:0; }
+    #loopDialog input[type="number"], #loopDialog input[type="text"], #loopDialog input:not([type]), #loopDialog select, #loopDialog textarea {
+      width:100%; min-width:0; border:1px solid var(--border); background:var(--input);
+      color:var(--text); border-radius:8px; padding:8px 10px; font-size:13px; outline:none;
+      transition:border-color .15s ease, box-shadow .15s ease; box-sizing:border-box;
+    }
+    #loopDialog input[type="number"], #loopDialog input[type="text"], #loopDialog input:not([type]), #loopDialog select {
+      height:36px;
+    }
+    #loopDialog input[type="number"]::-webkit-inner-spin-button,
+    #loopDialog input[type="number"]::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+    #loopDialog input[type="number"] { -moz-appearance:textfield; appearance:textfield; }
+    .loop-num-wrap {
+      display:flex; align-items:stretch; height:36px; box-sizing:border-box;
+      border:1px solid var(--border); border-radius:8px; background:var(--input); overflow:hidden;
+      transition:border-color .15s ease, box-shadow .15s ease;
+    }
+    .loop-num-wrap:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px rgba(140,219,202,.16); }
+    .loop-num-wrap input[type="number"] {
+      border:0 !important; background:transparent !important; box-shadow:none !important;
+      height:100% !important; padding:0 10px !important; flex:1; min-width:0; border-radius:0 !important;
+    }
+    .loop-step-btn {
+      width:30px; height:100%; border:0; border-left:1px solid var(--border); border-radius:0;
+      background:rgba(255,255,255,.025); color:var(--muted); font-size:14px; font-weight:600;
+      display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:none; padding:0;
+      transition:background .12s ease, color .12s ease;
+    }
+    .loop-step-btn:hover:not(:disabled) { background:rgba(140,219,202,.13); color:var(--accent); }
+    .loop-step-btn:active:not(:disabled) { background:rgba(140,219,202,.22); }
+    .loop-step-btn:disabled { opacity:.4; cursor:not-allowed; }
+    .loop-tip-dot {
+      display:inline-flex; align-items:center; justify-content:center; width:15px; height:15px;
+      border-radius:50%; border:1px solid var(--border); background:rgba(255,255,255,.04);
+      color:var(--muted); font-size:10px; font-weight:700; line-height:1; cursor:help;
+      vertical-align:middle; margin-left:4px;
+    }
+    .loop-tip-dot:hover { border-color:var(--accent); color:var(--accent); }
+    .loop-off-badge {
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      height:36px; box-sizing:border-box; padding:0 11px; border-radius:8px;
+      border:1px dashed var(--border); background:rgba(255,255,255,.02);
+      color:var(--muted); font-size:12.5px; font-weight:550;
+    }
+    .loop-off-badge span { font-size:11.5px; font-weight:450; opacity:.85; white-space:nowrap; }
+    #loopDialog input:focus, #loopDialog select:focus, #loopDialog textarea:focus {
+      border-color:var(--accent); box-shadow:0 0 0 2px rgba(140,219,202,.16);
+    }
+    #loopDialog input:disabled, #loopDialog select:disabled, #loopDialog textarea:disabled {
+      opacity:.45; cursor:not-allowed;
+    }
+    #loopDialog textarea { min-height:68px; resize:vertical; line-height:1.45; }
+    #loopDialog input[type="checkbox"] { width:16px; height:16px; margin:0; accent-color:var(--accent); flex:none; cursor:pointer; }
+    .loop-switch {
+      position:relative; display:inline-flex; align-items:center; flex:none; width:36px; height:20px; margin-top:2px;
+    }
+    .loop-switch input {
+      position:absolute; inset:0; opacity:0; width:100% !important; height:100% !important; margin:0 !important; cursor:pointer; z-index:1;
+    }
+    .loop-switch-track {
+      width:36px; height:20px; border-radius:999px; background:var(--input); border:1px solid var(--border);
+      transition:background .16s ease, border-color .16s ease; position:relative; pointer-events:none;
+    }
+    .loop-switch-track::after {
+      content:''; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%;
+      background:var(--muted); transition:transform .16s ease, background .16s ease;
+    }
+    .loop-switch input:checked + .loop-switch-track {
+      background:rgba(140,219,202,.2); border-color:var(--accent);
+    }
+    .loop-switch input:checked + .loop-switch-track::after {
+      transform:translateX(16px); background:var(--accent);
+    }
+    .loop-switch input:focus-visible + .loop-switch-track {
+      box-shadow:0 0 0 2px rgba(140,219,202,.28);
+    }
+    .loop-unlimited-badge {
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      height:36px; box-sizing:border-box; padding:0 11px; border-radius:8px;
+      border:1px solid rgba(140,219,202,.4); background:rgba(140,219,202,.08);
+      color:var(--accent); font-size:12.5px; font-weight:600;
+    }
+    .loop-unlimited-badge span { font-size:11.5px; font-weight:500; color:var(--muted); white-space:nowrap; }
+    .loop-seg {
+      display:inline-flex; padding:2px; border-radius:7px; background:var(--input); border:1px solid var(--border); gap:2px;
+    }
+    .loop-seg button {
+      border:0; background:transparent; color:var(--muted); font-size:11px; font-weight:600;
+      padding:2px 8px; border-radius:5px; line-height:1.4; cursor:pointer; white-space:nowrap;
+    }
+    .loop-seg button[aria-pressed=true] {
+      background:rgba(140,219,202,.18); color:var(--accent);
+    }
+    .loop-quick-nums { display:flex; flex-wrap:wrap; align-items:center; gap:5px; min-height:24px; }
+    .loop-quick-nums.is-inert { visibility:hidden; pointer-events:none; }
+    .loop-quick-num {
+      border:1px solid var(--border); background:rgba(255,255,255,.02); color:var(--muted);
+      border-radius:6px; padding:2px 7px; font-size:11px; font-weight:550; cursor:pointer;
+    }
+    .loop-quick-num:hover { border-color:var(--accent); color:var(--text); }
+    .loop-flow {
+      display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 11px;
+      border:1px solid var(--border); border-radius:10px;
+      background:linear-gradient(135deg, rgba(140,219,202,.05), rgba(255,255,255,.015));
+    }
+    .loop-flow-step {
+      display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;
+      font-size:11.5px; font-weight:600; border:1px solid var(--border); background:var(--panel); color:var(--muted);
+    }
+    .loop-flow-step.active { border-color:rgba(140,219,202,.45); color:var(--accent); background:rgba(140,219,202,.1); }
+    .loop-flow-step.warn { border-color:rgba(210,153,34,.5); color:#e3b341; background:rgba(210,153,34,.1); }
+    .loop-flow-arrow { color:var(--muted); font-size:11px; opacity:.7; user-select:none; }
+    .loop-preset-tags { display:flex; flex-wrap:nowrap; gap:4px; overflow:hidden; }
+    .loop-preset-tag {
+      font-size:10px; font-weight:600; padding:1px 5px; border-radius:5px; white-space:nowrap; flex:none;
+      background:rgba(255,255,255,.04); border:1px solid var(--border); color:var(--muted);
+    }
+    .loop-preset-card[aria-pressed=true] .loop-preset-tag {
+      border-color:rgba(140,219,202,.32); color:var(--accent); background:rgba(140,219,202,.08);
+    }
+    .loop-model-stall.active {
+      border-color:rgba(140,219,202,.35); background:rgba(140,219,202,.04);
+    }
+    .loop-btn-accent {
+      border-color:rgba(140,219,202,.5) !important; color:var(--accent) !important; background:rgba(140,219,202,.1) !important;
+    }
+    .loop-btn-accent:hover { background:rgba(140,219,202,.18) !important; }
+    .loop-header {
+      display:flex; align-items:center; justify-content:space-between; gap:12px;
+      padding:11px 18px; border-bottom:1px solid var(--border); background:var(--panel2); flex:none;
+    }
+    .loop-header-main { display:flex; align-items:center; gap:10px; flex:1; min-width:0; }
+    .loop-header-main h3 { margin:0; font-size:16px; font-weight:650; line-height:1; letter-spacing:-0.01em; white-space:nowrap; flex:none; }
+    .loop-header-sep { width:1px; height:18px; background:var(--border); flex:none; }
+    .loop-header-workflow { display:flex; align-items:center; gap:8px; flex:1; min-width:0; }
+    .loop-header-workflow select {
+      flex:0 1 220px; min-width:130px; max-width:230px; height:32px !important;
+      padding:0 10px !important; line-height:30px !important; font-size:12.5px !important;
+      overflow:hidden; text-overflow:ellipsis;
+    }
+    #loopScenarioMeta { max-width:140px; overflow:hidden; text-overflow:ellipsis; }
+    .loop-header-mode-label { font-size:13px; font-weight:550; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .loop-header-controls { display:flex; align-items:center; gap:8px; flex:none; margin-left:auto; }
+    .loop-mode-btn {
+      display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 11px; height:32px;
+      font-size:12.5px; font-weight:550; line-height:1; white-space:nowrap; flex:none;
+    }
+    #loopConfigPane, #loopManagePane { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+    #loopForm { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+    #loopEditor { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; border:0; padding:0; margin:0; overflow:hidden; }
+    .loop-topbar {
+      display:flex; flex-direction:column; gap:8px; padding:6px 18px 0;
+      border-bottom:1px solid var(--border); background:var(--panel); flex:none;
+    }
+    .loop-manage-body {
+      flex:1; min-height:0; overflow-y:auto; padding:16px 18px 18px;
+      display:flex; flex-direction:column; gap:14px;
+      scrollbar-width:thin; scrollbar-color:#3a424c transparent;
+    }
+    .loop-manage-body::-webkit-scrollbar { width:7px; }
+    .loop-manage-body::-webkit-scrollbar-track { background:transparent; }
+    .loop-manage-body::-webkit-scrollbar-thumb { background:#343c46; border-radius:999px; }
+    .loop-scenario-list { display:flex; flex-direction:column; gap:7px; }
+    .loop-scenario-item {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:9px 12px; border:1px solid var(--border); border-radius:9px; background:var(--panel);
+    }
+    .loop-scenario-item.active { border-color:rgba(140,219,202,.5); background:rgba(140,219,202,.06); }
+    .loop-scenario-item-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+    .loop-scenario-item-name { font-size:13px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .loop-scenario-item-sub { font-size:11.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .loop-scenario-item-actions { display:flex; align-items:center; gap:6px; flex:none; }
+    .loop-scenario-item-actions button { padding:4px 9px; font-size:12px; min-height:28px; }
+    .loop-save-drawer-row { display:flex; flex-wrap:wrap; align-items:end; gap:10px; }
+    .loop-save-drawer-row label { flex:1; min-width:190px; margin:0; font-size:12.5px; font-weight:550; color:var(--text); }
+    .loop-save-drawer-row label > input, .loop-save-drawer-row label > select { margin-top:5px; }
+    .loop-save-drawer-row button { white-space:nowrap; flex:none; min-height:36px; }
+    .loop-step-tabs { display:flex; gap:4px; overflow-x:auto; scrollbar-width:thin; margin-bottom:-1px; }
+    .loop-step-tab {
+      position:relative; display:inline-flex; align-items:center; gap:7px; padding:8px 12px 9px; flex:none;
+      border:0; border-bottom:2px solid transparent; border-radius:7px 7px 0 0;
+      background:transparent; color:var(--muted); font-size:13px; font-weight:550; white-space:nowrap;
+      transition:color .15s ease, background .15s ease, border-color .15s ease;
+    }
+    .loop-step-tab:hover { color:var(--text); background:rgba(255,255,255,.03); border-color:transparent; }
+    .loop-step-tab[aria-selected=true] { color:var(--text); border-bottom-color:var(--accent); background:rgba(140,219,202,.06); }
+    .loop-step-num {
+      display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; flex:none;
+      border-radius:999px; font-size:11px; font-weight:650; background:var(--panel2); border:1px solid var(--border); color:var(--muted);
+    }
+    .loop-step-tab[aria-selected=true] .loop-step-num { background:var(--accent); border-color:var(--accent); color:#102620; }
+    .loop-pill {
+      display:inline-flex; align-items:center; justify-content:center; padding:2px 8px; border-radius:999px;
+      font-size:11px; font-weight:600; line-height:1.3; white-space:nowrap; flex:none;
+      border:1px solid var(--border); color:var(--muted); background:var(--panel2);
+    }
+    .loop-pill.active { border-color:rgba(140,219,202,.45); color:var(--accent); background:rgba(140,219,202,.1); }
+    .loop-pill.warn { border-color:rgba(210,153,34,.55); color:#e3b341; background:rgba(210,153,34,.12); }
+    .loop-pill.good { border-color:rgba(63,185,80,.5); color:#56d364; background:rgba(63,185,80,.12); }
+    .loop-pill.bad { border-color:rgba(248,81,73,.5); color:#ff7b72; background:rgba(248,81,73,.12); }
+    .loop-body {
+      flex:1; min-height:0; overflow-y:auto; padding:14px 18px 18px; display:flex; flex-direction:column; gap:12px;
+      scrollbar-width:thin; scrollbar-color:#3a424c transparent;
+    }
+    .loop-tab-panel, #loopCheckpointOptions, #loopRolloverOptions { display:flex; flex-direction:column; gap:12px; }
+    .loop-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+    @media (max-width: 680px) { .loop-presets { grid-template-columns:minmax(0,1fr); } }
+    .loop-preset-card {
+      position:relative; text-align:left; display:flex; flex-direction:column; align-items:stretch; gap:6px; padding:9px 11px;
+      border:1px solid var(--border); border-radius:9px; background:var(--panel2); color:var(--text);
+      transition:border-color .15s ease, background .15s ease;
+    }
+    .loop-preset-card:hover { border-color:#5b6770; background:#1c2328; }
+    .loop-preset-card[aria-pressed=true] {
+      border-color:var(--accent);
+      background:linear-gradient(160deg, rgba(140,219,202,.13), rgba(140,219,202,.04));
+      box-shadow:inset 0 0 0 1px rgba(140,219,202,.25);
+    }
+    .loop-tooltip {
+      position:fixed; z-index:60; pointer-events:none; max-width:270px;
+      padding:8px 10px; border-radius:8px; border:1px solid rgba(140,219,202,.38); background:#0f1419;
+      color:#d9e2ec; font-size:11.5px; font-weight:450; line-height:1.45;
+      box-shadow:0 10px 26px rgba(0,0,0,.55);
+    }
+    .loop-preset-head { width:100%; display:flex; align-items:center; justify-content:space-between; gap:6px; font-weight:650; font-size:12.5px; white-space:nowrap; }
+    .loop-card {
+      border:1px solid var(--border); border-radius:10px; padding:13px 15px; background:var(--panel2);
+      display:flex; flex-direction:column; gap:11px;
+    }
+    .loop-details-card {
+      border:1px solid var(--border); border-radius:10px; background:var(--panel2); overflow:hidden;
+    }
+    .loop-details-card > summary {
+      cursor:pointer; list-style:none; padding:12px 15px; display:flex; align-items:center; justify-content:space-between; gap:10px;
+      font-size:13px; font-weight:600; color:var(--text); background:rgba(255,255,255,.015);
+    }
+    .loop-details-card > summary::-webkit-details-marker { display:none; }
+    .loop-details-card > summary::after { content:'▸'; color:var(--muted); font-size:12px; transition:transform .15s ease; }
+    .loop-details-card[open] > summary::after { transform:rotate(90deg); }
+    .loop-details-body {
+      padding:12px 15px 14px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:12px;
+    }
+    .loop-card-head { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:10px 14px; }
+    .loop-card-head > div { flex:1; min-width:200px; }
+    .loop-card-head > button { flex:none; white-space:nowrap; }
+    .loop-card-title { margin:0; font-size:13.5px; font-weight:650; color:var(--text); }
+    .loop-card-sub { margin:3px 0 0; font-size:12px; color:var(--muted); line-height:1.45; }
+    .loop-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 14px; align-items:start; }
+    @media (max-width: 580px) { .loop-grid { grid-template-columns:minmax(0,1fr); } }
+    .loop-field-group { display:flex; flex-direction:column; gap:5px; min-width:0; }
+    .loop-field-group label { margin:0; font-size:12.5px; font-weight:550; color:var(--text); display:block; }
+    .loop-field-group label > input, .loop-field-group label > select, .loop-field-group label > textarea { margin-top:5px; }
+    .loop-label-row { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:28px; }
+    .loop-inline-toggle {
+      display:inline-flex !important; align-items:center; gap:5px; font-size:11.5px !important;
+      font-weight:500 !important; color:var(--muted) !important; cursor:pointer; white-space:nowrap;
+    }
+    .loop-inline-toggle input { width:14px !important; height:14px !important; margin:0 !important; }
+    .loop-divider { border:0; border-top:1px solid var(--border); margin:2px 0; }
+    .loop-model-stall {
+      display:flex; flex-direction:column; gap:10px; padding:11px 12px; border-radius:9px;
+      border:1px solid var(--border); background:rgba(255,255,255,.015); transition:border-color .15s ease, background .15s ease;
+    }
+    .loop-field-help { font-size:11.5px; color:var(--muted); line-height:1.4; }
     .loop-wide { grid-column:1 / -1; }
-    .loop-field { margin-top:8px; }
-    .loop-field input, .loop-field select, .loop-field textarea { width:100%; }
-    .loop-signal { margin-top:8px; padding-top:8px; border-top:1px solid var(--border); }
-    .loop-signal input, .loop-signal textarea { width:100%; }
-    #loopEditor { min-width:0; border:0; padding:0; margin:0; }
-    #loopDialog [hidden] { display:none; }
-    #loopPreviewOpener { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--input); padding:10px; border-radius:6px; max-height:220px; overflow:auto; }
-    #loopDialog ul { margin:6px 0; padding-left:22px; overflow-wrap:anywhere; }
-    #loopDialog h4 { margin:10px 0 3px; }
-    #loopRunList > details { margin-top:8px; border:1px solid var(--border); border-radius:8px; padding:10px; }
-    #loopRunList p { margin:5px 0; overflow-wrap:anywhere; }
-    #loopRunList li { margin-block:3px; }
+    .loop-check-row { display:flex; align-items:flex-start; gap:10px; cursor:pointer; margin:0; color:var(--text); }
+    .loop-check-row input { margin-top:2px; }
+    .loop-check-title { font-size:13.5px; font-weight:600; color:var(--text); display:block; }
+    .loop-check-desc { font-size:12px; color:var(--muted); line-height:1.45; display:block; margin-top:2px; }
+    .loop-callout {
+      display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;
+      padding:10px 12px; border-radius:9px; border:1px solid var(--border); background:rgba(255,255,255,.025);
+      font-size:12.5px; color:var(--muted); line-height:1.45;
+    }
+    .loop-callout > span { flex:1; min-width:200px; }
+    .loop-callout.warn { border-color:rgba(210,153,34,.45); background:rgba(210,153,34,.09); color:#e6c670; }
+    .loop-callout.info { border-color:rgba(140,219,202,.32); background:rgba(140,219,202,.06); color:#c5e8e0; }
+    .loop-callout-actions { display:flex; flex-wrap:wrap; gap:6px; flex:none; }
+    .loop-callout-actions button { padding:4px 9px; font-size:12px; white-space:nowrap; flex:none; }
+    .loop-row-actions { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+    .loop-chip-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .loop-chip {
+      padding:4px 9px; border-radius:999px; font-size:12px; border:1px solid var(--border);
+      background:var(--panel); color:var(--text); white-space:nowrap; flex:none;
+    }
+    .loop-chip:hover:not(:disabled) { border-color:var(--accent); color:var(--accent); }
+    .loop-chip code { font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .loop-empty {
+      padding:16px; border:1px dashed var(--border); border-radius:10px; text-align:center;
+      color:var(--muted); font-size:12.5px; line-height:1.5; background:rgba(255,255,255,.015);
+    }
+    .loop-signal {
+      border:1px solid var(--border); border-radius:10px; padding:12px 13px; background:var(--panel);
+      display:flex; flex-direction:column; gap:10px;
+    }
+    .loop-signal + .loop-signal { margin-top:10px; }
+    .loop-signal-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .loop-signal-order { font-size:11.5px; font-weight:650; color:var(--accent); white-space:nowrap; }
+    .loop-signal-controls { display:flex; gap:5px; flex:none; }
+    .loop-signal-controls button { padding:3px 8px; font-size:12px; white-space:nowrap; }
+    .loop-builtin-rule {
+      display:flex; flex-direction:column; gap:8px; padding:12px 14px; border-radius:10px;
+      border:1px solid rgba(63,185,80,.35); background:rgba(63,185,80,.07);
+    }
+    .loop-builtin-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .loop-builtin-head strong { font-size:13px; color:var(--text); }
+    .loop-rule-flow { display:flex; flex-direction:column; gap:6px; }
+    .loop-rule-clause {
+      display:flex; align-items:baseline; gap:8px; font-size:12px; color:var(--muted); line-height:1.45;
+    }
+    .loop-rule-tag {
+      display:inline-flex; align-items:center; justify-content:center; min-width:38px; padding:1px 6px;
+      border-radius:5px; font-size:10.5px; font-weight:700; letter-spacing:.03em; flex:none;
+    }
+    .loop-rule-tag.if { background:rgba(140,219,202,.14); color:var(--accent); border:1px solid rgba(140,219,202,.35); }
+    .loop-rule-tag.then { background:rgba(63,185,80,.15); color:#56d364; border:1px solid rgba(63,185,80,.4); }
+    .loop-file-list { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:6px; }
+    .loop-file-list li {
+      font-size:12px; padding:4px 9px; border-radius:7px; border:1px solid var(--border);
+      background:var(--panel); color:var(--text); overflow-wrap:anywhere;
+    }
+    .loop-file-list li.loop-file-empty { border-style:dashed; color:var(--muted); background:transparent; }
+    #loopPreview { display:flex; flex-direction:column; gap:8px; padding-top:8px; border-top:1px solid var(--border); }
+    #loopPreview h4 { margin:4px 0 0; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+    #loopPreviewOpener {
+      margin:0; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--input);
+      border:1px solid var(--border); padding:10px 12px; border-radius:8px; max-height:180px; overflow:auto;
+      font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
+    }
     #loopPreviewCheckpoint, #loopCheckpointResult { white-space:pre-line; }
-    #libraryFiles { min-height:170px; }
+    .loop-footer {
+      display:flex; flex-direction:column; gap:10px; padding:12px 20px 15px;
+      border-top:1px solid var(--border); background:var(--panel2); flex:none;
+    }
+    .loop-summary-bar {
+      display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px; color:var(--muted);
+    }
+    .loop-summary-bar strong { color:var(--text); font-weight:600; }
+    .loop-footer-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .loop-footer-actions > button { white-space:nowrap; }
+    .loop-footer-actions .dialog-actions { margin:0 0 0 auto; }
+    .loop-footer-actions button.primary { background:var(--accent); border-color:transparent; color:#102620; font-weight:650; white-space:nowrap; }
+    .loop-footer-actions button.primary:hover:not(:disabled) { background:#acf0df; }
+    #loopHistoryPane { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+    .loop-history-body {
+      flex:1; min-height:0; overflow-y:auto; padding:16px 20px 20px;
+      scrollbar-width:thin; scrollbar-color:#3a424c transparent;
+    }
+    #loopRunList { display:flex; flex-direction:column; gap:10px; }
+    #loopRunList > details {
+      border:1px solid var(--border); border-radius:10px; background:var(--panel2); overflow:hidden;
+    }
+    #loopRunList > details > summary {
+      cursor:pointer; list-style:none; padding:11px 14px; display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+      font-size:13px; font-weight:550; background:rgba(255,255,255,.02);
+    }
+    #loopRunList > details > summary::-webkit-details-marker { display:none; }
+    .loop-run-body { padding:12px 14px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:10px; }
+    .loop-run-body p { margin:0; font-size:12.5px; color:var(--muted); overflow-wrap:anywhere; }
+    .loop-run-metrics { display:flex; flex-wrap:wrap; gap:6px; }
+    .loop-run-body h4 { margin:4px 0 0; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+    .loop-run-body ul { margin:0; padding-left:18px; font-size:12.5px; overflow-wrap:anywhere; }
+    .loop-run-body li { margin-block:3px; }
+    #libraryDialog {
+      width:min(560px,calc(100vw - 32px)); max-height:min(80dvh,600px); padding:0; overflow:hidden;
+    }
+    #libraryDialog[open] { display:flex; flex-direction:column; }
+    #libraryDialog [hidden] { display:none !important; }
+    .library-header {
+      padding:14px 18px 12px; border-bottom:1px solid var(--border); background:var(--panel2); flex:none;
+    }
+    .library-header h3 { margin:0 0 3px; font-size:16px; font-weight:650; }
+    .library-header p { margin:0; font-size:12px; color:var(--muted); line-height:1.4; }
+    .library-toolbar {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:8px 18px; border-bottom:1px solid var(--border); background:var(--panel); font-size:12px; color:var(--muted); flex:none;
+    }
+    .library-toolbar-actions { display:flex; align-items:center; gap:6px; }
+    .library-toolbar-actions button { padding:3px 8px; font-size:11.5px; min-height:26px; }
+    .library-body {
+      flex:1; min-height:180px; display:flex; flex-direction:column; padding:12px 18px; overflow:hidden;
+    }
+    .library-loader {
+      display:flex; align-items:center; justify-content:center; gap:10px;
+      padding:18px 14px; border-radius:10px; border:1px solid rgba(140,219,202,.28);
+      background:rgba(140,219,202,.06); color:var(--text); font-size:12.5px; margin-bottom:10px; flex:none;
+    }
+    .library-spinner {
+      width:18px; height:18px; border-radius:50%; flex:none;
+      border:2px solid rgba(140,219,202,.25); border-top-color:var(--accent);
+      animation:librarySpin .7s linear infinite;
+    }
+    @keyframes librarySpin { to { transform:rotate(360deg); } }
+    .library-list {
+      flex:1; min-height:0; max-height:min(44dvh,320px); overflow-y:auto;
+      display:flex; flex-direction:column; gap:6px; padding-right:4px;
+      scrollbar-width:thin; scrollbar-color:#3a424c transparent;
+    }
+    .library-list::-webkit-scrollbar, .loop-body::-webkit-scrollbar, .loop-history-body::-webkit-scrollbar { width:7px; }
+    .library-list::-webkit-scrollbar-track, .loop-body::-webkit-scrollbar-track, .loop-history-body::-webkit-scrollbar-track { background:transparent; }
+    .library-list::-webkit-scrollbar-thumb, .loop-body::-webkit-scrollbar-thumb, .loop-history-body::-webkit-scrollbar-thumb {
+      background:#343c46; border-radius:999px;
+    }
+    .library-list::-webkit-scrollbar-thumb:hover { background:#4b5563; }
+    .library-item {
+      display:flex; align-items:center; gap:10px; padding:9px 11px; border-radius:9px;
+      border:1px solid var(--border); background:var(--panel2); cursor:pointer;
+      transition:border-color .14s ease, background .14s ease; margin:0;
+    }
+    .library-item:hover { border-color:#5b6770; background:#1c2328; }
+    .library-item.selected { border-color:rgba(140,219,202,.55); background:rgba(140,219,202,.08); }
+    .library-item.is-disabled { opacity:.55; pointer-events:none; }
+    .library-item input[type="checkbox"] { width:16px; height:16px; margin:0; accent-color:var(--accent); flex:none; cursor:pointer; }
+    .library-item-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+    .library-item-name { font-size:13px; font-weight:550; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .library-item-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11.5px; color:var(--muted); }
+    .library-footer {
+      display:flex; flex-direction:column; gap:8px; padding:12px 18px 14px;
+      border-top:1px solid var(--border); background:var(--panel2); flex:none;
+    }
+    .library-footer .dialog-actions { margin-top:0; }
+    .library-footer button.primary { background:var(--accent); border-color:transparent; color:#102620; font-weight:650; }
+    .library-footer button.primary:hover:not(:disabled) { background:#acf0df; }
     .markdown-body { overflow-wrap:anywhere; white-space:normal; }
     .inline-media { display:block; max-width:100%; height:auto; margin:6px 0; border-radius:6px; background:#fff; }
     .markdown-body > :first-child { margin-top:0; }
@@ -942,138 +1345,551 @@
 </dialog>
 
 <dialog id="loopDialog" aria-labelledby="loopDialogTitle">
-  <div class="loop-dialog-heading">
-    <h3 id="loopDialogTitle">Loop</h3>
-    <button id="loopClose" type="button" class="ghost">Close</button>
-  </div>
-  <div class="loop-tabs" aria-label="Loop view">
-    <button id="loopConfigTab" type="button" class="ghost" aria-controls="loopConfigPane" aria-pressed="true">Configuration</button>
-    <button id="loopHistoryTab" type="button" class="ghost" aria-controls="loopHistoryPane" aria-pressed="false">Run history</button>
+  <div class="loop-header">
+    <div class="loop-header-main">
+      <h3 id="loopDialogTitle">Loop</h3>
+      <span class="loop-header-sep" aria-hidden="true"></span>
+      <div id="loopHeaderWorkflow" class="loop-header-workflow">
+        <select id="loopScenario" aria-label="Workflow"><option value="">Quick setup</option></select>
+        <span id="loopScenarioMeta" class="loop-pill" hidden></span>
+      </div>
+      <span id="loopHeaderModeLabel" class="loop-header-mode-label" hidden>Run history</span>
+    </div>
+    <div class="loop-header-controls">
+      <button id="loopToggleSaveDrawer" type="button" class="ghost loop-mode-btn" aria-controls="loopManagePane" aria-pressed="false">Save / Manage</button>
+      <button id="loopConfigTab" type="button" class="ghost loop-mode-btn" aria-controls="loopConfigPane" aria-pressed="true" hidden>← Back to Setup</button>
+      <button id="loopHistoryTab" type="button" class="ghost loop-mode-btn" aria-controls="loopHistoryPane" aria-pressed="false">History <span id="loopHistoryBadge" class="loop-pill" hidden>0</span></button>
+    </div>
   </div>
   <div id="loopConfigPane">
-    <form id="loopForm">
-      <fieldset id="loopEditor">
-        <fieldset class="loop-section">
-          <legend>Scenario</legend>
-          <div class="loop-grid">
-            <label>Use a scenario<select id="loopScenario"><option value="">Quick setup</option></select></label>
-            <label>Save as<input id="loopScenarioName" maxlength="80" placeholder="Scenario name"></label>
-          </div>
-          <label class="loop-field"><input id="loopSaveFiles" type="checkbox"> Replace saved attachments with the files in the composer</label>
-          <div class="loop-row-actions">
-            <button id="loopSaveScenario" type="button" class="ghost">Save scenario</button>
-            <button id="loopDeleteScenario" type="button" class="ghost">Delete scenario</button>
-          </div>
-        </fieldset>
-        <fieldset class="loop-section">
-          <legend>Limits</legend>
-          <div class="loop-grid">
-            <label>Total turns<input id="loopMaxTurns" type="number" min="1" max="500" required></label>
-            <label>Consecutive errors<input id="loopMaxErrors" type="number" min="1" max="10" required></label>
-            <label>Turns without progress<input id="loopNoProgress" type="number" min="0" max="500" required></label>
-            <label>Run time in minutes<input id="loopMaxMinutes" type="number" min="0" max="1440" required></label>
-          </div>
-          <p>Zero disables the no-progress or time limit. A new verified checkpoint digest counts as progress. Without a checkpoint selector, every nonterminal completed turn consumes the no-progress budget.</p>
-        </fieldset>
-        <fieldset class="loop-section">
-          <legend>Rules</legend>
-          <p>ChatGPT's exact completion marker on the final standalone line ends the Loop successfully. For other signals, the first matching rule below wins. Limits can stop any further turn or rollover.</p>
-          <div id="loopSignals"></div>
-          <div class="loop-row-actions"><button id="loopAddSignal" type="button" class="ghost">Add signal rule</button></div>
-          <template id="loopSignalTemplate">
-            <div class="loop-signal">
-              <div class="loop-grid">
-                <label>Rule name<input data-name maxlength="60" required></label>
-                <label>Action<select data-action>
-                  <option value="blocked">Stop as blocked</option><option value="complete">Complete task</option>
-                  <option value="continue">Continue</option><option value="checkpoint">Save checkpoint and continue</option>
-                  <option value="rollover">Open a new chat</option>
-                </select></label>
-                <label class="loop-wide">When to signal<textarea data-instruction rows="2" maxlength="400" required placeholder="Tell ChatGPT when to emit this rule's standalone marker."></textarea></label>
-              </div>
-              <div class="loop-row-actions">
-                <button data-up type="button" class="ghost">Move up</button>
-                <button data-down type="button" class="ghost">Move down</button>
-                <button data-remove type="button" class="ghost">Remove rule</button>
-              </div>
+    <form id="loopForm" novalidate>
+      <div id="loopEditor">
+        <div class="loop-topbar">
+          <div id="loopScenarioPromptBar" class="loop-callout" hidden>
+            <span id="loopScenarioPromptInfo">This workflow includes a saved prompt template.</span>
+            <div class="loop-callout-actions">
+              <button id="loopApplyScenarioPrompt" type="button" class="ghost">Load template into composer</button>
             </div>
-          </template>
-        </fieldset>
-        <fieldset class="loop-section">
-          <legend>Conversation rollover</legend>
-          <div class="loop-grid">
-            <label>When ChatGPT reaches its conversation limit<select id="loopContextLimit">
-              <option value="stop">Stop as blocked</option><option value="rollover">Continue in a new chat</option>
-            </select></label>
-            <label>Maximum new chats<input id="loopRolloverMax" type="number" min="0" max="5" required></label>
-            <label>Opening message<select id="loopOpenerMode">
-              <option value="original">Reuse initiating prompt</option><option value="template">Use a text template</option>
-            </select></label>
-            <label>Checkpoint attachment<select id="loopRolloverCheckpoint">
-              <option value="none">No checkpoint</option><option value="optional">Use latest match if available</option><option value="required">Require latest match</option>
-            </select></label>
-            <label id="loopOpenerTemplateField" class="loop-wide" hidden>Opening text
-              <textarea id="loopOpenerTemplate" rows="3" maxlength="20000"></textarea>
-              <span class="hint">Available variables <code>{{originalPrompt}}</code>, <code>{{previousSessionId}}</code>, <code>{{checkpointName}}</code></span>
-            </label>
           </div>
-        </fieldset>
-        <fieldset class="loop-section">
-          <legend>Checkpoints</legend>
-          <label><input id="loopCheckpointEnabled" type="checkbox"> Select files from completed turns</label>
-          <div id="loopCheckpointOptions" hidden>
-            <div class="loop-grid loop-field">
-              <label>Match by<select id="loopCheckpointSelector">
-                <option value="sole">Sole eligible file</option><option value="exact">Exact filename</option><option value="glob">Filename glob</option>
-              </select></label>
-              <label id="loopCheckpointFilenameField" hidden>Filename or pattern<input id="loopCheckpointFilename" maxlength="180" placeholder="snapshot.zip"></label>
-              <label>Save every N completed turns<input id="loopCheckpointEvery" type="number" min="0" max="500" required></label>
-            </div>
-            <p>Set the interval to zero to skip periodic saves. A match can still be saved by a signal or used at rollover.</p>
-            <label class="loop-field">Chat to test<select id="loopCheckpointThread"><option value="">Select a chat</option></select></label>
-            <div class="loop-row-actions"><button id="loopTestCheckpoint" type="button" class="ghost">Test and verify file</button></div>
-            <div id="loopCheckpointResult" class="dialog-message" role="status"></div>
+          <div class="loop-step-tabs" role="tablist" aria-label="Loop configuration steps">
+            <button id="loopTabBasics" type="button" role="tab" class="loop-step-tab" data-loop-tab="basics" aria-controls="loopPanelBasics" aria-selected="true">
+              <span class="loop-step-num">1</span> Basics
+            </button>
+            <button id="loopTabCheckpoints" type="button" role="tab" class="loop-step-tab" data-loop-tab="checkpoints" aria-controls="loopPanelCheckpoints" aria-selected="false">
+              <span class="loop-step-num">2</span> Checkpoints <span id="loopBadgeCheckpoints" class="loop-pill">Off</span>
+            </button>
+            <button id="loopTabRollover" type="button" role="tab" class="loop-step-tab" data-loop-tab="rollover" aria-controls="loopPanelRollover" aria-selected="false">
+              <span class="loop-step-num">3</span> Rollover <span id="loopBadgeRollover" class="loop-pill">Off</span>
+            </button>
+            <button id="loopTabSignals" type="button" role="tab" class="loop-step-tab" data-loop-tab="signals" aria-controls="loopPanelSignals" aria-selected="false">
+              <span class="loop-step-num">4</span> Signals <span id="loopBadgeSignals" class="loop-pill">0</span>
+            </button>
           </div>
-        </fieldset>
-        <fieldset class="loop-section">
-          <legend>Opening prompt and files</legend>
-          <p>The initiating message comes from the composer. These files are selected for the initial turn and carried to a new chat on rollover.</p>
-          <ul id="loopAttachmentList"></ul>
-          <p id="loopProjectAttachment" hidden>The current project package will be resolved when the first turn starts.</p>
-          <div class="loop-row-actions">
-            <button id="loopLibrary" type="button" class="ghost" aria-haspopup="dialog">Choose from Library</button>
-            <button id="loopPreviewButton" type="button" class="ghost">Preview rollover</button>
-          </div>
-          <section id="loopPreview" hidden>
-            <h4>Opening message</h4>
-            <pre id="loopPreviewOpener"></pre>
-            <h4>Effective attachments</h4>
-            <ul id="loopEffectiveAttachments"></ul>
-            <div id="loopPreviewCheckpoint" class="dialog-message"></div>
-          </section>
-        </fieldset>
-        <div id="loopConfigStatus" class="dialog-message" role="status"></div>
-        <div class="dialog-actions">
-          <button id="loopDisarm" type="button" class="ghost" hidden>Switch to ordinary send</button>
-          <button type="submit" class="primary">Use for next message</button>
         </div>
-      </fieldset>
+
+        <div class="loop-body">
+          <section id="loopPanelBasics" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabBasics" data-loop-panel="basics">
+            <div class="loop-presets" role="group" aria-label="Quick-start templates">
+              <button type="button" class="loop-preset-card" data-loop-preset="deliverable" aria-pressed="false" data-tip="Continues in a new chat on context limit, carrying your opening prompt, starting files, and latest verified ZIP or deliverable artifact.">
+                <span class="loop-preset-head">ZIP + Rollover <span class="loop-pill active">Recommended</span></span>
+                <span class="loop-preset-tags"><span class="loop-preset-tag">≤50t</span><span class="loop-preset-tag">Rollover</span><span class="loop-preset-tag">Sole file</span></span>
+              </button>
+              <button type="button" class="loop-preset-card" data-loop-preset="simple" aria-pressed="false" data-tip="Keeps continuing in this single chat until ChatGPT finishes. Best for plans, writing, or multi-step text tasks without file checkpoints.">
+                <span class="loop-preset-head">Simple Loop <span class="loop-pill">1 chat</span></span>
+                <span class="loop-preset-tags"><span class="loop-preset-tag">≤25 turns</span><span class="loop-preset-tag">1 chat</span></span>
+              </button>
+              <button type="button" class="loop-preset-card" data-loop-preset="rollover" aria-pressed="false" data-tip="Automatically rolls over to a fresh chat on context limit without file checkpoints, reusing your opening prompt across chats.">
+                <span class="loop-preset-head">Long Text Task <span class="loop-pill">Rollover</span></span>
+                <span class="loop-preset-tags"><span class="loop-preset-tag">≤50 turns</span><span class="loop-preset-tag">≤2 chats</span></span>
+              </button>
+            </div>
+
+            <div id="loopFlowPreview" class="loop-flow" aria-label="Loop execution preview"></div>
+
+            <div class="loop-card">
+              <div class="loop-card-head">
+                <div>
+                  <h4 class="loop-card-title">Safety limits</h4>
+                  <p class="loop-card-sub">Stops the Loop automatically if it hits the turn cap, time budget, or repeated send errors.</p>
+                </div>
+              </div>
+              <div class="loop-grid">
+                <div class="loop-field-group">
+                  <div class="loop-label-row">
+                    <label for="loopMaxTurns">Total turns <span class="loop-tip-dot" data-tip="Maximum total turns across the entire Loop run, including any rolled-over chats.">?</span></label>
+                    <input id="loopMaxTurnsUnlimited" type="checkbox" hidden>
+                    <div class="loop-seg" role="group" aria-label="Turn limit mode">
+                      <button id="loopMaxTurnsBoundedBtn" type="button" aria-pressed="true">Limit</button>
+                      <button id="loopMaxTurnsUnlimitedBtn" type="button" aria-pressed="false">∞ Unlimited</button>
+                    </div>
+                  </div>
+                  <div id="loopMaxTurnsWrap" class="loop-num-wrap">
+                    <input id="loopMaxTurns" type="number" min="1" max="500" required>
+                    <button type="button" class="loop-step-btn" data-step-input="loopMaxTurns" data-step="-1" aria-label="Decrease total turns">−</button>
+                    <button type="button" class="loop-step-btn" data-step-input="loopMaxTurns" data-step="1" aria-label="Increase total turns">+</button>
+                  </div>
+                  <div id="loopMaxTurnsUnlimitedBadge" class="loop-unlimited-badge" hidden>∞ Unlimited turns <span>Stops on completion or signal</span></div>
+                  <div id="loopMaxTurnsQuick" class="loop-quick-nums">
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxTurns" data-set-val="10">10</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxTurns" data-set-val="25">25</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxTurns" data-set-val="50">50</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxTurns" data-set-val="100">100</button>
+                  </div>
+                </div>
+                <div class="loop-field-group">
+                  <div class="loop-label-row">
+                    <label for="loopMaxMinutes">Time limit (min) <span class="loop-tip-dot" data-tip="Total wall-clock time budget for the entire Loop run, including across rolled-over chats. Stops cleanly when time expires.">?</span></label>
+                    <input id="loopMaxMinutesUnlimited" type="checkbox" hidden>
+                    <div class="loop-seg" role="group" aria-label="Time limit mode">
+                      <button id="loopMaxMinutesBoundedBtn" type="button" aria-pressed="true">Limit</button>
+                      <button id="loopMaxMinutesUnlimitedBtn" type="button" aria-pressed="false">∞ Unlimited</button>
+                    </div>
+                  </div>
+                  <div id="loopMaxMinutesWrap" class="loop-num-wrap">
+                    <input id="loopMaxMinutes" type="number" min="1" max="1440" required>
+                    <button type="button" class="loop-step-btn" data-step-input="loopMaxMinutes" data-step="-15" aria-label="Decrease time limit">−</button>
+                    <button type="button" class="loop-step-btn" data-step-input="loopMaxMinutes" data-step="15" aria-label="Increase time limit">+</button>
+                  </div>
+                  <div id="loopMaxMinutesUnlimitedBadge" class="loop-unlimited-badge" hidden>∞ Unlimited time <span>Entire run · incl. rollovers</span></div>
+                  <div id="loopMaxMinutesQuick" class="loop-quick-nums">
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="30">30m</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="60">1h</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="120">2h</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="360">6h</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="720">12h</button>
+                    <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="1440">24h</button>
+                  </div>
+                </div>
+                <div class="loop-field-group">
+                  <div class="loop-label-row">
+                    <label for="loopMaxErrors">Consecutive send errors <span class="loop-tip-dot" data-tip="How many consecutive delivery errors Bridge retries before stopping. Retries only when Bridge proves a message did not start.">?</span></label>
+                  </div>
+                  <div id="loopMaxErrorsWrap" class="loop-num-wrap">
+                    <input id="loopMaxErrors" type="number" min="1" max="10" required>
+                    <button type="button" class="loop-step-btn" data-step-input="loopMaxErrors" data-step="-1" aria-label="Decrease send error limit">−</button>
+                    <button type="button" class="loop-step-btn" data-step-input="loopMaxErrors" data-step="1" aria-label="Increase send error limit">+</button>
+                  </div>
+                  <span class="loop-field-help">Retries only when Bridge proves a send did not start.</span>
+                </div>
+                <div class="loop-field-group">
+                  <div class="loop-label-row">
+                    <label for="loopNoProgress">Turns without new file <span class="loop-tip-dot" data-tip="Stops the Loop if this many consecutive turns finish without producing a new verified checkpoint file. Resets on every new verified file.">?</span></label>
+                    <input id="loopNoProgressOff" type="checkbox" hidden>
+                    <div class="loop-seg" role="group" aria-label="No new file stop mode">
+                      <button id="loopNoProgressLimitBtn" type="button" aria-pressed="true">Limit</button>
+                      <button id="loopNoProgressOffBtn" type="button" aria-pressed="false">Off</button>
+                    </div>
+                  </div>
+                  <div id="loopNoProgressWrap" class="loop-num-wrap">
+                    <input id="loopNoProgress" type="number" min="1" max="500" required>
+                    <button type="button" class="loop-step-btn" data-step-input="loopNoProgress" data-step="-1" aria-label="Decrease turns without new file">−</button>
+                    <button type="button" class="loop-step-btn" data-step-input="loopNoProgress" data-step="1" aria-label="Increase turns without new file">+</button>
+                  </div>
+                  <div id="loopNoProgressOffBadge" class="loop-off-badge" hidden>Off <span>Never stops for missing files</span></div>
+                  <span class="loop-field-help">Resets whenever a new verified checkpoint file arrives.</span>
+                </div>
+              </div>
+              <div id="loopNoProgressWarn" class="loop-callout warn" hidden>
+                <span id="loopNoProgressWarnText"></span>
+                <div class="loop-callout-actions">
+                  <button id="loopFixNoProgressZero" type="button" class="ghost">Turn off</button>
+                  <button id="loopFixNoProgressSignal" type="button" class="ghost">Use model-judged stop</button>
+                  <button id="loopFixNoProgressEnableCp" type="button" class="ghost">Enable Checkpoints →</button>
+                </div>
+              </div>
+              <div id="loopModelStallBox" class="loop-model-stall">
+                <label class="loop-check-row">
+                  <span class="loop-switch">
+                    <input id="loopModelNoProgressEnabled" type="checkbox">
+                    <span class="loop-switch-track"></span>
+                  </span>
+                  <span>
+                    <span class="loop-check-title">Stop if ChatGPT reports no progress</span>
+                    <span class="loop-check-desc">Asks ChatGPT to emit a stop marker if it stops making meaningful progress (works for both text and file tasks; synced with Signals).</span>
+                  </span>
+                </label>
+                <div id="loopModelNoProgressField" class="loop-field-group" hidden>
+                  <label for="loopModelNoProgressText">Condition told to ChatGPT</label>
+                  <input id="loopModelNoProgressText" type="text" maxlength="400" placeholder="Emit this marker if you have not made meaningful progress toward the goal after 3 consecutive turns.">
+                </div>
+              </div>
+            </div>
+
+            <div class="loop-card">
+              <div class="loop-card-head">
+                <div>
+                  <h4 class="loop-card-title">Starting prompt &amp; files</h4>
+                  <p class="loop-card-sub">Your initiating prompt comes from the composer. Selected files are attached on Turn 1 and carried into rolled-over chats.</p>
+                </div>
+                <button id="loopLibrary" type="button" class="ghost" aria-haspopup="dialog">Choose from Library</button>
+              </div>
+              <div id="loopDetectedFilesBar" class="loop-callout" hidden>
+                <span id="loopDetectedFilesText"></span>
+                <div class="loop-callout-actions">
+                  <button id="loopOpenDetectedLibrary" type="button" class="ghost">Select from Library…</button>
+                </div>
+              </div>
+              <ul id="loopAttachmentList" class="loop-file-list"></ul>
+              <p id="loopProjectAttachment" class="loop-field-help" hidden>The current project package will be resolved when the first turn starts.</p>
+            </div>
+          </section>
+
+          <section id="loopPanelCheckpoints" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabCheckpoints" data-loop-panel="checkpoints" hidden>
+            <div class="loop-card">
+              <label class="loop-check-row">
+                <span class="loop-switch">
+                  <input id="loopCheckpointEnabled" type="checkbox">
+                  <span class="loop-switch-track"></span>
+                </span>
+                <span>
+                  <span class="loop-check-title">Track deliverable files from completed turns</span>
+                  <span class="loop-check-desc">Verifies generated files by SHA-256 / ZIP digest so Bridge can detect real progress, save snapshots, and pass the latest file into rolled-over chats.</span>
+                </span>
+              </label>
+            </div>
+
+            <div id="loopCheckpointOffNote" class="loop-empty">
+              Checkpoints are off. Leave them off for text-only tasks.<br>
+              Turn them on when ChatGPT produces a file (such as a ZIP archive, CSV, or report) you want to track or carry across chats.
+            </div>
+
+            <div id="loopCheckpointOptions" hidden>
+              <div class="loop-card">
+                <div class="loop-card-head">
+                  <div>
+                    <h4 class="loop-card-title">File selection &amp; snapshot schedule</h4>
+                    <p class="loop-card-sub">Choose which generated file counts as a checkpoint and whether to save it periodically.</p>
+                  </div>
+                </div>
+                <div class="loop-grid">
+                  <div class="loop-field-group">
+                    <label for="loopCheckpointSelector">Match file by</label>
+                    <select id="loopCheckpointSelector">
+                      <option value="sole">Sole eligible file</option>
+                      <option value="exact">Exact filename</option>
+                      <option value="glob">Filename glob (* and ?)</option>
+                    </select>
+                    <span class="loop-field-help">Pick "Sole eligible file" if each turn outputs one artifact.</span>
+                  </div>
+                  <div id="loopCheckpointFilenameField" class="loop-field-group" hidden>
+                    <label for="loopCheckpointFilename">Filename or pattern</label>
+                    <input id="loopCheckpointFilename" type="text" maxlength="180" placeholder="snapshot.zip or *.zip">
+                    <span class="loop-field-help">Matches the file produced in the newest completed turn.</span>
+                  </div>
+                  <div class="loop-field-group">
+                    <div class="loop-label-row">
+                      <label for="loopCheckpointEvery">Save every N turns <span class="loop-tip-dot" data-tip="Periodically saves a verified checkpoint snapshot every N completed turns. Off skips periodic saves (still saves on checkpoint signal or rollover).">?</span></label>
+                      <input id="loopCheckpointEveryOff" type="checkbox" hidden>
+                      <div class="loop-seg" role="group" aria-label="Periodic snapshot mode">
+                        <button id="loopCheckpointEveryLimitBtn" type="button" aria-pressed="true">Every N</button>
+                        <button id="loopCheckpointEveryOffBtn" type="button" aria-pressed="false">Off</button>
+                      </div>
+                    </div>
+                    <div id="loopCheckpointEveryWrap" class="loop-num-wrap">
+                      <input id="loopCheckpointEvery" type="number" min="1" max="500" required>
+                      <button type="button" class="loop-step-btn" data-step-input="loopCheckpointEvery" data-step="-1" aria-label="Decrease snapshot interval">−</button>
+                      <button type="button" class="loop-step-btn" data-step-input="loopCheckpointEvery" data-step="1" aria-label="Increase snapshot interval">+</button>
+                    </div>
+                    <div id="loopCheckpointEveryOffBadge" class="loop-off-badge" hidden>Off <span>Signal or rollover only</span></div>
+                    <span class="loop-field-help">Always saves on a checkpoint signal or rollover.</span>
+                  </div>
+                </div>
+              </div>
+
+              <details class="loop-details-card">
+                <summary>Diagnostics: Test file matching on an existing chat</summary>
+                <div class="loop-details-body">
+                  <p class="loop-card-sub">Check whether your selector finds the expected file and inspect its size and SHA-256 without saving a snapshot.</p>
+                  <div class="loop-save-drawer-row">
+                    <label>Chat to test<select id="loopCheckpointThread"><option value="">Select a chat</option></select></label>
+                    <button id="loopTestCheckpoint" type="button" class="ghost">Test and verify file</button>
+                  </div>
+                  <div id="loopCheckpointResult" class="dialog-message" role="status"></div>
+                </div>
+              </details>
+            </div>
+          </section>
+
+          <section id="loopPanelRollover" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabRollover" data-loop-panel="rollover" hidden>
+            <div class="loop-card">
+              <div class="loop-field-group">
+                <label for="loopContextLimit">When ChatGPT reaches its conversation length limit</label>
+                <select id="loopContextLimit">
+                  <option value="stop">Stop as blocked (stay in one chat)</option>
+                  <option value="rollover">Continue automatically in a new chat</option>
+                </select>
+                <span class="loop-field-help">You can also trigger a new chat earlier using a custom Signal rule.</span>
+              </div>
+            </div>
+
+            <div id="loopRolloverOffNote" class="loop-empty">
+              Rollover is inactive — this Loop will stay in the current conversation.<br>
+              Switch the option above to <strong>Continue automatically in a new chat</strong> (or add an "Open a new chat" rule in Signals) to configure rollover.
+            </div>
+
+            <div id="loopRolloverOptions" hidden>
+              <div class="loop-card">
+                <div class="loop-card-head">
+                  <div>
+                    <h4 class="loop-card-title">New chat settings</h4>
+                    <p class="loop-card-sub">Controls how many fresh chats can be opened and what message &amp; files start each one.</p>
+                  </div>
+                </div>
+                <div class="loop-grid">
+                  <div class="loop-field-group">
+                    <div class="loop-label-row">
+                      <label for="loopRolloverMax">Maximum new chats <span class="loop-tip-dot" data-tip="Maximum number of fresh chats Bridge may open automatically during this Loop run.">?</span></label>
+                      <input id="loopRolloverUnlimited" type="checkbox" hidden>
+                      <div class="loop-seg" role="group" aria-label="Rollover limit mode">
+                        <button id="loopRolloverBoundedBtn" type="button" aria-pressed="true">Limit</button>
+                        <button id="loopRolloverUnlimitedBtn" type="button" aria-pressed="false">∞ Unlimited</button>
+                      </div>
+                    </div>
+                    <div id="loopRolloverMaxWrap" class="loop-num-wrap">
+                      <input id="loopRolloverMax" type="number" min="0" max="5" required>
+                      <button type="button" class="loop-step-btn" data-step-input="loopRolloverMax" data-step="-1" aria-label="Decrease max new chats">−</button>
+                      <button type="button" class="loop-step-btn" data-step-input="loopRolloverMax" data-step="1" aria-label="Increase max new chats">+</button>
+                    </div>
+                    <div id="loopRolloverUnlimitedBadge" class="loop-unlimited-badge" hidden>∞ Unlimited rollovers <span>Rate budgets still apply</span></div>
+                    <span id="loopRolloverMaxHelp" class="loop-field-help">Upper limit on rollover tabs for this run (0–5).</span>
+                  </div>
+                  <div class="loop-field-group">
+                    <div class="loop-label-row">
+                      <label for="loopOpenerMode">Opening message</label>
+                    </div>
+                    <select id="loopOpenerMode">
+                      <option value="original">Reuse initiating prompt</option>
+                      <option value="template">Use a custom text template</option>
+                    </select>
+                    <span class="loop-field-help">Sent as the first message in each rolled-over chat.</span>
+                  </div>
+                  <div class="loop-field-group loop-wide">
+                    <label for="loopRolloverCheckpoint">Carry latest checkpoint file</label>
+                    <select id="loopRolloverCheckpoint">
+                      <option value="none">No checkpoint file</option>
+                      <option value="optional">Attach latest match if available</option>
+                      <option value="required">Require latest match (stop rollover if missing)</option>
+                    </select>
+                    <span class="loop-field-help">Starting attachments are always carried automatically; this adds the latest verified deliverable.</span>
+                  </div>
+                  <div id="loopRolloverCheckpointWarn" class="loop-callout warn loop-wide" hidden>
+                    <span>Checkpoints must be enabled to attach a checkpoint file on rollover.</span>
+                    <div class="loop-callout-actions">
+                      <button id="loopEnableCpForRollover" type="button" class="ghost">Enable Checkpoints</button>
+                    </div>
+                  </div>
+                  <div id="loopOpenerTemplateField" class="loop-field-group loop-wide" hidden>
+                    <label for="loopOpenerTemplate">Opening text template</label>
+                    <textarea id="loopOpenerTemplate" rows="3" maxlength="20000" placeholder="Continue from chat {{previousSessionId}} using {{checkpointName}}.&#10;&#10;Original task: {{originalPrompt}}"></textarea>
+                    <div class="loop-chip-row">
+                      <span class="loop-field-help">Insert variable:</span>
+                      <button type="button" class="loop-chip" data-insert-var="{{originalPrompt}}"><code>{{originalPrompt}}</code></button>
+                      <button type="button" class="loop-chip" data-insert-var="{{previousSessionId}}"><code>{{previousSessionId}}</code></button>
+                      <button type="button" class="loop-chip" data-insert-var="{{checkpointName}}"><code>{{checkpointName}}</code></button>
+                      <button id="loopSeedOpenerFromChat" type="button" class="loop-chip" hidden>Seed from chat's 1st message</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <details class="loop-details-card">
+                <summary>Diagnostics: Preview rollover prompt &amp; files</summary>
+                <div class="loop-details-body">
+                  <div class="loop-card-head">
+                    <div>
+                      <p class="loop-card-sub">Inspect the exact opening message, effective files, and whether checkpoint selection would succeed on rollover.</p>
+                    </div>
+                    <button id="loopPreviewButton" type="button" class="ghost">Preview rollover</button>
+                  </div>
+                  <section id="loopPreview" hidden>
+                    <h4>Opening message</h4>
+                    <pre id="loopPreviewOpener"></pre>
+                    <h4>Effective attachments</h4>
+                    <ul id="loopEffectiveAttachments" class="loop-file-list"></ul>
+                    <div id="loopPreviewCheckpoint" class="dialog-message"></div>
+                  </section>
+                </div>
+              </details>
+            </div>
+          </section>
+
+          <section id="loopPanelSignals" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabSignals" data-loop-panel="signals" hidden>
+            <div class="loop-builtin-rule">
+              <div class="loop-builtin-head">
+                <strong>Built-in rule: Task completed</strong>
+                <span class="loop-pill good">Always active</span>
+              </div>
+              <div class="loop-rule-flow">
+                <div class="loop-rule-clause"><span class="loop-rule-tag if">IF</span><span>ChatGPT finishes the entire task and outputs this run's unique completion marker on the final standalone line</span></div>
+                <div class="loop-rule-clause"><span class="loop-rule-tag then">THEN</span><span>Stop the Loop and mark the task <strong>Completed</strong> (works automatically even with unlimited turns and time)</span></div>
+              </div>
+            </div>
+
+            <div class="loop-card">
+              <div class="loop-card-head">
+                <div>
+                  <h4 class="loop-card-title">Custom signal rules</h4>
+                  <p class="loop-card-sub">Optional markers for custom conditions. If multiple rules match one reply, the first rule below wins.</p>
+                </div>
+                <button id="loopAddSignal" type="button" class="ghost">+ Custom rule</button>
+              </div>
+              <div class="loop-chip-row">
+                <span class="loop-field-help">Quick add:</span>
+                <button type="button" class="loop-chip" data-signal-template="no_progress">+ Stop if no progress</button>
+                <button type="button" class="loop-chip" data-signal-template="blocked">+ Stop when blocked</button>
+                <button type="button" class="loop-chip" data-signal-template="checkpoint">+ Save milestone checkpoint</button>
+                <button type="button" class="loop-chip" data-signal-template="rollover">+ Start fresh chat early</button>
+              </div>
+              <div id="loopSignalsEmpty" class="loop-empty">
+                No custom signal rules yet. The built-in completion marker is enough for most tasks.
+              </div>
+              <div id="loopSignals"></div>
+              <template id="loopSignalTemplate">
+                <div class="loop-signal">
+                  <div class="loop-signal-head">
+                    <span class="loop-signal-order" data-order>Rule #1</span>
+                    <div class="loop-signal-controls">
+                      <button data-up type="button" class="ghost" title="Move up">↑</button>
+                      <button data-down type="button" class="ghost" title="Move down">↓</button>
+                      <button data-remove type="button" class="ghost">Remove</button>
+                    </div>
+                  </div>
+                  <div class="loop-grid">
+                    <div class="loop-field-group">
+                      <label>Rule name<input data-name type="text" maxlength="60" required placeholder="e.g. Missing input"></label>
+                    </div>
+                    <div class="loop-field-group">
+                      <label>THEN action<select data-action>
+                        <option value="blocked">Stop as blocked</option>
+                        <option value="complete">Complete task</option>
+                        <option value="continue">Continue</option>
+                        <option value="checkpoint">Save checkpoint and continue</option>
+                        <option value="rollover">Open a new chat</option>
+                      </select></label>
+                    </div>
+                    <div class="loop-callout warn loop-wide" data-cp-warn hidden>
+                      <span>This action requires Checkpoints to be enabled.</span>
+                      <div class="loop-callout-actions">
+                        <button type="button" class="ghost" data-enable-cp>Enable Checkpoints</button>
+                      </div>
+                    </div>
+                    <div class="loop-field-group loop-wide">
+                      <label>IF condition (tell ChatGPT when to signal)<textarea data-instruction rows="2" maxlength="400" required placeholder="Tell ChatGPT when to emit this rule's standalone marker."></textarea></label>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </section>
+        </div>
+
+        <div class="loop-footer">
+          <div id="loopLiveSummary" class="loop-summary-bar" aria-live="polite"></div>
+          <div id="loopConfigStatus" class="dialog-message" role="status"></div>
+          <div class="loop-footer-actions">
+            <button id="loopDisarm" type="button" class="ghost" hidden>Switch to ordinary send</button>
+            <div class="dialog-actions">
+              <button id="loopClose" type="button" class="ghost">Close</button>
+              <button type="submit" class="primary">Use for next message</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </form>
   </div>
-  <section id="loopHistoryPane" aria-label="Loop run history" hidden>
-    <div id="loopHistoryStatus" class="dialog-message" role="status"></div>
-    <div id="loopRunList"></div>
+  <section id="loopManagePane" aria-label="Manage workflows" hidden>
+    <div class="loop-manage-body">
+      <div class="loop-card">
+        <div class="loop-card-head">
+          <div>
+            <h4 class="loop-card-title">Save current setup as workflow</h4>
+            <p class="loop-card-sub">Saves your current limits, checkpoints, rollover, signals, and optional reusable prompt template.</p>
+          </div>
+        </div>
+        <div class="loop-save-drawer-row">
+          <label>Workflow name<input id="loopScenarioName" type="text" maxlength="80" placeholder="e.g. Research &amp; ZIP deliverable"></label>
+          <div class="loop-row-actions">
+            <button id="loopSaveScenario" type="button" class="ghost loop-btn-accent">Save workflow</button>
+            <button id="loopDeleteScenario" type="button" class="ghost">Delete selected</button>
+          </div>
+        </div>
+        <div class="loop-field-group">
+          <div class="loop-label-row">
+            <label for="loopScenarioPrompt">Reusable prompt template (optional)</label>
+            <button id="loopCopyPromptToScenario" type="button" class="loop-chip">Copy from composer</button>
+          </div>
+          <textarea id="loopScenarioPrompt" rows="3" maxlength="20000" placeholder="Optional reusable instructions, deliverable format, or checklist loaded when you pick this workflow."></textarea>
+        </div>
+        <label class="loop-check-row">
+          <input id="loopSaveFiles" type="checkbox">
+          <span>
+            <span class="loop-check-title">Save composer files with this workflow</span>
+            <span class="loop-check-desc">Replaces this workflow's saved attachments with the files currently attached in the composer.</span>
+          </span>
+        </label>
+      </div>
+      <div class="loop-card">
+        <div class="loop-card-head">
+          <div>
+            <h4 class="loop-card-title">Saved workflows</h4>
+            <p class="loop-card-sub">Load an existing workflow into Setup or remove ones you no longer need.</p>
+          </div>
+        </div>
+        <div id="loopScenarioList" class="loop-scenario-list"></div>
+      </div>
+    </div>
+    <div class="loop-footer">
+      <div id="loopManageStatus" class="dialog-message" role="status"></div>
+      <div class="loop-footer-actions">
+        <div class="dialog-actions">
+          <button id="loopManageBack" type="button" class="ghost">← Back to Setup</button>
+          <button id="loopManageClose" type="button" class="ghost">Close</button>
+        </div>
+      </div>
+    </div>
   </section>
+  <section id="loopHistoryPane" aria-label="Loop run history" hidden>
+    <div class="loop-history-body">
+      <div id="loopHistoryStatus" class="dialog-message" role="status"></div>
+      <div id="loopRunList"></div>
+    </div>
+    <div class="loop-footer">
+      <div class="loop-footer-actions">
+        <div class="dialog-actions">
+          <button id="loopHistoryClose" type="button" class="ghost">Close</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <div id="loopTooltip" class="loop-tooltip" role="tooltip" hidden></div>
 </dialog>
 
 <dialog id="libraryDialog" aria-labelledby="libraryTitle" aria-describedby="libraryScope">
-  <h3 id="libraryTitle">Choose an attachment</h3>
-  <p id="libraryScope"></p>
-  <div class="attach-options"><select id="libraryFiles" size="8" aria-label="Available attachments"></select></div>
-  <div id="libraryStatus" class="dialog-message" role="status"></div>
-  <div class="dialog-actions">
-    <form method="dialog"><button class="ghost">Cancel</button></form>
-    <button id="libraryAttach" type="button" class="primary" disabled>Attach selected file</button>
+  <div class="library-header">
+    <h3 id="libraryTitle">Choose attachments</h3>
+    <p id="libraryScope"></p>
+  </div>
+  <div id="libraryToolbar" class="library-toolbar" hidden>
+    <span id="librarySelectionCount">0 selected</span>
+    <div class="library-toolbar-actions">
+      <button id="librarySelectAll" type="button" class="ghost">Select all</button>
+      <button id="libraryClearAll" type="button" class="ghost">Clear</button>
+    </div>
+  </div>
+  <div class="library-body">
+    <div id="libraryLoader" class="library-loader" role="status" aria-live="polite" hidden>
+      <span class="library-spinner" aria-hidden="true"></span>
+      <span id="libraryLoaderText">Loading files…</span>
+    </div>
+    <div id="libraryList" class="library-list" role="listbox" aria-multiselectable="true" aria-label="Available attachments"></div>
+    <div id="libraryEmpty" class="loop-empty" hidden>No reusable files are available for this composer.</div>
+  </div>
+  <div class="library-footer">
+    <div id="libraryStatus" class="dialog-message" role="status"></div>
+    <div class="dialog-actions">
+      <form method="dialog"><button id="libraryCancel" class="ghost">Cancel</button></form>
+      <button id="libraryAttach" type="button" class="primary" disabled>Attach selected</button>
+    </div>
   </div>
 </dialog>
 
@@ -1187,6 +2003,14 @@ import katex from './vendor/katex.mjs';
         follow.textContent = 'Open current Loop chat';
         follow.addEventListener('click', () => void selectConversation(chat));
         notice.append(follow);
+      }
+      if (currentLoop.status !== 'running' && currentLoop.policy && ['blocked', 'limit'].includes(currentLoop.status)) {
+        const rolloverBtn = document.createElement('button');
+        rolloverBtn.className = 'ghost loop-btn-accent';
+        rolloverBtn.type = 'button';
+        rolloverBtn.textContent = 'Continue in new chat →';
+        rolloverBtn.addEventListener('click', () => void loopUi.resumeInNewChat(currentLoop));
+        notice.append(rolloverBtn);
       }
     }
     loopUi.updateRun(currentLoop);
@@ -3948,17 +4772,31 @@ import katex from './vendor/katex.mjs';
 
   const loopUi = setupLoopUi({
     rpc,
-    getContext: () => ({
-      threadId: $('threadId').value.trim(),
-      sourceClientId: $('browserClientSelect').value,
-      cwd: $('cwd').value.trim(),
-      message: $('prompt').value,
-      uploaded: uploadedFiles,
-      pending: selectedFiles,
-      project: $('projectPackage').checked,
-    }),
+    getContext: () => {
+      const items = mergeItemsById(threadItems, currentItems);
+      const firstUser = items.find(item => item.type === 'user_message' && itemText(item).trim());
+      return {
+        threadId: $('threadId').value.trim(),
+        sourceClientId: $('browserClientSelect').value,
+        cwd: $('cwd').value.trim(),
+        message: $('prompt').value,
+        firstUserMessage: firstUser ? itemText(firstUser).trim() : '',
+        uploaded: uploadedFiles,
+        pending: selectedFiles,
+        project: $('projectPackage').checked,
+      };
+    },
+    setPrompt: (text) => {
+      $('prompt').value = text;
+      $('prompt').focus();
+    },
     addAttachment: (file) => {
       if (!uploadedFiles.some(item => item.id === file.id)) uploadedFiles.push(file);
+      renderAttachments();
+    },
+    replaceAttachments: (files) => {
+      uploadedFiles = [...new Map((files || []).filter(file => file?.id).map(file => [file.id, file])).values()];
+      selectedFiles = [];
       renderAttachments();
     },
     uploadAttachments: async () => {
@@ -3966,7 +4804,9 @@ import katex from './vendor/katex.mjs';
       finally { renderAttachments(); }
     },
     onArmedChange: updateInterruptButton,
-    navigate: (chat) => void selectConversation(chat),
+    navigate: (chat) => selectConversation(chat),
+    createNewChat: () => createThread(),
+    notify: (message, isError = false) => toast(message, isError),
     stop: () => void interruptTurn(),
   });
 
