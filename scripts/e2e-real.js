@@ -25,6 +25,7 @@ import { createDomFixtureCapture, withDomCaptureMetadata } from './e2e/dom-fixtu
 import { createPageLayoutCapture } from './e2e/page-layout-capture.js';
 import { createWorkflowE2eRuntime } from './e2e/workflow-runtime.js';
 import { runCoreScenarios } from './e2e/scenarios/core.js';
+import { runLoopRolloverScenario } from './e2e/scenarios/loop-rollover.js';
 import { createCoreScenarioContextFactory } from './e2e/core-scenario-context.js';
 import { runWorkflowProjectScenarios } from './e2e/scenarios/workflows-projects.js';
 import { writeFinalDiagnostics, writeLoopEvidence } from './e2e/diagnostics.js';
@@ -851,33 +852,43 @@ async function run() {
     assert(testClient.capabilities?.promptSteering === true, 'Extension does not advertise promptSteering; reload extension 0.3.8+');
     await pageLayoutCapture.capture('startup-ready', { phase: 'startup' });
     logEvent('tab.opened', { clientId: testClient.id, openedBy: opened.openedBy, launchToken, bootstrapClientId: opened.bootstrapClientId || '', targetUrl: opened.targetUrl || '' });
-    step('Bootstrapping an owned ChatGPT conversation for the selected scenarios');
-    const bootstrapExpected = `BOOTSTRAP_${marker}`;
-    const bootstrapPrompt = `This is setup for an isolated real integration test. Keep marker ${marker} only in this conversation. Do not add it to ChatGPT account-wide memory and do not modify saved memories. In this response, output exactly ${bootstrapExpected}.`;
-    const bootstrap = await sendSynchronousMessage(options, '/chat', {
-      message: bootstrapPrompt,
-      sourceClientId: testClient.id,
-      ...(evidenceOnly ? { newSession: true, autoOpenTab: false } : {}),
-      effort: effortFor('bootstrap', FAST_EFFORT, 'bootstrap does not require visible reasoning'),
-    }, { scope: 'bootstrap', label: 'owned-session bootstrap' });
-    assert(normalizeAnswer(bootstrap.answer || bootstrap.response) === bootstrapExpected, `Unexpected bootstrap answer: ${bootstrap.answer || bootstrap.response}`);
-    const conversation = canonicalConversation(bootstrap.session?.url || bootstrap.url || '');
-    assert(conversation?.id && bootstrap.session?.id === conversation.id, 'Concrete bootstrap conversation URL/session mismatch');
-    sessionId = conversation.id;
-    sessionUrl = conversation.url;
-    report.bootstrap = { requestId: bootstrap.requestId || '', expected: bootstrapExpected, sessionId, sessionUrl };
-    logEvent('session.bootstrapped', report.bootstrap);
-    await saveCheckpoint();
-    await runCoreScenarios(buildCoreScenarioContext({ sessionId, sessionUrl, testClient }));
-    await runWorkflowProjectScenarios({
-      scenario, options, workDir, runId, marker, sessionId, testClient, effortFor, FAST_EFFORT,
-      ensureWorkflowSharedContext, createPassiveWorkflowFixture, loadPassiveWorkflow, passiveWorkflowArtifactPrompt,
-      submitPassiveWorkflowPrompt, waitForWorkflowEvent, writeWorkflowDiagnostics,
-      api, assert, eventTypes, logEvent, testLog, createThread, startTurn, waitTurn, turnEvents,
-      artifactsFromTurn, selectArtifactCandidate, downloadArtifact, inspectZipBuffer, sha256,
-      isZipArtifactCandidate,
-      fs, path,
-    });
+    if (evidenceOnly) {
+      await scenario('loop-rollover', () => runLoopRolloverScenario({
+        options, runId, testClient, api, assert, waitUntil,
+        onSourceBound(observedSessionId) {
+          assert(!sessionId || sessionId === observedSessionId, 'The Loop source conversation changed');
+          sessionId = observedSessionId;
+          sessionUrl = new URL(`/c/${encodeURIComponent(sessionId)}`, testClient.url).toString();
+        },
+      }));
+    } else {
+      step('Bootstrapping an owned ChatGPT conversation for the selected scenarios');
+      const bootstrapExpected = `BOOTSTRAP_${marker}`;
+      const bootstrapPrompt = `This is setup for an isolated real integration test. Keep marker ${marker} only in this conversation. Do not add it to ChatGPT account-wide memory and do not modify saved memories. In this response, output exactly ${bootstrapExpected}.`;
+      const bootstrap = await sendSynchronousMessage(options, '/chat', {
+        message: bootstrapPrompt,
+        sourceClientId: testClient.id,
+        effort: effortFor('bootstrap', FAST_EFFORT, 'bootstrap does not require visible reasoning'),
+      }, { scope: 'bootstrap', label: 'owned-session bootstrap' });
+      assert(normalizeAnswer(bootstrap.answer || bootstrap.response) === bootstrapExpected, `Unexpected bootstrap answer: ${bootstrap.answer || bootstrap.response}`);
+      const conversation = canonicalConversation(bootstrap.session?.url || bootstrap.url || '');
+      assert(conversation?.id && bootstrap.session?.id === conversation.id, 'Concrete bootstrap conversation URL/session mismatch');
+      sessionId = conversation.id;
+      sessionUrl = conversation.url;
+      report.bootstrap = { requestId: bootstrap.requestId || '', expected: bootstrapExpected, sessionId, sessionUrl };
+      logEvent('session.bootstrapped', report.bootstrap);
+      await saveCheckpoint();
+      await runCoreScenarios(buildCoreScenarioContext({ sessionId, sessionUrl, testClient }));
+      await runWorkflowProjectScenarios({
+        scenario, options, workDir, runId, marker, sessionId, testClient, effortFor, FAST_EFFORT,
+        ensureWorkflowSharedContext, createPassiveWorkflowFixture, loadPassiveWorkflow, passiveWorkflowArtifactPrompt,
+        submitPassiveWorkflowPrompt, waitForWorkflowEvent, writeWorkflowDiagnostics,
+        api, assert, eventTypes, logEvent, testLog, createThread, startTurn, waitTurn, turnEvents,
+        artifactsFromTurn, selectArtifactCandidate, downloadArtifact, inspectZipBuffer, sha256,
+        isZipArtifactCandidate,
+        fs, path,
+      });
+    }
     report.status = report.scenarios.some((item) => ['failed', 'blocked'].includes(item.status)) ? 'failed' : report.scenarios.some((item) => item.status === 'inconclusive') ? 'passed_with_inconclusive' : 'passed';
     if (scenarioFailures.length) {
       const summary = scenarioFailures.map((failure) => `${failure.id}: ${failure.error.message}`).join('; ');

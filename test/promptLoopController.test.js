@@ -169,6 +169,17 @@ test('new loop binds later iterations to the observed conversation and browser c
   await loop.stop('new-thread');
 });
 
+test('a fresh Loop carries its selected source through the first physical dispatch', async () => {
+  const manager = new Manager();
+  manager.sessionId = '';
+  const controller = new PromptLoopController({ turnManager: manager });
+  await controller.start({ threadId: 'fresh-thread', message: 'Draft a sample', sourceClientId: 'owned-tab' });
+  const first = manager.sent[0];
+  assert.equal(first.params.newSession, true);
+  assert.deepEqual(first.options.loopBinding, { sourceClientId: 'owned-tab', sessionId: '' });
+  await controller.stop('fresh-thread');
+});
+
 test('stop during the continuation delay prevents the next submission', async () => {
   const manager = new Manager();
   const loop = new PromptLoopController({ turnManager: manager, continuationDelayMs: 40 });

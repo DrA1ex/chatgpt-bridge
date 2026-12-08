@@ -20,6 +20,7 @@ export async function writeLoopEvidence(reportDir, report) {
     transport: report.mockChatGpt ? 'mock' : 'chrome',
     browserPreflight: preflight ? { result: preflight.result, connected: count(preflight.connected), eligible: count(preflight.eligible) } : null,
     bootstrapCompleted: Boolean(report.bootstrap),
+    sourceConversationBound: Boolean(report.sessionId),
     scenarioStatus: scenario?.status || 'not_started',
     markerRollover: rollover(scenario?.data?.marker),
     typedLimitRollover: rollover(scenario?.data?.typedLimit),

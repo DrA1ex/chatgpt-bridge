@@ -110,6 +110,7 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   const privateText = 'private-test-field';
   const report = {
     runId: '012345abcdef', status: 'failed', mockChatGpt: false,
+    sessionId: privateText,
     browserPreflight: { result: 'bridge_incompatible', connected: 2, eligible: 0, openerId: privateText },
     bootstrap: { sessionId: privateText }, error: { message: privateText },
     bridgeEvents: [{ data: privateText }], cleanup: { failed: true, clientId: privateText },
@@ -125,6 +126,7 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   assert.equal(evidence.transport, 'chrome');
   assert.deepEqual(evidence.browserPreflight, { result: 'bridge_incompatible', connected: 2, eligible: 0 });
   assert.equal(evidence.bootstrapCompleted, true);
+  assert.equal(evidence.sourceConversationBound, true);
   assert.equal(evidence.markerRollover.iterations, 2);
   assert.equal(evidence.markerRollover.checkpointSize, null);
   assert.equal(evidence.cleanup.failed, true);

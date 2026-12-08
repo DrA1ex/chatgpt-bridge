@@ -251,7 +251,7 @@ export class PromptLoopController {
     loop.pendingTurnId = plannedTurnId;
     await this.#publish(loop);
     loop.abort.signal.throwIfAborted();
-    const binding = loop.sourceClientId && (loop.sessionId || attempt.rollover) ? {
+    const binding = loop.sourceClientId ? {
       sourceClientId: loop.sourceClientId, sessionId: loop.sessionId,
       ...(attempt.rollover ? { launchToken: loop.pendingRollover.launchToken, browserTabId: loop.pendingRollover.target.browserTabId } : {}),
     } : undefined;
