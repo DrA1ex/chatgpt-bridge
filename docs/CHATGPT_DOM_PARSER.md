@@ -395,6 +395,10 @@ A ChatGPT-owned error banner may appear inside the user-turn container but outsi
 
 This evidence permits a bounded response retry because the initial write is already proved by the user-turn key. It does not authorize replay after an uncertain click. Every retry stays in the same lease/conversation, increments `responseEpoch`, and must re-prove the failed turn and error before content executes the new prompt step.
 
+## Conversation length limit
+
+After submission, ChatGPT may render an `aside` with role `alert` below the last user turn. The visible length-limit text and new-chat action identify this product banner. It must follow the exact latest submitted user turn in the primary transcript. The canonical request exposes `CHATGPT_CONVERSATION_LIMIT` and releases the source lease. Automatic same-chat response retries apply only to transient submission errors.
+
 ### Recovery chronology
 
 Recovery snapshots carry the preceding native `userTurnKey` from the same ordered DOM sample. A request accepts recovered output only behind its exact submitted user key; indices captured before history hydration or virtualization cannot prove ownership. Hidden/inert historical copies are not transcript turns.

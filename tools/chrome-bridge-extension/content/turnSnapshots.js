@@ -434,17 +434,23 @@ function readAssistantSnapshot(requestOrBaseline) {
   if (requestOrBaseline && typeof requestOrBaseline === 'object') {
     const request = requestOrBaseline;
     const selected = findAssistantTurnAfterSubmittedUser(request);
-    if (selected.node) return readAssistantNodeSnapshot(selected.node, { count: getAssistantNodes(selected.turns).length, turnCount: selected.turns.length, turns: selected.turns, turnNode: turnDom.currentTurnContainer(selected.turn), reason: selected.reason, turnKey: selected.key || '', turnIndex: selected.index ?? -1, userTurnKey: selected.userTurnKey || precedingUserKey(selected.turns, selected.index), captureSourceHtml: Boolean(request.options?.captureDomTimeline), request });
+    const latestUserIndex = selected.turns.findLastIndex(turn => turnRole(turn) === 'user');
+    const latestUserTurn = selected.turns[latestUserIndex];
+    const limitError = request.submittedUserTurnKey && latestUserTurn && turnKey(latestUserTurn, latestUserIndex) === request.submittedUserTurnKey
+      ? readConversationLimitError(latestUserTurn)
+      : null;
+    if (!limitError && selected.node) return readAssistantNodeSnapshot(selected.node, { count: getAssistantNodes(selected.turns).length, turnCount: selected.turns.length, turns: selected.turns, turnNode: turnDom.currentTurnContainer(selected.turn), reason: selected.reason, turnKey: selected.key || '', turnIndex: selected.index ?? -1, userTurnKey: selected.userTurnKey || precedingUserKey(selected.turns, selected.index), captureSourceHtml: Boolean(request.options?.captureDomTimeline), request });
 
     // A failed ChatGPT submission is rendered on the submitted user turn and
     // may never create an assistant node. Preserve that exact boundary instead
     // of falling back to an older response or waiting for liveness expiry.
-    const userTurnError = readSubmittedUserTurnError(request);
+    const userTurnError = limitError ? { ...limitError, userTurnKey: request.submittedUserTurnKey } : readSubmittedUserTurnError(request);
     const nodes = getAssistantNodes();
     return {
       answer: '', thinking: '', progress: '', progressItems: [], raw: '', count: nodes.length,
-      format: 'none', artifacts: [], reason: userTurnError.hasError ? 'submitted_user_turn_error' : selected.reason,
+      format: 'none', artifacts: [], reason: limitError?.kind || (userTurnError.hasError ? 'submitted_user_turn_error' : selected.reason),
       turnCount: selected.turns.length, phase: userTurnError.hasError ? DOM_PARSER.PHASE.ERROR : DOM_PARSER.PHASE.ASSISTANT_PLACEHOLDER,
+      userTurnKey: limitError ? userTurnError.userTurnKey : '',
       hasError: userTurnError.hasError, errorText: userTurnError.text, errorCode: userTurnError.code,
       errorKind: userTurnError.kind, errorRetryable: userTurnError.retryable,
       errorUserTurnKey: userTurnError.userTurnKey,
@@ -844,7 +850,7 @@ function readAssistantVisibleBlocks(turn, finalNode) {
 
 const TURN_UI_SIGNALS_FACTORY = globalThis.ChatGptTurnUiSignals;
 if (!TURN_UI_SIGNALS_FACTORY) throw new Error('ChatGPT turn UI signals were not loaded before turnSnapshots.js');
-const { readConfirmationState, readErrorState, responseActionBarVisible } = TURN_UI_SIGNALS_FACTORY.createTurnUiSignals({
+const { readConfirmationState, readErrorState, readConversationLimitError, responseActionBarVisible } = TURN_UI_SIGNALS_FACTORY.createTurnUiSignals({
   buttonSignalText, findChatMain, isVisible, visibleText,
 });
 

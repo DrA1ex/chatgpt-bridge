@@ -103,6 +103,7 @@ export const RequestTerminalCode = Object.freeze({
   FAILED: 'failed',
   CANCELLED: 'cancelled',
   RECOVERY_UNCERTAIN: 'recovery_uncertain',
+  CHATGPT_CONVERSATION_LIMIT: 'chatgpt_conversation_limit',
   CHATGPT_TRANSIENT_ERROR_RETRY_EXHAUSTED: 'chatgpt_transient_error_retry_exhausted',
 });
 

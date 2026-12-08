@@ -3,6 +3,12 @@
 (() => {
   'use strict';
 
+  const CONVERSATION_LIMIT_MESSAGES = [
+    /^вы достигли максимальной длины этого обсуждения(?=[,.\s]|$)/iu,
+    /^you(?:['’]ve| have) reached the maximum length (?:for|of) this conversation\b/i,
+  ];
+  const NEW_CHAT_ACTION = /^(?:начать новый чат|start a new chat)$/iu;
+
   function createTurnUiSignals(deps = {}) {
     const { buttonSignalText, findChatMain, isVisible, visibleText } = deps;
 
@@ -56,7 +62,32 @@
       return { hasError: Boolean(candidate), text: candidate ? visibleText(candidate) : '' };
     }
 
-    return Object.freeze({ readConfirmationState, readErrorState, responseActionBarVisible });
+    function readConversationLimitError(submittedUserTurn) {
+      const root = submittedUserTurn?.closest?.('main, [role="main"]') || findChatMain();
+      if (!submittedUserTurn || !root?.contains?.(submittedUserTurn)) return null;
+      for (const alert of root.querySelectorAll('aside[role="alert"]')) {
+        // The product banner is an aside in the transcript. Validate its
+        // parent surface so the ordinary exclusion for side panels still applies.
+        if (!isVisible(alert) || turnDom.excluded(alert.parentElement)
+          || alert.closest('[data-message-author-role], [data-markdown-text-style], [data-user-message-bubble]')
+          || !(submittedUserTurn.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const text = visibleText(alert);
+        if (!CONVERSATION_LIMIT_MESSAGES.some(pattern => pattern.test(text))) continue;
+        const action = Array.from(alert.querySelectorAll('button')).find(button => isVisible(button) && NEW_CHAT_ACTION.test(visibleText(button)));
+        if (!action) continue;
+        const label = visibleText(action);
+        return {
+          hasError: true,
+          text: text.endsWith(label) ? text.slice(0, -label.length).trim() : text,
+          code: 'CHATGPT_CONVERSATION_LIMIT',
+          kind: 'conversation_limit',
+          retryable: false,
+        };
+      }
+      return null;
+    }
+
+    return Object.freeze({ readConfirmationState, readErrorState, readConversationLimitError, responseActionBarVisible });
   }
 
   globalThis.ChatGptTurnUiSignals = Object.freeze({ createTurnUiSignals });
