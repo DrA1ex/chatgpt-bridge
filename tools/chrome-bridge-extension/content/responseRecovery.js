@@ -220,7 +220,7 @@
           if (session.id !== sessionId && !collectSessions?.().some((chat) => chat.id === sessionId)) {
             throw new Error('Requested conversation is not visible in this ChatGPT tab');
           }
-          let history = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId });
+          let history = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId, signal: payload.signal });
           const sourceGenerating = Boolean(isGenerating?.());
           const sourceRequestActive = Boolean(getActiveRequest?.());
           const currentSession = getCurrentSession();

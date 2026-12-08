@@ -79,6 +79,7 @@ async function loadBackground({ fetchImpl, tabHooks = {}, localInitial = {}, dow
   const tabCalls = [];
   const context = {
     URL,
+    Date,
     AbortController,
     structuredClone,
     URLSearchParams,
@@ -174,6 +175,46 @@ function makePort(tabId = 7) {
     postMessage(message) { this.messages.push(message); },
   };
 }
+
+test('conversation HTTP starts share a five-per-second budget across extension tabs', async (t) => {
+  const source = await fs.readFile('tools/chrome-bridge-extension/content/conversationReconciliation.js', 'utf8');
+  const start = Date.UTC(2026, 11, 8);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  const { context } = await loadBackground({ fetchImpl: async () => assert.fail('background must not fetch the conversation') });
+  const calls = [];
+  const url = 'https://chatgpt.com/c/conversation';
+  const tabs = [7, 8].map(tabId => {
+    const chrome = { runtime: { async sendMessage(message) {
+      let reservation;
+      context.chrome.runtime.onMessage.emit(message, { tab: { id: tabId }, frameId: 0, url }, value => { reservation = value; });
+      return reservation;
+    } } };
+    const sandbox = vm.createContext({ URL, Date, AbortController, setTimeout, clearTimeout, chrome });
+    vm.runInContext(source, sandbox);
+    return sandbox.ChatGptConversationReconciliation;
+  });
+  const fetch = async (target, options) => {
+    const pathname = new URL(target).pathname;
+    if (pathname === '/api/auth/session') return Response.json({ accessToken: 'test-token' });
+    calls.push(Date.now() - start);
+    return new Response('', { status: options.headers?.Authorization ? 500 : 404 });
+  };
+  const pending = Array.from({ length: 3 }, (_, index) => tabs[index % 2].readHistory('conversation', { url, fetch }));
+  await flushBackgroundQueue();
+  assert.deepEqual(calls, [0, 0, 0, 0, 0]);
+
+  const cancelled = new AbortController();
+  const waiting = tabs[1].readHistory('conversation', { url, fetch, signal: cancelled.signal });
+  await flushBackgroundQueue();
+  cancelled.abort();
+  assert.equal((await waiting).reason, 'cancelled');
+  t.mock.timers.tick(1_099);
+  await flushBackgroundQueue();
+  assert.equal(calls.length, 5);
+  t.mock.timers.tick(1);
+  await Promise.all(pending);
+  assert.deepEqual(calls, [0, 0, 0, 0, 0, 1_100]);
+});
 
 test('extension background stops reconnecting and reports a clear auth error when BRIDGE_TOKEN is rejected', async () => {
   const fetchCalls = [];

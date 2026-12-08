@@ -37,6 +37,22 @@ const launchedTabs = new Map();
 const LAUNCHED_TAB_STORAGE_PREFIX = 'chatgptBridgeLaunchedTab:';
 const BRIDGE_LAUNCH_TOKEN_RE = /^bridge-[a-z0-9][a-z0-9_-]{7,127}$/i;
 const LOOPBACK_BRIDGE_HOSTS = new Set(['127.0.0.1', 'localhost']);
+const CONVERSATION_REQUESTS_PER_SECOND = 5;
+const CONVERSATION_RESERVATION_MS = 100;
+const conversationReservations = [];
+
+function reserveConversationFetch() {
+  const now = Date.now();
+  // Count each reservation through its latest possible dispatch plus one second.
+  while (conversationReservations.length && conversationReservations[0] <= now) conversationReservations.shift();
+  if (conversationReservations.length >= CONVERSATION_REQUESTS_PER_SECOND) {
+    return { retryAt: conversationReservations[0] };
+  }
+  const validUntil = now + CONVERSATION_RESERVATION_MS;
+  conversationReservations.push(validUntil + 1_000);
+  return { validUntil };
+}
+
 let notifyBackgroundStateChanged = async () => {};
 const {
   downloadCaptures,
@@ -420,7 +436,15 @@ void recoverPendingExtensionReload()
   .then(async (result) => { if (result?.reason === 'missing') await maintenanceOperations.recover(); })
   .catch(reportMaintenanceRecoveryFailure);
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || typeof message !== 'object' || message.type !== 'bridge.http') return false;
+  if (!message || typeof message !== 'object') return false;
+  if (message.type === 'bridge.conversation.fetch.reserve') {
+    if (Number.isInteger(sender?.tab?.id) && sender.frameId === 0
+      && /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//i.test(String(sender.url || ''))) {
+      sendResponse(reserveConversationFetch());
+    }
+    return false;
+  }
+  if (message.type !== 'bridge.http') return false;
   const senderTabId = sender?.tab?.id ?? null;
   const connection = [...connections.values()].find((candidate) => candidate.tabId === senderTabId && !candidate.closed) || null;
   const request = authorizeBridgeHttpRequest(message.request || {}, connection);

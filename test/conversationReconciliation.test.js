@@ -499,24 +499,52 @@ test('imported history resolves persisted zero-based result groups only for one 
   assert.equal((await projectHistory(data, 'conversation')).at(-1).text, assistant.content.parts[0]);
 });
 
-test('history read retries cookie-only 404 with local authorization without navigating', async () => {
-  const { readHistory } = globalThis.ChatGptConversationReconciliation;
+test('history learns authenticated reads for the exact conversation without retaining the token', async () => {
+  const sandbox = vm.createContext({ URL, AbortController, setTimeout, clearTimeout });
+  vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/conversationReconciliation.js', 'utf8'), sandbox);
+  const { readHistory } = sandbox.ChatGptConversationReconciliation;
   const calls = [];
-  const result = await readHistory('conversation', {
+  let tokenNumber = 0;
+  let authStatus = 200;
+  const deps = {
     url: 'https://chatgpt.com/c/another-chat',
     fetch: async (target, options) => {
-      calls.push({ target, options });
-      if (calls.length === 1) return new Response('', { status: 404 });
-      if (calls.length === 2) return Response.json({ accessToken: 'PRIVATE_TOKEN' });
-      return Response.json(record());
+      const pathname = new URL(target).pathname;
+      const authorization = options.headers?.Authorization;
+      calls.push([pathname, authorization]);
+      if (pathname === '/api/auth/session') return Response.json({ accessToken: `PRIVATE_TOKEN_${++tokenNumber}` });
+      if (!authorization) return new Response('', { status: 404 });
+      if (authStatus !== 200) return new Response('', { status: authStatus });
+      return Response.json({ ...record(), conversation_id: pathname.split('/').at(-1) });
     },
-  });
+  };
+  const result = await readHistory('conversation', deps);
   assert.equal(result.status, 'available');
   assert.equal(result.initialStatus, 404);
   assert.equal(result.authRetry, true);
-  assert.equal(calls[2].options.headers.Authorization, 'Bearer PRIVATE_TOKEN');
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TOKEN|mapping/);
-  assert.equal(calls[0].target, 'https://chatgpt.com/backend-api/conversation/conversation');
+  assert.deepEqual(calls.splice(0), [
+    ['/backend-api/conversation/conversation', undefined],
+    ['/api/auth/session', undefined],
+    ['/backend-api/conversation/conversation', 'Bearer PRIVATE_TOKEN_1'],
+  ]);
+
+  const next = await readHistory('conversation', deps);
+  assert.equal(next.status, 'available');
+  assert.equal(next.authRetry, false);
+  assert.deepEqual(calls.splice(0), [
+    ['/api/auth/session', undefined],
+    ['/backend-api/conversation/conversation', 'Bearer PRIVATE_TOKEN_2'],
+  ]);
+  assert.equal((await readHistory('other', deps)).status, 'available');
+  assert.deepEqual(calls.splice(0)[0], ['/backend-api/conversation/other', undefined]);
+
+  authStatus = 401;
+  assert.equal((await readHistory('conversation', deps)).reason, 'http_401');
+  assert.deepEqual(calls.splice(0)[0], ['/api/auth/session', undefined]);
+  authStatus = 200;
+  assert.equal((await readHistory('conversation', deps)).status, 'available');
+  assert.deepEqual(calls[0], ['/backend-api/conversation/conversation', undefined]);
 });
 
 test('ChatGPT history rate limits honor Retry-After and pause reads in the same tab', async () => {

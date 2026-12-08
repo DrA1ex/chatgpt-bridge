@@ -3,6 +3,8 @@
 
   const text = (value) => typeof value === 'string' ? value : '';
   const DEFAULT_RATE_LIMIT_DELAY_MS = 30_000;
+  const MAX_AUTHENTICATED_CONVERSATIONS = 256;
+  const authenticatedConversations = new Set();
   let recordRetryAt = 0;
 
   function recordRateLimit(response, now = Date.now()) {
@@ -12,6 +14,40 @@
     const retryAt = Number.isFinite(estimate) && estimate <= 8.64e15 ? Math.max(now + 1000, estimate) : now + DEFAULT_RATE_LIMIT_DELAY_MS;
     recordRetryAt = Math.max(recordRetryAt, retryAt);
     return { source: 'chatgpt', retryAt: recordRetryAt };
+  }
+
+  function waitForFetchBudget(ms, signal) {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async function fetchConversation(url, options, fetchImpl, now) {
+    const runtime = globalThis.chrome?.runtime;
+    while (true) {
+      options.signal.throwIfAborted();
+      if (recordRetryAt > now()) return null;
+      if (!runtime?.sendMessage) return fetchImpl(url, options);
+      const reservation = await runtime.sendMessage({ type: 'bridge.conversation.fetch.reserve' });
+      options.signal.throwIfAborted();
+      if (recordRetryAt > now()) return null;
+      if (Number.isSafeInteger(reservation?.validUntil)) {
+        if (Date.now() < reservation.validUntil) return fetchImpl(url, options);
+      } else if (Number.isSafeInteger(reservation?.retryAt)) {
+        await waitForFetchBudget(Math.max(0, reservation.retryAt - Date.now()), options.signal);
+      } else {
+        throw new Error('Conversation fetch budget unavailable');
+      }
+    }
   }
   const completedAssistant = message => message?.author?.role === 'assistant'
     && message.status === 'finished_successfully' && message.end_turn === true
@@ -380,6 +416,8 @@
     if (deps.signal?.aborted) cancel();
     const timer = setTimeout(() => controller.abort('timeout'), fileRead || (history && !expected.sourceMessageId) ? 10_000 : 4000);
     const options = { method: 'GET', credentials: 'include', cache: 'no-store', redirect: 'error', signal: controller.signal };
+    const url = `${page.origin}/backend-api/conversation/${encodeURIComponent(expected.conversationId)}`;
+    const preferAuthenticated = history && authenticatedConversations.has(url);
     let authenticatedOptions = options;
     const authenticate = async () => {
       if (recordRetryAt > now()) return false;
@@ -390,25 +428,31 @@
       return Boolean(token);
     };
     try {
-      const url = `${page.origin}/backend-api/conversation/${encodeURIComponent(expected.conversationId)}`;
-      stage = 'conversation_get';
-      let response = await fetchImpl(url, options);
-      initialStatus = response.status;
-      if (recordRateLimit(response, now())) return unavailable('http_429');
-      if (response.status === 401 || ((history || fileRead) && [403, 404].includes(response.status))) {
+      let response;
+      if (!preferAuthenticated) {
+        stage = 'conversation_get';
+        response = await fetchConversation(url, options, fetchImpl, now);
+        if (!response) return unavailable('http_429');
+        initialStatus = response.status;
+        if (recordRateLimit(response, now())) return unavailable('http_429');
+      }
+      if (preferAuthenticated || initialStatus === 401 || ((history || fileRead) && [403, 404].includes(initialStatus))) {
         // A cookie-only request may look like a missing conversation. Try
         // the existing authenticated read once; never forward credentials.
         stage = 'auth_session';
         if (!(await authenticate())) {
           if (recordRetryAt > now()) return unavailable('http_429');
-          if (!history) return unavailable('authentication_unavailable');
+          if (preferAuthenticated) authenticatedConversations.delete(url);
+          if (!history || preferAuthenticated) return unavailable('authentication_unavailable');
           return { ...unavailable(`http_${initialStatus}`), initialStatus, authRetry: 'unavailable' };
         }
-        if (recordRetryAt > now()) return unavailable('http_429');
-        authRetry = true;
+        authRetry = !preferAuthenticated;
         stage = 'authenticated_conversation_get';
-        response = await fetchImpl(url, authenticatedOptions);
+        response = await fetchConversation(url, authenticatedOptions, fetchImpl, now);
+        if (!response) return unavailable('http_429');
+        initialStatus ??= response.status;
         if (recordRateLimit(response, now())) return unavailable('http_429');
+        if (preferAuthenticated && [401, 403, 404].includes(response.status)) authenticatedConversations.delete(url);
       }
       if (!response.ok) return history
         ? { ...unavailable(`http_${response.status}`), initialStatus, authRetry }
@@ -447,6 +491,13 @@
           availableIds.has(message?.id) && completedAssistant(message)).map(({ message }) => message.id);
         const partial = branch.some(({ message }) =>
           message?.author?.role === 'assistant' && message.status === 'in_progress');
+        if (authenticatedOptions !== options) {
+          authenticatedConversations.delete(url);
+          authenticatedConversations.add(url);
+          if (authenticatedConversations.size > MAX_AUTHENTICATED_CONVERSATIONS) {
+            authenticatedConversations.delete(authenticatedConversations.values().next().value);
+          }
+        }
         return { status: 'available', source: 'conversation-record', conversationId: expected.conversationId,
           messages, completedAssistantIds, partial, initialStatus, authRetry, stage: 'complete', elapsedMs: Date.now() - started };
       }

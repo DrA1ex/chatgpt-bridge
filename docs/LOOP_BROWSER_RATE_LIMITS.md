@@ -2,6 +2,8 @@
 
 Bridge admits browser operations against separate rolling one-second and one-minute budgets for reads and writes. The counts apply to all connected tabs served by one Bridge process. They count admitted browser dispatch attempts. A single browser command can make more than one upstream HTTP request, and the reported counts represent Bridge traffic.
 
+Extension 2.9.14 separately admits up to five conversation-record GETs per rolling second across its ChatGPT tabs, including authenticated retries. The request keeps its existing deadline and observes ChatGPT's retry time while waiting. After a successful authenticated history read, that content runtime starts later reads of the same conversation with authentication. It obtains a fresh session token for each read and keeps only the authentication preference in memory.
+
 | Server environment variable | Default | Range |
 | --- | ---: | ---: |
 | `BROWSER_READ_PER_SECOND` | 8 | 1–100 |
