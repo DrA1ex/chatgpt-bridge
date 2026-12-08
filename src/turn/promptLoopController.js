@@ -147,7 +147,7 @@ export class PromptLoopController {
 
   async #finish(loop, status, reason = '', { cancel = false } = {}) {
     if (loop.status !== 'running') return;
-    const turnId = cancel && !loop.nextIterationAt ? loop.turnId : '';
+    const turnId = cancel && !loop.nextIterationAt ? loop.pendingTurnId || loop.turnId : '';
     clearTimeout(loop.timer);
     clearTimeout(loop.deadlineTimer);
     loop.timer = null;
@@ -236,11 +236,15 @@ export class PromptLoopController {
   }
 
   async #submit(loop, attempt = { task: continuation, attachments: [], project: null }) {
+    const { signal } = loop.abort;
+    signal.throwIfAborted();
     const thread = await this.turnManager.getThread(loop.currentThreadId);
+    signal.throwIfAborted();
     if (!thread || thread.archived || (concreteSession(thread.sessionId) ? thread.sessionId : '') !== loop.sessionId) {
       throw new Error('Loop conversation changed or was archived');
     }
     if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
+    signal.throwIfAborted();
     const iteration = loop.iteration + 1;
     const effective = attempt.effective;
     const message = effective?.message || loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
@@ -250,7 +254,7 @@ export class PromptLoopController {
     const plannedTurnId = `turn_loop_${loop.id}_${iteration}`;
     loop.pendingTurnId = plannedTurnId;
     await this.#publish(loop);
-    loop.abort.signal.throwIfAborted();
+    signal.throwIfAborted();
     const binding = loop.sourceClientId ? {
       sourceClientId: loop.sourceClientId, sessionId: loop.sessionId,
       ...(attempt.rollover ? { launchToken: loop.pendingRollover.launchToken, browserTabId: loop.pendingRollover.target.browserTabId } : {}),
@@ -264,11 +268,14 @@ export class PromptLoopController {
       metadata: { ...loop.params.metadata, promptLoopId: loop.id, promptLoopIteration: iteration,
         promptLoopMarker: loop.signals.completion, promptLoopTask: attempt.task,
         promptLoopSignals: loop.signals.custom.map(({ marker, action }) => ({ marker, action })) },
-    }, { idempotencyKey: `loop:${loop.id}:${iteration}`, signal: loop.abort.signal, loopBinding: binding,
+    }, { idempotencyKey: `loop:${loop.id}:${iteration}`, signal, loopBinding: binding,
       ...(this.files ? { beforeBrowserDispatch: async ({ message: effectiveMessage, attachments = [], projectFileId }) => {
+        signal.throwIfAborted();
         await this.files.verify(attachments.filter(id => id !== projectFileId), loop.attachments, loop.checkpoints);
+        signal.throwIfAborted();
         if (iteration === 1 && projectFileId) {
-          const [projectFile] = await this.files.capture([projectFileId], { signal: loop.abort.signal });
+          const [projectFile] = await this.files.capture([projectFileId], { signal });
+          signal.throwIfAborted();
           if (!loop.attachments.some(file => file.id === projectFile.id)) loop.attachments.push(projectFile);
         }
         attempt.effective = { message: effectiveMessage, attachments };
@@ -348,6 +355,7 @@ export class PromptLoopController {
 
   async #bindConversation(loop, turn, decision) {
     const thread = await this.turnManager.getThread(loop.currentThreadId);
+    loop.abort.signal.throwIfAborted();
     const failureSource = turn.error?.extra?.conversationLimit;
     const observed = turn.output?.response?.session?.id || turn.output?.sessionId || failureSource?.sessionId;
     const source = turn.output?.response?.sourceClientId || turn.output?.sourceClientId || failureSource?.sourceClientId || loop.sourceClientId;
@@ -368,9 +376,11 @@ export class PromptLoopController {
   async #checkProgress(loop, turn, save) {
     loop.phase = 'verifying_checkpoint';
     await this.#publish(loop);
+    loop.abort.signal.throwIfAborted();
     const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
       turnId: turn.id, sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: save,
     });
+    loop.abort.signal.throwIfAborted();
     loop.checkpointStatus = selected;
     if (selected.state !== 'matched') return;
     if (!loop.checkpointDigests.includes(selected.progressDigest)) {
@@ -381,12 +391,15 @@ export class PromptLoopController {
   }
 
   async #snapshot(loop, reason) {
+    loop.abort.signal.throwIfAborted();
     if (!this.checkpoints) throw new Error('Checkpoint storage is unavailable');
     loop.phase = 'verifying_checkpoint';
     await this.#publish(loop);
+    loop.abort.signal.throwIfAborted();
     const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
       sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: true,
     });
+    loop.abort.signal.throwIfAborted();
     loop.checkpointStatus = selected;
     if (selected.state === 'matched') this.#recordCheckpoint(loop, selected.file, reason);
     return selected;
@@ -397,6 +410,8 @@ export class PromptLoopController {
   }
 
   async #rollover(loop) {
+    const { signal } = loop.abort;
+    signal.throwIfAborted();
     if (!this.rollover || !loop.sourceClientId) throw new Error('Rollover requires the exact source tab');
     const mode = loop.policy.rollover.checkpoint;
     const selected = mode === 'none' ? null : await this.#snapshot(loop, 'Rollover');
@@ -410,22 +425,31 @@ export class PromptLoopController {
       return this.#finish(loop, 'blocked', 'The checkpoint has the same name as a different original attachment');
     }
     if (this.files) await this.files.verify(attachments, loop.attachments, loop.checkpoints);
+    signal.throwIfAborted();
     loop.rollovers++;
     const launchToken = `bridge-loop-${loop.id}-${loop.rollovers}`;
     loop.phase = 'opening_tab';
     loop.pendingRollover = { launchToken, fromThreadId: loop.currentThreadId, fromSessionId: loop.sessionId,
       fromSourceClientId: loop.sourceClientId, attachments, task };
     await this.#publish(loop);
-    loop.abort.signal.throwIfAborted();
-    const target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, sessionId: loop.sessionId, signal: loop.abort.signal });
+    signal.throwIfAborted();
+    let target;
+    try {
+      target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, sessionId: loop.sessionId, signal });
+    } catch (error) {
+      loop.pendingRollover.openError = String(error?.message || error).slice(0, 500);
+      if (signal.aborted) await this.#publish(loop);
+      throw error;
+    }
     loop.pendingRollover.target = target;
     await this.#publish(loop);
-    loop.abort.signal.throwIfAborted();
+    signal.throwIfAborted();
     const previous = await this.turnManager.getThread(loop.currentThreadId);
+    signal.throwIfAborted();
     const thread = await this.turnManager.createThread({ id: `thread_loop_${loop.id}_${loop.rollovers}`,
       title: `${previous?.title || 'Loop'} (continued)`, cwd: previous?.cwd,
       metadata: { sourceClientId: target.sourceClientId, promptLoopId: loop.id, previousThreadId: loop.currentThreadId } });
-    loop.abort.signal.throwIfAborted();
+    signal.throwIfAborted();
     loop.currentThreadId = thread.id;
     loop.sourceClientId = target.sourceClientId;
     loop.sessionId = '';

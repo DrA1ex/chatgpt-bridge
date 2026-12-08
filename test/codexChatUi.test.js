@@ -421,6 +421,10 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
   assert.match(loopSummary({ ...loop, status: 'completed' }), /^Task completed · Turn 2 of 8/);
   assert.match(loopSummary({ ...loop, status: 'blocked', decision: { rule: 'Missing file' } }), /^Unable to continue .*Missing file/);
   assert.match(loopSummary({ ...loop, status: 'running', phase: 'opening_tab' }), /^Opening a new ChatGPT tab/);
+  assert.match(loopSummary({ ...loop, status: 'stopped', pendingRollover: { openError: 'Browser tab wait cancelled' } }),
+    /Replacement tab admission unconfirmed · Browser tab wait cancelled$/);
+  assert.match(loopSummary({ ...loop, status: 'stopped', pendingRollover: { target: { browserTabId: 22 } } }),
+    /Replacement tab admitted, delivery unconfirmed$/);
 });
 
 test('checkpoint feedback exposes absence, ambiguity, integrity and the selected filename', () => {

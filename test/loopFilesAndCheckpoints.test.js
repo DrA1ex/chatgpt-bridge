@@ -201,9 +201,69 @@ test('required missing checkpoint, ambiguous open and stop during open cannot pr
       await until(() => controller.get('target').pendingRollover?.target);
     }
     await until(() => controller.get('target').status !== 'running');
+    if (boundary === 'open') assert.equal(controller.get('target').pendingRollover.openError, 'Unconfirmed browser tab creation');
     assert.equal(opened, boundary === 'checkpoint' ? 0 : 1);
     assert.equal(manager.sends.length, 1);
   }
+});
+
+test('stopping during checkpoint attachment verification leaves no planned tab or extra turn', async () => {
+  const manager = new Manager();
+  const archive = { id: 'archive-file', name: 'snapshot.zip', sha256: 'b'.repeat(64) };
+  let releaseVerification;
+  const verification = new Promise(resolve => { releaseVerification = resolve; });
+  let verifying = false;
+  let opened = 0;
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5,
+    files: { capture: async () => [], async verify(ids) {
+      if (!ids.includes(archive.id)) return;
+      verifying = true;
+      await verification;
+    } },
+    checkpoints: { select: async () => ({ state: 'matched', file: archive }) },
+    rollover: { async open() { opened++; } },
+  });
+  await controller.start({ threadId: 'target', message: 'First prompt', sourceClientId: 'source', rules: {
+    contextLimitAction: 'rollover', checkpoint: { enabled: true }, rollover: { checkpoint: 'required' },
+  } });
+  manager.finish(limit);
+  await until(() => verifying);
+  const stopped = await controller.stop('target');
+  releaseVerification();
+  await new Promise(resolve => setImmediate(resolve));
+  const entry = controller.get('target');
+  assert.equal(entry.status, 'stopped');
+  assert.equal(entry.phase, stopped.loop.phase);
+  assert.equal(entry.rollovers, 0);
+  assert.equal(entry.pendingRollover, undefined);
+  assert.equal(opened, 0);
+  assert.equal(manager.sends.length, 1);
+});
+
+test('stopping during an unconfirmed open retains its diagnostic without opening or submitting again', async () => {
+  const manager = new Manager();
+  let opened = 0;
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5,
+    rollover: { open: async ({ signal }) => {
+      opened++;
+      await new Promise((resolve, reject) => signal.addEventListener('abort',
+        () => reject(new Error('Browser tab wait cancelled')), { once: true }));
+    } },
+  });
+  await controller.start({ threadId: 'target', message: 'First prompt', sourceClientId: 'source', rules: {
+    contextLimitAction: 'rollover', rollover: { checkpoint: 'none' },
+  } });
+  manager.finish(limit);
+  await until(() => opened === 1);
+  await controller.stop('target');
+  await until(() => controller.get('target').pendingRollover?.openError);
+  const entry = controller.get('target');
+  assert.equal(entry.status, 'stopped');
+  assert.equal(entry.pendingRollover.openError, 'Browser tab wait cancelled');
+  assert.equal(entry.pendingRollover.target, undefined);
+  assert.deepEqual(entry.chats.map(chat => chat.sessionId), ['original']);
+  assert.equal(opened, 1);
+  assert.equal(manager.sends.length, 1);
 });
 
 test('rollover accepts only an exact extension receipt and an empty tab', async () => {

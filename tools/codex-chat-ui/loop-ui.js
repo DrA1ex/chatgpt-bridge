@@ -20,7 +20,10 @@ export function loopOwnsThread(loop, threadId) {
 export function loopSummary(loop) {
   const state = outcomes[loop.status] || loop.status;
   const detail = loop.status === 'running' ? phases[loop.phase] || state : state;
-  return [detail, `Turn ${loop.iteration} of ${loop.maxIterations}`, loop.decision?.rule, loop.reason]
+  const pending = loop.status !== 'running' && loop.pendingRollover;
+  let rollover = '';
+  if (pending) rollover = pending.target ? 'Replacement tab admitted, delivery unconfirmed' : 'Replacement tab admission unconfirmed';
+  return [detail, `Turn ${loop.iteration} of ${loop.maxIterations}`, loop.decision?.rule, loop.reason, rollover, pending?.openError]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }
 
