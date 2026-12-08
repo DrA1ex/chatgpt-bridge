@@ -201,7 +201,12 @@ export class RequestResultMaterializer {
       || `CANONICAL_${String(code || 'failed').toUpperCase()}`;
     error.phase = canonicalState.lifecycle || state.progress?.phase || '';
     error.canonicalTerminal = terminal;
-    if (canonicalState.submission === SubmissionState.PENDING && terminal.evidence?.safeToRetryAsNewRequest === true
+    const rateLimit = terminal.evidence?.evidence?.rateLimit;
+    if (rateLimit) {
+      error.extra = { rateLimit };
+      error.statusCode = 429;
+    }
+    if (canonicalState.submission !== SubmissionState.SUBMITTED && terminal.evidence?.safeToRetryAsNewRequest === true
       && terminal.evidence?.effectType === 'prompt.submit') {
       error.delivery = 'proved_not_started';
     }
@@ -338,6 +343,7 @@ export class RequestResultMaterializer {
   }
 
   cleanupState(state) {
+    state.dispatchAbort?.abort('Request finished');
     this.owner.runtime.clear(state.requestId);
     clearTimeout(state.timer);
     state.timer = null;

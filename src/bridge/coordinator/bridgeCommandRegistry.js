@@ -3,6 +3,7 @@ import { makeRequestId } from '../../protocol.js';
 import { log } from '../../logger.js';
 import { abortError } from '../requestState.js';
 import { TransferAccumulator, receiveInlineTransfer } from '../transferIntegrity.js';
+import { browserOperation, CHATGPT_RATE_LIMIT } from '../browserOperationLimiter.js';
 
 const ARTIFACT_TRANSFERS = new Set(['artifact.fetch', 'artifact.image.read', 'artifact.history.read']);
 
@@ -40,9 +41,10 @@ function deferred() {
 export class BridgeCommandRegistry {
   #closed = false;
 
-  constructor({ hub, eventBus = null }) {
+  constructor({ hub, eventBus = null, limiter = null }) {
     this.hub = hub;
     this.eventBus = eventBus;
+    this.limiter = limiter;
     this.commands = new Map();
     this.releaseBarriers = new Map();
   }
@@ -113,6 +115,11 @@ export class BridgeCommandRegistry {
       error.uncertain = uncertain;
       error.cancelled = cancelled;
       error.evidence = payload.evidence && typeof payload.evidence === 'object' ? payload.evidence : null;
+      const rateLimit = this.#recordUpstream(command, payload);
+      if (rateLimit) {
+        error.extra = error.evidence = { rateLimit };
+        error.statusCode = 429;
+      }
       command.reject(error);
       return true;
     }
@@ -127,6 +134,7 @@ export class BridgeCommandRegistry {
         ? String(payload.progressType || '')
         : '';
     const result = resultType ? { ...payload, type: resultType } : payload;
+    const rateLimit = payload.type === 'command.progress' ? null : this.#recordUpstream(command, result);
 
     try {
       if (result.type === 'page.layout.chunk') {
@@ -258,11 +266,28 @@ export class BridgeCommandRegistry {
       error.uncertain = Boolean(result.uncertain);
       error.submissionStatus = result.submissionStatus;
       error.evidence = result.evidence && typeof result.evidence === 'object' ? result.evidence : null;
+      if (rateLimit) {
+        error.extra = error.evidence = { rateLimit };
+        error.statusCode = 429;
+      }
       command.reject(error);
       return true;
     }
-    command.resolve({ ...result, sourceClientId: result.sourceClientId || command.sourceClientId || command.clientId, commandClientId: command.clientId });
+    const history = rateLimit && result.history ? { ...result.history, rateLimit } : undefined;
+    command.resolve({ ...result, ...(history ? { history } : {}), sourceClientId: result.sourceClientId || command.sourceClientId || command.clientId, commandClientId: command.clientId });
     return true;
+  }
+
+  #recordUpstream(command, result) {
+    const history = result.history;
+    const typedHistory = command.historySessionId && history?.conversationId === command.historySessionId
+      && history.reason === 'http_429' && (history.status === 'unavailable' || (history.source === 'visible-dom' && history.partial === true));
+    const code = result.code || result.error?.code;
+    const hint = typedHistory ? history.rateLimit : (code === CHATGPT_RATE_LIMIT ? result.rateLimit || result.evidence?.rateLimit : null);
+    if (hint?.source !== 'chatgpt') return null;
+    return this.limiter?.recordUpstream(command.operation, {
+      retryAt: hint.retryAt, sourceClientId: command.clientId, requestId: command.request?.requestId,
+    });
   }
 
   async send(type, payload = {}, options = {}) {
@@ -279,17 +304,36 @@ export class BridgeCommandRegistry {
 
     const commandId = options.commandId || makeRequestId();
     const timeoutMs = Number(options.timeoutMs) || 30_000;
-    const sourceClientId = String(options.sourceClientId || options.clientId || payload.sourceClientId || '');
+    const operation = browserOperation(type, payload, options.request);
+    const sourceClientId = String(options.sourceClientId || options.clientId || payload.sourceClientId
+      || (operation && this.limiter ? this.hub.activeClient?.id : '') || '');
+    if (this.limiter && operation && !sourceClientId) {
+      throw new Error('Select a connected browser tab before sending this operation');
+    }
+    const source = operation?.category === 'write' && this.hub.clients?.find(client => client.id === sourceClientId);
+    const { url: sourceUrl, contentEpoch: sourceEpoch } = source || {};
     if (type !== 'request.release' && type !== 'command.cancel') {
       await this.waitForReleaseBarrier(sourceClientId, timeoutMs);
     }
-    if (this.#closed) throw new Error('Bridge shutting down');
-    if (options.signal?.aborted) throw abortError(options.signal.reason || 'Command cancelled');
-    if (this.commands.has(commandId)) {
-      const error = new Error(`Browser command identity is already in use: ${commandId}`);
-      error.code = 'BROWSER_COMMAND_ID_IN_USE';
-      throw error;
-    }
+    const validate = () => {
+      if (this.#closed) throw new Error('Bridge shutting down');
+      if (options.signal?.aborted) throw abortError(options.signal.reason || 'Command cancelled');
+      if (this.commands.has(commandId)) {
+        const error = new Error(`Browser command identity is already in use: ${commandId}`);
+        error.code = 'BROWSER_COMMAND_ID_IN_USE';
+        throw error;
+      }
+      if (operation && this.isReleasePending(sourceClientId)) {
+        throw Object.assign(new Error('Browser source entered release while the operation was queued'), { code: 'BROWSER_RELEASE_PENDING' });
+      }
+      if (source) {
+        const latest = this.hub.clients.find(client => client.id === sourceClientId);
+        if (!latest || latest.url !== sourceUrl || latest.contentEpoch !== sourceEpoch || latest.ready === false || latest.quarantined) {
+          throw Object.assign(new Error('Browser source changed before the operation could run'), { code: 'BROWSER_WRITE_SOURCE_CHANGED' });
+        }
+      }
+      if (operation) options.validateDispatch?.(sourceClientId);
+    };
 
     const dispatch = () => new Promise((resolve, reject) => {
       const command = {
@@ -305,6 +349,8 @@ export class BridgeCommandRegistry {
         artifactId: ARTIFACT_TRANSFERS.has(type) ? payload.artifact?.id : '',
         sourceClientId,
         request: options.request || null,
+        operation,
+        historySessionId: payload.historySessionId || '',
         abortSignal: options.signal || null,
         abortHandler: null,
       };
@@ -357,11 +403,16 @@ export class BridgeCommandRegistry {
       }
     });
 
+    if (this.limiter && operation) return await this.limiter.schedule(operation, {
+      signal: options.dispatchSignal || options.signal, timeoutMs, sourceClientId, requestId: options.request?.requestId, validate,
+    }, dispatch);
+    validate();
     return await dispatch();
   }
 
   close(reason = 'Bridge shutting down') {
     this.#closed = true;
+    this.limiter?.close();
     for (const command of this.commands.values()) {
       const error = new Error(reason);
       this.#remove(command.commandId, error);

@@ -27,6 +27,16 @@ function intFromEnv(name, fallback) {
   return value;
 }
 
+function boundedIntFromEnv(name, fallback, min, max) {
+  registerEnv(name, 'integer', fallback);
+  const raw = process.env[name];
+  const value = raw == null || raw === '' ? fallback : Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer from ${min} to ${max}`);
+  }
+  return value;
+}
+
 function boolFromEnv(name, fallback) {
   registerEnv(name, 'boolean', fallback);
   const raw = process.env[name];
@@ -149,6 +159,17 @@ export const config = Object.freeze({
   autoOpenTab: boolFromEnv('AUTO_OPEN_TAB', false),
   autoOpenTabTimeoutMs: intFromEnv('AUTO_OPEN_TAB_TIMEOUT_MS', 30_000),
   autoOpenTabBootstrapWaitMs: intFromEnv('AUTO_OPEN_TAB_BOOTSTRAP_WAIT_MS', 2_500),
+  browserRateLimits: Object.freeze({
+    read: Object.freeze({
+      perSecond: boundedIntFromEnv('BROWSER_READ_PER_SECOND', 8, 1, 100),
+      perMinute: boundedIntFromEnv('BROWSER_READ_PER_MINUTE', 120, 1, 6_000),
+    }),
+    write: Object.freeze({
+      perSecond: boundedIntFromEnv('BROWSER_WRITE_PER_SECOND', 2, 1, 100),
+      perMinute: boundedIntFromEnv('BROWSER_WRITE_PER_MINUTE', 30, 1, 6_000),
+    }),
+    maxWaitMs: boundedIntFromEnv('BROWSER_RATE_LIMIT_MAX_WAIT_MS', 4_000, 0, 10_000),
+  }),
   payloadDebug: boolFromEnv('PAYLOAD_DEBUG', false),
   payloadDebugFile: path.resolve(stringFromEnv('PAYLOAD_DEBUG_FILE', path.join(stringFromEnv('DATA_DIR', DEFAULT_DATA_DIR), 'last_openclaw_payload.json'))),
   jsonBodyLimit: stringFromEnv('JSON_BODY_LIMIT', '50mb'),

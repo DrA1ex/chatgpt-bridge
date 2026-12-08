@@ -160,7 +160,17 @@ the selected idle tab.
 
 ### Prompt loops
 
-`loop/start` accepts the ordinary turn parameters plus a concrete bound `threadId` and optional `maxIterations` (1–500, default 50). It returns `{ loop, turn }`. `loop/get` and `loop/stop` take `{ threadId }` and return `{ loop }`. Loop status changes are broadcast as `loop/updated`. Loops run in memory on the Bridge server, continue after a UI disconnect, and stop on server restart without replay. A successful turn without the exact final marker schedules one successor; errors, cancellation, and limits are terminal. No loop state owns the underlying browser request lifecycle.
+- `loop/start` accepts the ordinary turn parameters plus optional `scenarioId`, `rules` and `idempotencyKey`. It returns `{ loop, turn }`. An existing `threadId` keeps the selected conversation. The legacy `maxIterations` argument defaults to 50. For calls without rules or a scenario, Bridge retains the final-line completion marker, one-error stop, and disabled no-progress and run-time bounds.
+- `loop/get`, `loop/stop` and `loop/history` take `{ threadId }`. Get and stop return `{ loop }`. History returns `{ loops }` newest first. An active run is addressable from every linked thread. `loop/updated` contains the same run status, current and previous thread/session links, recent decisions, counters and checkpoint state.
+- `loop/scenarios/list`, `loop/scenarios/save` and `loop/scenarios/delete` manage Bridge-local scenario records. Save accepts `{ id?, name, rules, attachments? }` and returns `{ scenario }`. Explicit `attachments: []` clears saved attachments. Omission retains a scenario's prior attachment selection. A run uses a snapshot of its scenario so edits affect later runs.
+- `loop/preview` takes `{ threadId?, scenarioId?, rules?, message, attachments? }` and returns `{ opener, attachments, checkpoint }`. `loop/checkpoint/preview` takes `{ threadId, checkpoint }` and returns `{ checkpoint }` with `state` of `none`, `ambiguous`, or `matched`, plus candidate information. Previews do not trigger downloads or browser writes.
+- `file/library/list` takes `{ threadId? }` and returns `{ files, remoteAvailable }`. `file/library/select` takes `{ threadId?, id, sourceClientId? }` and returns `{ file }` suitable for an attachment ID. Historical selections require an exact source tab and are materialized through `artifact.history.read`. The picker returns `remoteAvailable: false` because this Bridge has no remote Library enumeration operation.
+
+The rules accept `maxIterations` (1–500), `maxErrors` (1–10), `maxNoProgress` (0–500), `maxMinutes` (0–1440) and `contextLimitAction` (`stop` or `rollover`). `signals` is an ordered array of up to 12 entries with `{ name, instruction, action }`. Actions are `continue`, `complete`, `blocked`, `checkpoint`, and `rollover`. The `checkpoint` object accepts `{ enabled, selector, filename, every }`, with `selector` of `exact`, `glob` or `sole`. The `rollover` object accepts `{ max, checkpoint, openerMode, template }`, with up to five rollovers, checkpoint policy `none`, `optional` or `required`, and opener mode `original` or `template`.
+
+A successful terminal answer can complete the Loop by an exact marker. The generic retry budget requires canonical proof that the original prompt did not start. The `CHATGPT_CONVERSATION_LIMIT` outcome uses its own rule and rollover budget. Browser request lifecycle remains in the canonical reducer. Bridge journals the intended rollover, its tab receipt, pending turn and confirmed session. A restart marks incomplete runs interrupted and does not replay a pending write.
+
+`browser/rateLimits` returns the configured browser read and write windows, recent counts, the queue wait limit and active upstream retry times. `browser.rate_limit` notifications identify affected operations and include suggested operator actions. See [browser operation budgets](../LOOP_BROWSER_RATE_LIMITS.md).
 
 `thread/history/refresh` takes `{ threadId, sourceClientId?, background? }`.
 It refreshes an attached conversation without changing local execution records.
@@ -175,7 +185,7 @@ same fields in `error.data.rateLimit`.
 
 `thread/history/dismiss` and `thread/history/retry` accept `{ threadId, turnId }`
 for an unresolved terminal local prompt. Retry additionally accepts
-`confirmUncertain: true` and an optional `sourceClientId`. They preserve the
+`confirmUncertain: true` for ordinary turns and an optional `sourceClientId`. An uncertain Loop send requires typed non-delivery proof to be retried. These actions preserve the
 remote conversation and local execution records. Retry creates one new turn
 with an idempotency key and dismisses the old attempt from the history view.
 

@@ -21,6 +21,7 @@ import { RequestCancellationCoordinator } from './requestCancellationCoordinator
 import { RequestResponseRetryCoordinator } from './requestResponseRetryCoordinator.js';
 import { createRequestEffectDescriptor, resumePromptExecutionPlan } from '../requestExecutionPlan.js';
 import { canonicalGenerationActive, isRequestRuntimeFinished } from './requestRuntimeProjection.js';
+import { CHATGPT_RATE_LIMIT, LOCAL_BROWSER_RATE_LIMIT } from '../browserOperationLimiter.js';
 
 /**
  * Owns the single authoritative request lifecycle after transport delivery.
@@ -233,7 +234,16 @@ export class RequestLifecycleCoordinator {
         : '',
     };
     state.promptPayload = payload;
-    const delivered = await this.resumePrompt(state.clientId, payload, { timeoutMs: config.promptDeliveryTimeoutMs });
+    let delivered;
+    try { delivered = await this.resumePrompt(state.clientId, payload, { timeoutMs: config.promptDeliveryTimeoutMs }); }
+    catch (error) {
+      if (error.name === 'AbortError' && state.dispatchAbort?.signal.aborted) return { resumed: false, reason: 'dispatch_cancelled' };
+      if (error.code !== LOCAL_BROWSER_RATE_LIMIT && error.code !== CHATGPT_RATE_LIMIT) throw error;
+      this.ingestRequestTransition(state, this.canonicalEvent(state, RequestEventType.FAILED, {
+        code: error.code, message: error.message, evidence: error.evidence,
+      }, 'prompt_dispatch_budget'));
+      return { resumed: false, reason: error.code };
+    }
     this.emitRequestEvent(state, makeEvent('prompt.execution.step.dispatched', {
       requestId: state.requestId,
       clientId: state.clientId,

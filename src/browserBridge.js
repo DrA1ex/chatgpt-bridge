@@ -16,6 +16,7 @@ import { BridgeClientEventRouter } from './bridge/coordinator/bridgeClientEventR
 import { BrowserClientCoordinator } from './bridge/coordinator/browserClientCoordinator.js';
 import { ObservedTurnJournal } from './bridge/observedTurns/observedTurnJournal.js';
 import { BridgeCommandRegistry } from './bridge/coordinator/bridgeCommandRegistry.js';
+import { BrowserOperationLimiter, browserOperation } from './bridge/browserOperationLimiter.js';
 import { RequestSubmissionCoordinator } from './bridge/coordinator/requestSubmissionCoordinator.js';
 import { RequestControlCoordinator } from './bridge/coordinator/requestControlCoordinator.js';
 import { StaleRequestReleaseCoordinator } from './bridge/coordinator/staleRequestReleaseCoordinator.js';
@@ -40,6 +41,7 @@ export class BrowserBridge {
   #clientEvents;
   #operations;
   #commandRegistry;
+  #browserLimits;
   #submission;
   #controls;
   #staleRequestRelease;
@@ -61,7 +63,11 @@ export class BrowserBridge {
       openExternalUrl: typeof runtimeOptions.openExternalUrl === 'function' ? runtimeOptions.openExternalUrl : openExternalBrowserUrl,
       publicBaseUrl: safeBridgeServerUrl(runtimeOptions.publicBaseUrl || config.publicBaseUrl),
     };
-    this.#commandRegistry = new BridgeCommandRegistry({ hub: this.#hub, eventBus: this.#eventBus });
+    this.#browserLimits = new BrowserOperationLimiter({
+      limits: runtimeOptions.browserRateLimits || config.browserRateLimits,
+      notify: (data) => this.#eventBus?.emitUser({ type: 'browser.rate_limit', requestId: data.requestId, data }),
+    });
+    this.#commandRegistry = new BridgeCommandRegistry({ hub: this.#hub, eventBus: this.#eventBus, limiter: this.#browserLimits });
     this.#artifacts = new ArtifactRegistry({
       capture: (id) => this.#operations.fetchArtifact(id),
       onSettled: (artifact) => publishArtifactSettlement(artifact, {
@@ -87,16 +93,7 @@ export class BrowserBridge {
       artifacts: this.#artifacts,
       eventBus: this.#eventBus,
       sendCommand: async (type, data, options) => await this.#sendCommand(type, data, options),
-      resumePrompt: async (sourceClientId, payload, options = {}) => {
-        const client = Array.from(this.#hub.clients || []).find((candidate) => candidate.id === sourceClientId);
-        if (!client) throw new Error(`Browser extension client not found for prompt recovery: ${sourceClientId}`);
-        const state = this.#pending.get(String(payload.requestId || ''));
-        const sent = this.#browserClients.sendPromptToClient(client, payload, {
-          ...options,
-          request: this.#lifecycle.requestIdentity(state, payload.responseEpoch),
-        });
-        return await sent.delivered;
-      },
+      resumePrompt: (sourceClientId, payload, options) => this.#dispatchPromptStep(sourceClientId, payload, options),
     });
     this.#browserClients = new BrowserClientCoordinator({
       hub: this.#hub,
@@ -125,6 +122,7 @@ export class BrowserBridge {
       serverInstanceId: this.#serverInstanceId,
       sendCommand: async (type, data, options) => await this.#sendCommand(type, data, options),
       resolveAttachments: async (attachments) => await this.#resolveAttachments(attachments),
+      schedulePromptDispatch: (payload, context, dispatch) => this.#browserLimits.schedule(browserOperation('prompt.send', payload), context, dispatch),
     });
     this.#controls = new RequestControlCoordinator({
       pending: this.#pending,
@@ -222,6 +220,7 @@ export class BrowserBridge {
       needsSelection: this.#hub.needsSelection,
       pendingRequests: this.#pending.size,
       pendingCommands: this.#commandRegistry.size,
+      browserRateLimits: this.browserRateLimits(),
       artifacts: this.#artifacts.size,
       activeRequests: this.requestDiagnostics(),
       canonicalRequestState: {
@@ -235,6 +234,8 @@ export class BrowserBridge {
       autoOpenTab: Boolean(this.#runtimeOptions.autoOpenTab),
     };
   }
+
+  browserRateLimits() { return this.#browserLimits.status(); }
 
   requestDiagnostics() {
     return Array.from(this.#pending.values()).map((state) => {
@@ -549,7 +550,49 @@ export class BrowserBridge {
   }
 
   #sendCommand(type, payload = {}, options = {}) {
+    if (type === 'prompt.steer') {
+      const requestSignal = this.#pending.get(options.request?.requestId)?.dispatchAbort?.signal;
+      const dispatchSignal = requestSignal && options.signal ? AbortSignal.any([requestSignal, options.signal]) : requestSignal || options.signal;
+      return this.#commandRegistry.send(type, payload, {
+        ...options, dispatchSignal,
+        validateDispatch: (sourceClientId) => {
+          const canonical = this.#assertCurrentDispatch(sourceClientId, options.request);
+          if (canonical.generation !== GenerationState.ACTIVE) throw new Error('ChatGPT finished generating before the steer could be sent');
+        },
+      });
+    }
     return this.#commandRegistry.send(type, payload, options);
+  }
+
+  #assertCurrentDispatch(sourceClientId, request) {
+    const state = this.#pending.get(request?.requestId);
+    const canonical = state && this.#lifecycle.getState(state.requestId);
+    const current = state && this.#lifecycle.requestIdentity(state);
+    if (!canonical || canonical.terminal || state.dispatchAbort?.signal.aborted || state.clientId !== sourceClientId
+      || current?.leaseId !== request.leaseId || current?.ownerServerInstanceId !== request.ownerServerInstanceId
+      || current?.responseEpoch !== request.responseEpoch || this.#commandRegistry.isReleasePending(sourceClientId)) {
+      throw Object.assign(new Error('Browser request ownership changed before dispatch'), { code: 'BROWSER_REQUEST_SOURCE_CHANGED' });
+    }
+    return canonical;
+  }
+
+  async #dispatchPromptStep(sourceClientId, payload, options = {}) {
+    const state = this.#pending.get(String(payload.requestId || ''));
+    const request = this.#lifecycle.requestIdentity(state, payload.responseEpoch);
+    let client;
+    return this.#browserLimits.schedule(browserOperation('prompt.send', payload), {
+      signal: state?.dispatchAbort?.signal, timeoutMs: options.timeoutMs, sourceClientId, requestId: payload.requestId,
+      validate: () => {
+        this.#assertCurrentDispatch(sourceClientId, request);
+        client = Array.from(this.#hub.clients || []).find(candidate => candidate.id === sourceClientId);
+        const lease = client?.activeRequest;
+        if (!client || client.ready === false || client.quarantined || (lease?.requestId && (lease.requestId !== request.requestId
+          || (lease.leaseId && lease.leaseId !== request.leaseId)
+          || (lease.ownerServerInstanceId && lease.ownerServerInstanceId !== request.ownerServerInstanceId)))) {
+          throw Object.assign(new Error('Exact browser lease is unavailable for prompt continuation'), { code: 'BROWSER_REQUEST_SOURCE_CHANGED' });
+        }
+      },
+    }, () => this.#browserClients.sendPromptToClient(client, payload, { ...options, request }).delivered);
   }
 
   #historyArtifactClient(sessionId, requested) {

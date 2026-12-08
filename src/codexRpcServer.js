@@ -41,7 +41,7 @@ function chatNotification(method, params) {
   }
   if (method === 'request.error') return { code: params.code };
   if (method.startsWith('thread/')) return {};
-  if (['loop/updated', 'item/artifact/created', 'item/artifact/updated', 'thinking.snapshot', 'assistant.progress.snapshot',
+  if (['loop/updated', 'browser.rate_limit', 'item/artifact/created', 'item/artifact/updated', 'thinking.snapshot', 'assistant.progress.snapshot',
     'item/reasoning/snapshot', 'item/reasoning/completed'].includes(method)) {
     const { event, ...visible } = params;
     return visible;
@@ -77,8 +77,13 @@ export class CodexRpcServer extends EventEmitter {
     this.turnManager?.on('notification', (note) => this.broadcast(note.method, note.params));
   }
 
+  #onBrowserRateLimit = ({ type, requestId, data }) => {
+    if (type === 'browser.rate_limit') this.broadcast(type, { ...data, requestId });
+  };
+
   attach(server) {
     if (this.wss) return;
+    this.eventBus?.on('event', this.#onBrowserRateLimit);
     this.wss = new WebSocketServer({ noServer: true });
     server.on('upgrade', (req, socket, head) => {
       const pathname = (() => { try { return new URL(req.url, 'http://127.0.0.1').pathname; } catch { return ''; } })();
@@ -94,6 +99,7 @@ export class CodexRpcServer extends EventEmitter {
   }
 
   close() {
+    this.eventBus?.off('event', this.#onBrowserRateLimit);
     for (const client of this.clients) {
       try { client.close(1001, 'Server shutting down'); } catch {}
     }
@@ -179,6 +185,7 @@ export class CodexRpcServer extends EventEmitter {
       case 'turn/interrupt': return this.#turnInterrupt(params);
       case 'turn/steer': return this.turnManager.steerTurn(params.turnId, params.message);
       case 'browser/tabs/open': return this.#openBrowserTab(params);
+      case 'browser/rateLimits': return this.bridge.browserRateLimits?.() || null;
       case 'models/list': return await this.bridge.listModels({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000, allowPartial: params.allowPartial === true });
       case 'efforts/list': return await this.bridge.listEfforts({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000 });
       case 'intelligence/apply': {

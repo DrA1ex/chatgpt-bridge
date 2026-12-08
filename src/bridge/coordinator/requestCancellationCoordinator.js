@@ -18,6 +18,7 @@ export class RequestCancellationCoordinator {
     if (!state || isRequestRuntimeFinished(state) || isCancellationRequested(state)) return;
     markCancellationRequested(state);
     state.cancelReason = String(reason || 'Cancelled');
+    state.dispatchAbort?.abort(state.cancelReason);
 
     if (!state.clientId) {
       owner.ingestRequestTransition(state, owner.canonicalEvent(state, RequestEventType.CANCELLED, {

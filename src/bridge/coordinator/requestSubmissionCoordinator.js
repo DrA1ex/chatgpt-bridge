@@ -22,7 +22,7 @@ import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
  * pending runtime records and binds them to a selected browser source.
  */
 export class RequestSubmissionCoordinator {
-  constructor({ pending, lifecycle, browserClients, eventBus = null, hub, serverInstanceId = '', sendCommand, resolveAttachments }) {
+  constructor({ pending, lifecycle, browserClients, eventBus = null, hub, serverInstanceId = '', sendCommand, resolveAttachments, schedulePromptDispatch }) {
     this.pending = pending;
     this.lifecycle = lifecycle;
     this.browserClients = browserClients;
@@ -31,6 +31,7 @@ export class RequestSubmissionCoordinator {
     this.serverInstanceId = String(serverInstanceId || hub?.serverInstanceId || randomUUID());
     this.sendCommand = sendCommand;
     this.resolveAttachments = resolveAttachments;
+    this.schedulePromptDispatch = schedulePromptDispatch;
     this.mutex = new AsyncMutex();
     this.clientMutexes = new Map();
   }
@@ -149,6 +150,7 @@ export class RequestSubmissionCoordinator {
         lastActivityReason: 'request.resumed',
         progress: { phase: 'resumed', requestId },
         abortSignal: options.signal || null,
+        dispatchAbort: new AbortController(),
         abortHandler: null,
       };
 
@@ -297,6 +299,7 @@ export class RequestSubmissionCoordinator {
           forcedSnapshotCount: 0,
           forcedSnapshotInFlight: false,
           abortSignal: options.signal || null,
+          dispatchAbort: new AbortController(),
           abortHandler: null,
         };
 
@@ -355,61 +358,34 @@ export class RequestSubmissionCoordinator {
             continuationReason: 'request_started',
           };
           state.promptPayload = promptPayload;
-          Promise.resolve(this.browserClients.resolvePromptClient(state, chatOptions, options)).then((target) => {
+          Promise.resolve(this.browserClients.resolvePromptClient(state, chatOptions, options)).then(async (target) => {
             if (state.abortSignal?.aborted || isRequestRuntimeFinished(state) || this.lifecycle.getState(state.requestId)?.terminal) {
               state.reservedClientId = '';
               return;
             }
-            const targetClient = target?.client || null;
-            const { client, delivered } = this.browserClients.sendPromptToClient(targetClient, promptPayload, { ...options, request: requestIdentity });
-            state.clientId = client.id;
-            state.sourceContentEpoch = String(client.contentEpoch || targetClient?.contentEpoch || '');
-            state.reservedClientId = '';
-            this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.SOURCE_BOUND, {
-              clientId: client.id,
-              sessionId: chatOptions.sessionId || '',
-              url: client.url || '',
-              leaseId: requestIdentity.leaseId,
-              ownerServerInstanceId: requestIdentity.ownerServerInstanceId,
-            }, 'source_selection'));
-            this.lifecycle.emitRequestEvent(state, makeEvent('client.target.resolved', {
-              requestId,
-              clientId: client.id,
-              reason: target?.reason || 'active_client',
-              sessionId: chatOptions.sessionId || undefined,
-              sessionSwitch: Boolean(target?.sessionSwitch),
-              sourceUrl: client.url || '',
-            }));
-            if (target?.sessionSwitch && chatOptions.sessionId) {
-              this.lifecycle.emitRequestEvent(state, makeEvent('session.switch.requested', { requestId, clientId: client.id, sessionId: chatOptions.sessionId }));
-            }
-            void this.lifecycle.runRequestEffect(state, {
-              id: `${requestId}:prompt-delivery`,
-              type: 'prompt.delivery',
-              data: { clientId: client.id },
-              execute: async () => await delivered,
-            }).then(() => {
-              if (isRequestRuntimeFinished(state)) return;
-              state.delivered = true;
-              this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.PROMPT_DELIVERED, {
-                clientId: client.id,
-              }, 'prompt_delivery'));
-              this.lifecycle.updateProgress(state, { phase: 'prompt_delivered_to_extension', requestId, clientId: client.id, meaningful: true }, { emit: false });
-              this.lifecycle.emitRequestEvent(state, makeEvent('prompt.delivered', { requestId, clientId: client.id }));
-              log(`Prompt ${requestId} delivered to extension ${client.id}; awaiting ChatGPT submission`);
-            }).catch((err) => {
-              if (isRequestRuntimeFinished(state) || this.lifecycle.getState(state.requestId)?.terminal) return;
-              this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.FAILED, {
-                code: err.code || RequestTerminalCode.EFFECT_FAILED,
-                message: err.message || String(err),
-              }, 'prompt_delivery_fallback'));
-            });
+            const targetClient = target?.client;
+            const { id: targetId, url, contentEpoch } = targetClient || {};
+            const validate = () => {
+              if (isRequestRuntimeFinished(state) || this.lifecycle.getState(state.requestId)?.terminal
+                || this.pending.get(state.requestId) !== state) throw abortError('Request ended before browser dispatch');
+              const latest = Array.from(this.hub.clients || []).find(client => client.id === targetId);
+              if (!latest || latest.url !== url || latest.contentEpoch !== contentEpoch
+                || !this.browserClients.isPromptClientIdle(latest, state.requestId)) {
+                throw Object.assign(new Error('Selected browser source changed before prompt dispatch'), { code: 'BROWSER_PROMPT_SOURCE_CHANGED' });
+              }
+            };
+            const dispatch = () => this.#dispatchInitialPrompt(state, target, promptPayload, { ...options, request: requestIdentity });
+            await this.schedulePromptDispatch(promptPayload, {
+              signal: state.dispatchAbort.signal, sourceClientId: targetId, requestId, validate,
+              timeoutMs: config.promptDeliveryTimeoutMs,
+            }, dispatch);
           }).catch((err) => {
             if (isRequestRuntimeFinished(state)) return;
             log(`Prompt ${requestId} could not acquire browser target: ${err.code || 'FAILED'}: ${err.message || String(err)}`);
             this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.FAILED, {
               code: err.code || RequestTerminalCode.FAILED,
               message: err.message || String(err),
+              ...(err.evidence ? { evidence: err.evidence } : {}),
             }, 'prompt_target_resolution'));
           });
         } catch (err) {
@@ -425,6 +401,56 @@ export class RequestSubmissionCoordinator {
       });
     });
     return clientLock ? pending.finally(() => this.#releaseClientMutex(sourceClientId, clientLock)) : pending;
+  }
+
+  #dispatchInitialPrompt(state, target, promptPayload, options) {
+    const targetClient = target?.client;
+    const { requestId } = state;
+    const { options: chatOptions } = promptPayload;
+    const { request: requestIdentity } = options;
+    const { client, delivered } = this.browserClients.sendPromptToClient(targetClient, promptPayload, options);
+    state.clientId = client.id;
+    state.sourceContentEpoch = String(client.contentEpoch || targetClient?.contentEpoch || '');
+    state.reservedClientId = '';
+    this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.SOURCE_BOUND, {
+      clientId: client.id,
+      sessionId: chatOptions.sessionId || '',
+      url: client.url || '',
+      leaseId: requestIdentity.leaseId,
+      ownerServerInstanceId: requestIdentity.ownerServerInstanceId,
+    }, 'source_selection'));
+    this.lifecycle.emitRequestEvent(state, makeEvent('client.target.resolved', {
+      requestId,
+      clientId: client.id,
+      reason: target?.reason || 'active_client',
+      sessionId: chatOptions.sessionId || undefined,
+      sessionSwitch: Boolean(target?.sessionSwitch),
+      sourceUrl: client.url || '',
+    }));
+    if (target?.sessionSwitch && chatOptions.sessionId) {
+      this.lifecycle.emitRequestEvent(state, makeEvent('session.switch.requested', { requestId, clientId: client.id, sessionId: chatOptions.sessionId }));
+    }
+    void this.lifecycle.runRequestEffect(state, {
+      id: `${requestId}:prompt-delivery`,
+      type: 'prompt.delivery',
+      data: { clientId: client.id },
+      execute: async () => await delivered,
+    }).then(() => {
+      if (isRequestRuntimeFinished(state)) return;
+      state.delivered = true;
+      this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.PROMPT_DELIVERED, {
+        clientId: client.id,
+      }, 'prompt_delivery'));
+      this.lifecycle.updateProgress(state, { phase: 'prompt_delivered_to_extension', requestId, clientId: client.id, meaningful: true }, { emit: false });
+      this.lifecycle.emitRequestEvent(state, makeEvent('prompt.delivered', { requestId, clientId: client.id }));
+      log(`Prompt ${requestId} delivered to extension ${client.id}; awaiting ChatGPT submission`);
+    }).catch((err) => {
+      if (isRequestRuntimeFinished(state) || this.lifecycle.getState(state.requestId)?.terminal) return;
+      this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.FAILED, {
+        code: err.code || RequestTerminalCode.EFFECT_FAILED,
+        message: err.message || String(err),
+      }, 'prompt_delivery_fallback'));
+    });
   }
 
   #retainClientMutex(clientId) {

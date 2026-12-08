@@ -501,6 +501,7 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
       activeRequests: health.activeRequests,
       activeClient: health.activeClient,
       artifacts: health.artifacts,
+      browserRateLimits: health.browserRateLimits,
       error: health.ok ? undefined : health.needsSelection
         ? 'Multiple browser extension clients connected. Select one before sending prompts.'
         : 'No selected browser extension client connected',
@@ -994,8 +995,10 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
 
   router.use((err, _req, res, _next) => {
     const statusCode = Number.isInteger(err.statusCode) ? err.statusCode : 500;
+    const rateLimit = statusCode === 429 ? err.extra?.rateLimit : undefined;
+    if (Number.isSafeInteger(rateLimit?.retryAt)) res.setHeader('Retry-After', String(Math.max(0, Math.ceil((rateLimit.retryAt - Date.now()) / 1000))));
     if (statusCode >= 500) logError('Request failed:', err);
-    res.status(statusCode).json({ detail: err.message || 'Internal Server Error', ...(err.code ? { code: err.code } : {}) });
+    res.status(statusCode).json({ detail: err.message || 'Internal Server Error', ...(err.code ? { code: err.code } : {}), ...(rateLimit ? { rateLimit } : {}) });
   });
 
   return router;
