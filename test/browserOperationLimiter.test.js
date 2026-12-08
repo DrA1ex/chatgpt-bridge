@@ -4,6 +4,7 @@ import test from 'node:test';
 import { BrowserBridge } from '../src/browserBridge.js';
 import { BrowserOperationLimiter, browserOperation } from '../src/bridge/browserOperationLimiter.js';
 import { BridgeCommandRegistry } from '../src/bridge/coordinator/bridgeCommandRegistry.js';
+import { BrowserTabCoordinator } from '../src/bridge/coordinator/browserTabCoordinator.js';
 import { EventBus } from '../src/eventBus.js';
 import { commandResult } from './support/bridgeObservation.js';
 
@@ -141,6 +142,62 @@ class FakeHub extends EventEmitter {
     return { client: this.clients.find(client => client.id === clientId), delivered: Promise.resolve() };
   }
 }
+
+test('a queued rollover tab open rechecks the exact session and can be cancelled before dispatch', async t => {
+  for (const boundary of ['cancel', 'session changed']) {
+    await t.test(boundary, async t => {
+      const limiter = timedLimiter(t);
+      const hub = new FakeHub();
+      const source = hub.clients[0];
+      Object.assign(source, { capabilities: { browserTabs: true }, browserTabId: 7,
+        url: 'https://chatgpt.com/c/expected', session: { id: 'expected' } });
+      const registry = new BridgeCommandRegistry({ hub, limiter });
+      t.after(() => registry.close());
+      const tabs = new BrowserTabCoordinator({ hub, runtimeOptions: { publicBaseUrl: 'http://127.0.0.1:8080' },
+        sendCommand: (...args) => registry.send(...args) });
+      await limiter.schedule(write, {}, () => {});
+      const abort = new AbortController();
+      const pending = tabs.openBrowserTab({ sourceClientId: 'source', expectedSourceSessionId: 'expected',
+        launchToken: 'bridge-rollover-test', requireExactAdmission: true, signal: abort.signal });
+      const rejected = assert.rejects(pending, error => {
+        assert.equal(error.delivery, 'proved_not_started');
+        if (boundary === 'cancel') assert.equal(error.name, 'AbortError');
+        else assert.equal(error.code, 'LOOP_SOURCE_CHANGED');
+        return true;
+      });
+      await tick();
+      assert.equal(limiter.status().write.queued, 1);
+      assert.deepEqual(hub.sent, []);
+      if (boundary === 'cancel') abort.abort('Loop stopped');
+      else source.session = { id: 'unrelated' };
+      t.mock.timers.tick(1_000);
+      await rejected;
+      assert.deepEqual(hub.sent, []);
+      assert.equal(limiter.status().write.minute.count, 1);
+    });
+  }
+});
+
+test('a rejection after the rollover open dispatch has no proof of non-delivery', async t => {
+  const hub = new FakeHub();
+  const source = hub.clients[0];
+  Object.assign(source, { capabilities: { browserTabs: true }, session: { id: 'expected' } });
+  const registry = new BridgeCommandRegistry({ hub });
+  t.after(() => registry.close());
+  const tabs = new BrowserTabCoordinator({ hub, runtimeOptions: { publicBaseUrl: 'http://127.0.0.1:8080' },
+    sendCommand: (...args) => registry.send(...args) });
+  const pending = tabs.openBrowserTab({ sourceClientId: 'source', expectedSourceSessionId: 'expected' });
+  const rejected = assert.rejects(pending, error => {
+    assert.equal(error.delivery, undefined);
+    assert.equal(error.code, 'BROWSER_TAB_OPEN_UNCONFIRMED');
+    return true;
+  });
+  await tick();
+  assert.equal(hub.sent[0].type, 'browser.tab.open');
+  registry.handleResponse('source', { commandId: hub.sent[0].commandId, type: 'command.rejected',
+    code: 'BROWSER_TAB_OPEN_UNCONFIRMED', message: 'Test tab receipt lost' });
+  await rejected;
+});
 
 test('a queued standalone write cannot run after its browser source navigates', async (t) => {
   const limiter = timedLimiter(t);

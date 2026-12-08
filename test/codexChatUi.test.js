@@ -425,6 +425,8 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
     /Replacement tab admission unconfirmed · Browser tab wait cancelled$/);
   assert.match(loopSummary({ ...loop, status: 'stopped', pendingRollover: { target: { browserTabId: 22 } } }),
     /Replacement tab admitted, delivery unconfirmed$/);
+  assert.match(loopSummary({ ...loop, status: 'blocked', pendingRollover: { openDelivery: 'proved_not_started' } }),
+    /Replacement tab open ended before dispatch$/);
 });
 
 test('checkpoint feedback exposes absence, ambiguity, integrity and the selected filename', () => {

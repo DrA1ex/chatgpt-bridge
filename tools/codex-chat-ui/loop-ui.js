@@ -22,7 +22,8 @@ export function loopSummary(loop) {
   const detail = loop.status === 'running' ? phases[loop.phase] || state : state;
   const pending = loop.status !== 'running' && loop.pendingRollover;
   let rollover = '';
-  if (pending) rollover = pending.target ? 'Replacement tab admitted, delivery unconfirmed' : 'Replacement tab admission unconfirmed';
+  if (pending?.openDelivery === 'proved_not_started') rollover = 'Replacement tab open ended before dispatch';
+  else if (pending) rollover = pending.target ? 'Replacement tab admitted, delivery unconfirmed' : 'Replacement tab admission unconfirmed';
   return [detail, `Turn ${loop.iteration} of ${loop.maxIterations}`, loop.decision?.rule, loop.reason, rollover, pending?.openError]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }
@@ -296,6 +297,9 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
       if (loop.decision) {
         const detail = decisionDescription(loop.decision);
         card.append(element('p', detail));
+      }
+      if (loop.pendingRollover?.rateLimit?.recommendation) {
+        card.append(element('p', loop.pendingRollover.rateLimit.recommendation));
       }
       const counters = [`${loop.errors || 0} consecutive errors`, `${loop.noProgress || 0} completed turns without progress`, `${loop.rollovers || 0} rollovers`];
       if (loop.deadlineAt && loop.status === 'running') counters.push(`deadline ${new Date(loop.deadlineAt).toLocaleTimeString()}`);

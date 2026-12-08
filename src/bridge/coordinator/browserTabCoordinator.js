@@ -6,7 +6,7 @@ import {
   safeChatGptUrl,
 } from '../../browserLaunch.js';
 import { EXTENSION_COMPATIBILITY } from '../../extensionCompatibility.js';
-import { normalizeLaunchedClient } from '../clientSelection.js';
+import { clientMatchesSession, normalizeLaunchedClient } from '../clientSelection.js';
 
 const EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/i;
 const MAINTENANCE_RELOAD_CONFIRMATION = 'chatgpt-bridge-maintenance-reload-v1';
@@ -146,6 +146,7 @@ export class BrowserTabCoordinator {
     const launchToken = String(options.launchToken || `bridge-tab-${makeRequestId()}`);
     const timeoutMs = Math.max(5_000, Number(options.timeoutMs) || this.runtimeOptions.autoOpenTabTimeoutMs || 30_000);
     const explicitClientId = String(options.sourceClientId || options.clientId || '').trim();
+    const expectedSessionId = options.expectedSourceSessionId;
     let source = null;
 
     if (explicitClientId) {
@@ -159,6 +160,7 @@ export class BrowserTabCoordinator {
       if (!source && !options.allowSystemFallback) source = this.browserControlClient(options);
     }
 
+    if (!source && expectedSessionId) throw new Error('The exact source tab for rollover is unavailable');
     if (!source) return await this.openSystemBrowserTab({
       url,
       launchToken,
@@ -167,13 +169,31 @@ export class BrowserTabCoordinator {
       allowIncompatibleClient: options.allowIncompatibleClient === true,
     });
 
-    const response = await this.sendCommand('browser.tab.open', {
-      url,
-      active: options.active !== false,
-      launchToken,
-      timeoutMs,
-      bridgeServerUrl: options.bridgeServerUrl || this.runtimeOptions.publicBaseUrl,
-    }, { sourceClientId: source.id, timeoutMs: Math.min(timeoutMs, 15_000), signal: options.signal });
+    let dispatchAdmitted = false;
+    let response;
+    try {
+      response = await this.sendCommand('browser.tab.open', {
+        url,
+        active: options.active !== false,
+        launchToken,
+        timeoutMs,
+        bridgeServerUrl: options.bridgeServerUrl || this.runtimeOptions.publicBaseUrl,
+      }, {
+        sourceClientId: source.id, timeoutMs: Math.min(timeoutMs, 15_000), signal: options.signal,
+        validateDispatch: () => {
+          if (expectedSessionId) {
+            const latest = this.browserControlClients().find(client => client.id === source.id);
+            if (!latest || latest.quarantined || !clientMatchesSession(latest, expectedSessionId)) {
+              throw Object.assign(new Error('The rollover source tab changed conversations before dispatch'), { code: 'LOOP_SOURCE_CHANGED' });
+            }
+          }
+          dispatchAdmitted = true;
+        },
+      });
+    } catch (error) {
+      if (dispatchAdmitted || !(error instanceof Error)) throw error;
+      throw Object.assign(error, { delivery: 'proved_not_started' });
+    }
     if (options.requireExactAdmission && (response?.launchToken !== launchToken || !Number.isInteger(response.tabId)
       || response.tabId === source.browserTabId)) {
       throw new Error('Browser tab creation did not return an exact launch identity');

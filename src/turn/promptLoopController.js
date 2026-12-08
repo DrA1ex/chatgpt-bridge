@@ -453,7 +453,15 @@ export class PromptLoopController {
       target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, sessionId: loop.sessionId, signal });
     } catch (error) {
       loop.pendingRollover.openError = String(error?.message || error).slice(0, 500);
+      if (error?.delivery === 'proved_not_started') loop.pendingRollover.openDelivery = error.delivery;
+      if (error?.extra?.rateLimit) loop.pendingRollover.rateLimit = error.extra.rateLimit;
       if (signal.aborted) await this.#publish(loop);
+      else if (loop.pendingRollover.openDelivery) {
+        const { openError: reason, rateLimit } = loop.pendingRollover;
+        const rule = { bridge: 'Bridge browser rate limit', chatgpt: 'ChatGPT rate limit' }[rateLimit?.source] || 'Replacement tab admission';
+        loop.decision = { rule, action: 'blocked', reason, errorCode: error.code || '' };
+        return this.#finish(loop, 'blocked', reason);
+      }
       throw error;
     }
     loop.pendingRollover.target = target;

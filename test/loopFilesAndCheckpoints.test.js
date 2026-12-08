@@ -240,6 +240,31 @@ test('a typed limit with the wrong source cannot open a replacement tab', async 
   assert.equal(manager.sends.length, 1);
 });
 
+test('an exhausted tab-open budget records a blocked rollover with a proved pre-dispatch diagnostic', async () => {
+  const manager = new Manager();
+  const rateLimit = { source: 'bridge', operation: 'browser.tab.open', category: 'write', retryAt: Date.now() + 50_000 };
+  let requests = 0;
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5, rollover: {
+    async open() {
+      requests++;
+      throw Object.assign(new Error('Bridge write budget delayed the replacement tab'), {
+        code: 'BRIDGE_BROWSER_RATE_LIMIT', delivery: 'proved_not_started', extra: { rateLimit },
+      });
+    },
+  } });
+  await controller.start({ threadId: 'target', message: 'Original task', sourceClientId: 'source', rules: { contextLimitAction: 'rollover' } });
+  manager.finish(limit);
+  const run = await until(() => controller.get('target').status === 'blocked' && controller.get('target'));
+  assert.equal(run.pendingRollover.openDelivery, 'proved_not_started');
+  assert.deepEqual(run.pendingRollover.rateLimit, rateLimit);
+  assert.equal(run.decision.rule, 'Bridge browser rate limit');
+  assert.equal(run.decision.errorCode, 'BRIDGE_BROWSER_RATE_LIMIT');
+  assert.equal(run.history.at(-1).rule, 'Conversation length limit');
+  assert.deepEqual(run.chats.map(chat => chat.sessionId), ['original']);
+  assert.equal(requests, 1);
+  assert.equal(manager.sends.length, 1);
+});
+
 test('required missing checkpoint, ambiguous open and stop during open cannot produce a second write', async () => {
   for (const boundary of ['checkpoint', 'open', 'cancel']) {
     const manager = new Manager();

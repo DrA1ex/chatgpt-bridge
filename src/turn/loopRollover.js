@@ -5,9 +5,13 @@ export async function openLoopRollover(bridge, { launchToken, sourceClientId, se
   signal?.throwIfAborted();
   const source = bridge.health().clients?.find(client => client.id === sourceClientId && client.ready
     && client.compatible !== false && !client.quarantined && clientMatchesSession(client, sessionId));
-  if (!source || !sessionId) throw new Error('The exact Loop source tab or conversation is unavailable');
+  if (!source || !sessionId) {
+    throw Object.assign(new Error('The exact Loop source tab or conversation is unavailable'), {
+      code: 'LOOP_SOURCE_CHANGED', delivery: 'proved_not_started',
+    });
+  }
   const opened = await bridge.openBrowserTab({ launchToken, sourceClientId, signal, requireExactAdmission: true,
-    url: 'https://chatgpt.com/', active: false, allowSystemFallback: false });
+    expectedSourceSessionId: sessionId, url: 'https://chatgpt.com/', active: false, allowSystemFallback: false });
   const client = opened.client;
   if (!client?.id || client.id === sourceClientId || opened.openedBy !== 'extension'
     || opened.launchToken !== launchToken || opened.sourceClientId !== sourceClientId
