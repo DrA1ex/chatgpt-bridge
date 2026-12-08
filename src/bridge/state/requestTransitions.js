@@ -65,17 +65,27 @@ export function eventObservationEpoch(event = {}) {
   return String(event.data?.observationEpoch || event.data?.sourceEpoch || '');
 }
 
+export function applySourceConnection(source, connection, event) {
+  return {
+    ...source,
+    connection,
+    disconnectedAt: connection === SourceConnection.DISCONNECTED
+      ? source.disconnectedAt || transitionTime(event)
+      : 0,
+  };
+}
+
 export function applySourceData(state, data = {}, event = null) {
   const sourceSequence = event?.sourceSequence ?? data.sourceSequence ?? data.observationSequence;
   const observationEpoch = String(data.observationEpoch || data.sourceEpoch || state.source.observationEpoch || '');
+  const connection = data.connection || state.source.connection;
   return {
     ...state,
     source: {
-      ...state.source,
+      ...applySourceConnection(state.source, connection, event),
       clientId: String(data.clientId || data.sourceClientId || state.source.clientId || ''),
       leaseId: String(data.leaseId || state.source.leaseId || ''),
       ownerServerInstanceId: String(data.ownerServerInstanceId || state.source.ownerServerInstanceId || ''),
-      connection: data.connection || state.source.connection,
       conversationId: String(data.conversationId || data.sessionId || data.session?.id || state.source.conversationId || ''),
       url: String(data.url || state.source.url || ''),
       observationEpoch,

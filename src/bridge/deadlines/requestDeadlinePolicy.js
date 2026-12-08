@@ -74,7 +74,7 @@ export function deadlineIntentsForRequest(state, rawOptions = {}) {
     intents.push(intent(
       state,
       RequestDeadlineKind.SOURCE_RECONNECT,
-      meaningfulAt + timeoutMs,
+      positive(state.source.disconnectedAt, requestTime(state, 'transitionedAt', createdAt)) + timeoutMs,
       {
         timeoutMs,
         message: `Source ChatGPT tab/client remained disconnected in phase ${state.lifecycle}`,
