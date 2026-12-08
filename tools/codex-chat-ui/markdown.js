@@ -42,13 +42,19 @@ function renderEquation(tex, displayMode, renderMath) {
   } catch { return ''; }
 }
 
+const layoutAttributes = String.raw`(?:\s+[A-Za-z]+(?:=(?:"[^"<>\n]*"|\{(?:\d+|true|false)\}))?)*`;
+const inlineTextTag = String.raw`\\?<text(${layoutAttributes})\s*\\?>([^<\n]*?)\\?<\/text\\?>`;
+const inlinePattern = new RegExp(
+  /(\x60+)([^\n]*?)\1|(!?)\[([^\]\n]*)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\)|(\*\*|__)(.+?)\6|(\*|_)([^*\n_]+)\8|~~(.+?)~~|(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)/.source + '|' + inlineTextTag,
+  'g',
+);
+
 function inline(source, options, depth = 0) {
   if (depth > 8) return escape(source);
   const { resolveLink, renderMath } = options;
-  const pattern = /(\x60+)([^\n]*?)\1|(!?)\[([^\]\n]*)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\)|(\*\*|__)(.+?)\6|(\*|_)([^*\n_]+)\8|~~(.+?)~~|(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)/g;
   let result = '';
   let end = 0;
-  for (const match of source.matchAll(pattern)) {
+  for (const match of source.matchAll(inlinePattern)) {
     result += escape(source.slice(end, match.index));
     if (match[1]) result += '<code>' + escape(match[2]) + '</code>';
     else if (match[3] === '!') result += embeddedImage(match[4], match[5]) || escape(match[0]);
@@ -59,7 +65,10 @@ function inline(source, options, depth = 0) {
     } else if (match[6]) result += '<strong>' + inline(match[7], options, depth + 1) + '</strong>';
     else if (match[8]) result += '<em>' + inline(match[9], options, depth + 1) + '</em>';
     else if (match[10]) result += '<del>' + inline(match[10], options, depth + 1) + '</del>';
-    else result += renderEquation(match[11], false, renderMath) || escape(match[0]);
+    else if (match[12] !== undefined) {
+      result += '<span class="' + layoutClasses('text', layoutProps(match[12])).join(' ') + '">'
+        + inline(match[13], options, depth + 1) + '</span>';
+    } else result += renderEquation(match[11], false, renderMath) || escape(match[0]);
     end = match.index + match[0].length;
   }
   return result + escape(source.slice(end));
@@ -80,73 +89,153 @@ const isTable = (line, separator) => line?.includes('|') && separator?.includes(
   cells(separator).every(cell => /^:?-{3,}:?$/.test(cell)) &&
   cells(line).length === cells(separator).length;
 
-const cardStart = /^ {0,3}\\?<card(?=[\s>\\])/;
-const cardClosing = /\\?<\/card\\?>\\?\s*$/;
-const cardTags = {
-  card: ['grid', 'row', 'caption', 'title', 'text', 'divider'],
+const layoutStart = /^ {0,3}\\?<(?:card|grid|box)(?=[\s>\\])/;
+const layoutTags = {
+  card: ['grid', 'row', 'caption', 'title', 'text', 'divider', 'box'],
   grid: ['grid-item'],
-  'grid-item': ['caption', 'title', 'text'],
-  row: ['icon', 'caption', 'title', 'text'],
-  caption: [], title: [], text: [], icon: [], divider: [],
+  'grid-item': ['card', 'caption', 'title', 'text'],
+  row: ['icon', 'caption', 'title', 'text', 'spacer'],
+  box: ['box', 'caption', 'title', 'text', 'icon', 'row'],
+  caption: [], title: [], text: [], icon: [], divider: [], spacer: [],
 };
+const inlineLayoutText = new Set(['caption', 'title', 'text', 'row']);
+const layoutToken = new RegExp(String.raw`(<svg(?=[\s>])[\s\S]*?<\/svg\s*>)|<(\/?)([a-z-]+)(${layoutAttributes})\s*(\/?)>`, 'g');
 
-function renderAssistantCard(lines, start, renderInline) {
+function layoutProps(source) {
+  return Object.fromEntries([...source.matchAll(/\s+([A-Za-z]+)(?:=(?:"([^"<>\n]*)"|\{(\d+|true|false)\}))?/g)]
+    .map(([, key, quoted, literal]) => [key, quoted ?? literal ?? 'true']));
+}
+
+function layoutClasses(tag, props) {
+  const classes = [tag === 'card' ? 'assistant-card' : 'card-' + tag];
+  if (tag === 'grid' && /^[1-4]$/.test(props.columns || '')) classes.push('card-columns-' + props.columns);
+  if (tag === 'title' && props.size === '2xl') classes.push('card-title-large');
+  if (tag === 'title' && props.tabularNums === 'true') classes.push('card-tabular');
+  if (tag === 'text' && props.weight === 'medium') classes.push('card-text-medium');
+  if (tag === 'row' && props.align === 'center') classes.push('card-row-centered');
+  if (['caption', 'title', 'text'].includes(tag) && props.color === 'success') classes.push('card-success');
+  if (['caption', 'title', 'text'].includes(tag) && props.textAlign === 'center') classes.push('card-text-centered');
+  if (tag === 'box' && props.border === 'true') classes.push('card-box-border');
+  if (tag === 'box' && props.align === 'center') classes.push('card-box-centered');
+  if (tag === 'box' && props.radius === 'full') classes.push('card-box-rounded');
+  if (tag === 'box' && ['md', 'lg', 'xl'].includes(props.radius)) classes.push('card-box-radius-' + props.radius);
+  if (tag === 'box' && props.clip === 'true') classes.push('card-box-clip');
+  return classes;
+}
+
+function layoutStyle(tag, props) {
+  const styles = [];
+  const gap = Number(props.gap);
+  if (['card', 'grid', 'box'].includes(tag) && Number.isInteger(gap) && gap >= 0 && gap <= 16 && (tag === 'box' || gap !== 3)) {
+    styles.push('gap:' + gap * 4 + 'px');
+  }
+  if (tag === 'box') {
+    if (/^\d{1,2}$/.test(props.height || '')) styles.push('height:' + Number(props.height) * 4 + 'px');
+    if (/^(?:\d|1[0-6])$/.test(props.padding || '')) styles.push('padding:' + Number(props.padding) * 4 + 'px');
+    if (/^\d{1,3}(?:\.\d{1,4})?%$/.test(props.width || '') && Number.parseFloat(props.width) <= 100) {
+      styles.push('width:' + props.width);
+    }
+    if (props.background === 'surface-tertiary') styles.push('background:var(--border)');
+    else if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(props.background || '')) styles.push('background:' + props.background);
+  }
+  return styles.length ? ' style="' + styles.join(';') + '"' : '';
+}
+
+// Some history diagrams describe a grid of circles with two finite SVG template loops.
+const svgCircleGrid = new RegExp([
+  /\{#each\s+\[(?<rows>[\d, \t]{1,48})\]\s+as\s+(?<row>[a-z]\w{0,15})\}/.source,
+  /\{#each\s+\[(?<columns>[\d, \t]{1,48})\]\s+as\s+(?<column>[a-z]\w{0,15})\}/.source,
+  String.raw`<circle\s+cx=\{(?<x>\d{1,5})\+\k<column>\*(?<dx>\d{1,5})\}`,
+  String.raw`cy=\{(?<y>\d{1,5})\+\k<row>\*(?<dy>\d{1,5})\}(?<attrs>[^<>\n{}]{0,256})/>`,
+  /\{\/each\}/.source,
+  /\{\/each\}/.source,
+].join('\\s*'), 'g');
+const svgPresentationAttribute = /^(?:fontSize|markerEnd|strokeDasharray|strokeWidth|textAnchor)$/;
+
+function expandSvgCircleGrid(...match) {
+  const { rows, columns, x, y, dx, dy, attrs } = match.at(-1);
+  const rowValues = rows.split(',').map(value => value.trim());
+  const columnValues = columns.split(',').map(value => value.trim());
+  if (rowValues.length > 8 || columnValues.length > 8
+    || [...rowValues, ...columnValues].some(value => !/^\d{1,3}$/.test(value))) return match[0];
+  return rowValues.flatMap(row => columnValues.map(column =>
+    '<circle cx="' + (Number(x) + column * dx) + '" cy="' + (Number(y) + row * dy) + '"' + attrs + '/>',
+  )).join('');
+}
+
+function renderLayoutSvg(svg) {
+  let markup = svg.replace(svgCircleGrid, expandSvgCircleGrid)
+    .replace(/<[a-z][\w:-]*(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>/gi, element => element.replace(
+      /(\s)([\w:-]+)(\s*=\s*(?:"[^"]*"|'[^']*'))/g, (attribute, space, name, value) =>
+        svgPresentationAttribute.test(name) ? space + name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()) + value : attribute,
+    ));
+  if (!/^<svg\b[^>]*\sxmlns\s*=/.test(markup)) {
+    markup = markup.replace(/^<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  try { return embeddedImage('', 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup)); }
+  catch { return ''; }
+}
+
+function renderAssistantLayout(lines, start, renderInline) {
   const source = [];
   let length = 0;
   for (let index = start; index < Math.min(lines.length, start + 120); index++) {
     const line = lines[index];
-    if (fence.test(line) || (index > start && cardStart.test(line))) return null;
     length += line.length + 1;
-    if (length > 32_000) return null;
-    source.push(line.replace(/\\</g, '<').replace(/\\>\\?\s*$/g, '>').replace(/\\>/g, '>'));
-    if (cardClosing.test(line)) {
-      const html = renderCardTree(source.join('\n'), renderInline);
-      return html ? { html, index: index + 1 } : null;
-    }
+    if (fence.test(line) || length > 32_000) break;
+    // History can escape tag delimiters and use Markdown hard breaks on entire lines.
+    source.push(line.replace(/(?<!\\)\\[ \t]*$/, '').replace(/\\([<>])/g, '$1'));
   }
-  return null;
+  const rendered = renderLayoutTree(source.join('\n'), renderInline);
+  return rendered && { html: rendered.html, index: start + rendered.lines };
 }
 
-function renderCardTree(source, renderInline) {
+function renderLayoutTree(source, renderInline) {
   const stack = [];
-  const leaf = new Set(['caption', 'title', 'text']);
-  const tagPattern = /<(\/?)([a-z-]+)((?:\s+[A-Za-z]+=(?:"[^"<>\n]*"|\{(?:\d+|true|false)\}))*)\s*(\/?)>/g;
   let end = 0;
   let result = '';
-  for (const match of source.matchAll(tagPattern)) {
-    const [, closing, tag, rawProps, selfClosing] = match;
+  for (const match of source.matchAll(layoutToken)) {
+    const [, svg, closing, tag, rawProps, selfClosing] = match;
     const between = source.slice(end, match.index).trim();
     end = match.index + match[0].length;
-    if (!Object.hasOwn(cardTags, tag)) return '';
     const parent = stack.at(-1);
-    if (between && (!leaf.has(parent?.tag) || between.includes('<'))) return '';
+    if (svg) {
+      if (parent?.tag !== 'box' || between) return null;
+      const image = renderLayoutSvg(svg);
+      if (!image) return null;
+      result += image;
+      continue;
+    }
+    if (!Object.hasOwn(layoutTags, tag)) return null;
+    if (between && (!inlineLayoutText.has(parent?.tag) || between.includes('<'))) return null;
     if (between) result += renderInline(between);
     if (closing) {
-      if (parent?.tag !== tag || rawProps || selfClosing) return '';
-      result += `</${stack.pop().element}>`;
-      if (!stack.length) return source.slice(end).trim() ? '' : result;
+      if (parent?.tag !== tag || rawProps || selfClosing) return null;
+      result += '</' + stack.pop().element + '>';
+      if (!stack.length) {
+        const lineEnd = source.indexOf('\n', end);
+        if (source.slice(end, lineEnd < 0 ? undefined : lineEnd).trim()) return null;
+        return { html: result, lines: source.slice(0, end).split('\n').length };
+      }
       continue;
     }
-    if (parent ? !cardTags[parent.tag].includes(tag) : tag !== 'card') return '';
-    const props = Object.fromEntries([...rawProps.matchAll(/([A-Za-z]+)=(?:"([^"<>\n]*)"|\{(\d+|true|false)\})/g)]
-      .map(([, key, quoted, literal]) => [key, quoted ?? literal]));
-    if (tag === 'divider' || tag === 'icon') {
-      if (!selfClosing) return '';
+    if (parent ? !layoutTags[parent.tag].includes(tag) : !['card', 'grid', 'box'].includes(tag)) return null;
+    const props = layoutProps(rawProps);
+    if (['divider', 'icon', 'spacer'].includes(tag)) {
+      if (!selfClosing) return null;
       if (tag === 'divider') result += '<hr>';
+      else if (tag === 'spacer') result += '<span class="card-spacer" aria-hidden="true"></span>';
       else if (props.name === 'check-circle-filled') result += '<span class="card-check" aria-hidden="true">✓</span>';
+      else if (props.name === 'arrow-down') result += '<span class="card-arrow" aria-hidden="true">↓</span>';
       continue;
     }
-    if (selfClosing) return '';
+    if (selfClosing && tag !== 'box') return null;
     const element = ({ card: 'section', caption: 'small', title: 'strong', text: 'span' })[tag] || 'div';
-    const classes = [tag === 'card' ? 'assistant-card' : `card-${tag}`];
-    if (tag === 'grid' && /^[1-4]$/.test(props.columns || '')) classes.push(`card-columns-${props.columns}`);
-    if (tag === 'title' && props.size === '2xl') classes.push('card-title-large');
-    if (tag === 'title' && props.tabularNums === 'true') classes.push('card-tabular');
-    if (leaf.has(tag) && props.color === 'success') classes.push('card-success');
-    result += `<${element} class="${classes.join(' ')}">`;
-    stack.push({ tag, element });
+    result += '<' + element + ' class="' + layoutClasses(tag, props).join(' ') + '"' + layoutStyle(tag, props) + '>';
+    if (selfClosing) result += '</' + element + '>';
+    else stack.push({ tag, element });
   }
-  return '';
+  return null;
 }
 
 function renderList(lines, index, options, depth) {
@@ -203,13 +292,13 @@ export function renderMarkdown(value, options = {}, depth = 0) {
   let i = 0;
   const lineToHtml = source => inline(source, options);
   const boundary = index => !lines[index]?.trim() || fence.test(lines[index]) || heading.test(lines[index])
-    || rule.test(lines[index]) || cardStart.test(lines[index]) || displayMathOpen.test(lines[index]) || isListStart(lines[index]) || /^\s*>/.test(lines[index])
+    || rule.test(lines[index]) || layoutStart.test(lines[index]) || displayMathOpen.test(lines[index]) || isListStart(lines[index]) || /^\s*>/.test(lines[index])
     || isTable(lines[index], lines[index + 1]);
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
-    const card = cardStart.test(line) && renderAssistantCard(lines, i, lineToHtml);
-    if (card) { blocks.push(card.html); i = card.index; continue; }
+    const layout = layoutStart.test(line) && renderAssistantLayout(lines, i, lineToHtml);
+    if (layout) { blocks.push(layout.html); i = layout.index; continue; }
     const opening = line.match(fence);
     if (opening) {
       const code = [];

@@ -323,6 +323,104 @@ test('stored ChatGPT card markup renders a safe grid outside code blocks', async
   assert.doesNotMatch(renderMarkdown('<card><grid columns={2}>'), /<section\b/);
 });
 
+test('stored progress cards render row counts and clipped fractional bars', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const source = String.raw`\<card gap={3}>\
+\<row align="center">\
+\<text weight="medium">Продолжение управления строем\</text>\
+\<spacer/>\
+**23/26**\
+\</row>\
+\<box height={3} radius="full" background="surface-tertiary" clip={true}>\
+\<box height={3} width="88.46%" background="#16a34a" radius="full"/>\
+\</box>\
+\<row align="center">\
+\<text weight="medium">Переход к индивидуальному движению\</text>\
+\<spacer/>\
+**3/26**\
+\</row>\
+\<box height={3} radius="full" background="surface-tertiary" clip={true}>\
+\<box height={3} width="11.54%" background="#d97706" radius="full"/>\
+\</box>\
+\</card>`;
+  const html = renderMarkdown(source + '\nFollowing paragraph.');
+  assert.match(html, /^<section class="assistant-card">/);
+  assert.match(html, /card-spacer[^>]*><\/span><strong>23\/26<\/strong>/);
+  assert.match(html, /card-spacer[^>]*><\/span><strong>3\/26<\/strong>/);
+  assert.equal((html.match(/card-box-clip/g) || []).length, 2);
+  assert.match(html, /width:88\.46%;background:#16a34a/);
+  assert.match(html, /width:11\.54%;background:#d97706/);
+  assert.match(html, /<\/section>\n<p>Following paragraph\.<\/p>$/);
+  assert.doesNotMatch(html, /&lt;|\\/);
+  assert.doesNotMatch(renderMarkdown('<card><box width="999%" background="red;position:fixed"/></card>'), /style=/);
+});
+
+test('Markdown table cells render safe inline text styling from stored history', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const source = String.raw`| Progress | Next |
+| --- | --- |
+| \<text color="success">25/25\</text> | **Done** |`;
+  assert.match(renderMarkdown(source), /<td><span class="card-text card-success">25\/25<\/span><\/td><td><strong>Done<\/strong><\/td>/);
+  assert.match(renderMarkdown('<text color="success">**25/25**</text>'), /<span class="card-text card-success"><strong>25\/25<\/strong><\/span>/);
+  assert.doesNotMatch(renderMarkdown('`<text color="success">25/25</text>`'), /<span/);
+  assert.doesNotMatch(renderMarkdown('<text color="success" onclick="alert(1)">25/25</text>'), /onclick=/);
+});
+
+test('a top-level history grid renders its nested cards in source order', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const source = [
+    '<grid columns={2} gap={3}>',
+    ...[['Новые сценарии', '26'], ['Снимки состояния', '1 243'],
+      ['Кадры управления строем после удаления юнитов', '225'], ['Проверенные обращения к позициям в строю', '596']]
+      .flatMap(([caption, count]) => ['<grid-item>', '<card gap={1}>', '<caption>' + caption + '</caption>',
+        '<title size="2xl" tabularNums={true}>' + count + '</title>', '</card>', '</grid-item>']),
+    '</grid>',
+  ];
+  const escaped = source.map((line, index) => line.replaceAll('<', '\\<') + (index < source.length - 1 ? '\\' : '')).join('\n');
+  const html = renderMarkdown(escaped);
+  assert.equal(html, renderMarkdown(source.join('\n')));
+  assert.match(html, /^<div class="card-grid card-columns-2">/);
+  assert.equal((html.match(/<div class="card-grid-item"><section class="assistant-card"/g) || []).length, 4);
+  assert.deepEqual([...html.matchAll(/<strong class="card-title card-title-large card-tabular">([^<]+)<\/strong>/g)]
+    .map(match => match[1]), ['26', '1 243', '225', '596']);
+  assert.match(renderMarkdown(['~~~jsx', ...source, '~~~'].join('\n')), /^<pre><code>&lt;grid/);
+});
+
+test('stored diagram boxes render nested steps and keep SVG in the image context', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const source = [
+    '<box border radius="xl" padding={3} gap={1} align="center">',
+    '<box border radius="md" width="100%"><caption textAlign="center">Ready</caption></box>',
+    '<icon name="arrow-down" color="secondary"/>',
+    '<box border radius="lg"><text weight="medium">Complete</text></box>',
+    '</box>',
+    '<box border padding={3}>',
+    '<svg viewBox="0 0 12 12" onload="alert(1)">',
+    '{#each [0,1] as r}',
+    '{#each [0,1] as c}',
+    '<circle cx={2+c*5} cy={3+r*5} r="1" strokeWidth="2"/>',
+    '{/each}',
+    '{/each}',
+    '</svg>',
+    '<caption>Diagram</caption>',
+    '</box>',
+  ].map(line => line.replaceAll('<', '\\<') + '\\').join('\n');
+  const html = renderMarkdown(source);
+  assert.match(html, /^<div class="card-box card-box-border card-box-centered card-box-radius-xl" style="gap:4px;padding:12px">/);
+  assert.match(html, /<small class="card-caption card-text-centered">Ready<\/small>/);
+  assert.match(html, /<span class="card-arrow" aria-hidden="true">↓<\/span>/);
+  assert.match(html, /<span class="card-text card-text-medium">Complete<\/span>/);
+  const image = html.match(/<img class="inline-media" src="data:image\/svg\+xml;charset=utf-8,([^"]+)"/);
+  assert.ok(image);
+  const svg = decodeURIComponent(image[1]);
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.equal((svg.match(/<circle /g) || []).length, 4);
+  assert.match(svg, /<circle cx="7" cy="8" r="1" stroke-width="2"\/>/);
+  assert.doesNotMatch(svg, /\{#each/);
+  assert.match(html, /<small class="card-caption">Diagram<\/small>/);
+  assert.doesNotMatch(html, /<svg\b|onload=|&lt;box/);
+});
+
 test('chat bubbles display encoded SVG and raster images without enabling raw document media', async () => {
   const { renderMarkdown, renderPlainTextWithImages } = await import('../tools/codex-chat-ui/markdown.js');
   const svg = 'data:image/svg+xml;charset=utf-8,%3Csvg%20style%3D%22color%3Argb(13%2C13%2C13)%22%2F%3E';
