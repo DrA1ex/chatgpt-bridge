@@ -134,7 +134,8 @@ export class LoopCheckpoints {
       } finally { await opened.close(); }
     } catch (error) {
       signal?.throwIfAborted();
-      return { state: 'invalid', message: `Checkpoint could not be verified: ${error.message}`, file: selected, code: error.code };
+      return { state: 'invalid', message: `Checkpoint could not be verified: ${error.message}`, file: selected, code: error.code,
+        ...(error.extra?.rateLimit ? { rateLimit: error.extra.rateLimit } : {}) };
     }
   }
 

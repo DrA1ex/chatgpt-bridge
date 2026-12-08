@@ -47,6 +47,13 @@
       throw new TypeError('ChatGptArtifactTransfer requires isCurrentPageNavigationUrl(deps)');
     }
 
+    function checkFileRateLimit(rateLimit) {
+      if (!rateLimit) return;
+      throw Object.assign(new Error(`ChatGPT paused file downloads. Retry after ${new Date(rateLimit.retryAt).toISOString()}.`), {
+        code: 'CHATGPT_RATE_LIMIT', evidence: { rateLimit },
+      });
+    }
+
     async function handleArtifactFetch(payload) {
       const artifact = { ...(payload.artifact || {}) };
       if (globalThis.ChatGptArtifactImage.isImageArtifact(artifact)) artifact.kind = 'image';
@@ -64,6 +71,7 @@
             : await reconciliation.readGeneratedFile(messageId, artifact.name, {
               history: { conversationId: sessionId, reference: artifact.url }, signal,
             });
+          checkFileRateLimit(resolved.rateLimit);
           if (resolved.status !== 'available') {
             throw new Error(`ChatGPT could not provide this file (${resolved.reason || resolved.status})`);
           }
@@ -137,9 +145,12 @@
           });
         }
       } catch (err) {
-        if (artifact.kind === 'image') err = Object.assign(new Error('Generated image materialization failed'), { code: err.code || 'ARTIFACT_MATERIALIZATION_FAILED' });
+        if (artifact.kind === 'image' && err.code !== 'CHATGPT_RATE_LIMIT') {
+          err = Object.assign(new Error('Generated image materialization failed'), { code: err.code || 'ARTIFACT_MATERIALIZATION_FAILED' });
+        }
         diagnostic('artifact.fetch.failed', { artifactId: artifact.id || '', name: artifact.name || '', message: err.message || String(err) });
-        send({ type: 'command.error', commandId, code: err.code || 'ARTIFACT_MATERIALIZATION_FAILED', message: err.message || String(err) });
+        send({ type: 'command.error', commandId, code: err.code || 'ARTIFACT_MATERIALIZATION_FAILED', message: err.message || String(err),
+          ...(err.evidence?.rateLimit ? { evidence: { rateLimit: err.evidence.rateLimit } } : {}) });
       }
     }
   
@@ -326,10 +337,12 @@
           const generated = messageId && await globalThis.ChatGptConversationReconciliation?.readGeneratedFile(
             messageId, artifact.name || artifact.fileName, { signal },
           );
+          checkFileRateLimit(generated?.rateLimit);
           if (generated) diagnostic('artifact.interpreter_file.lookup', { artifactId: artifact.id, status: generated.status, reason: generated.reason });
           if (generated?.fileReferenced) {
             if (generated.status !== 'available') throw new Error(`ChatGPT could not provide this generated file (${generated.reason})`);
-            return { ...await fetchArtifactData(generated.url, artifact, signal), captureSource: 'chatgpt-interpreter-file' };
+            const data = await fetchArtifactData(generated.url, artifact, signal, { verifiedChatGptUrl: true });
+            return { ...data, captureSource: 'chatgpt-interpreter-file' };
           }
           if (materializationControl.cancelled) throw new Error('Artifact command cancelled');
         }
@@ -775,7 +788,7 @@
       send({ type: 'artifact.data.done', commandId, artifactId: artifact.id, name, mime, filePath, size: download.size || 0, totalChunks: 0, encodedSize: 0, captureSource: download.captureSource || 'chrome-downloads', ...browserDownloadIdentity });
     }
   
-    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false } = {}) {
+    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false, verifiedChatGptUrl = false } = {}) {
       if (url.startsWith('data:')) {
         const match = url.match(/^data:([^;,]+)?;base64,(.+)$/);
         if (!match) throw new Error('Unsupported data URL artifact');
@@ -789,6 +802,9 @@
           ...(sameOrigin ? { mode: 'same-origin', redirect: 'error' } : {}),
         });
         diagnostic?.('artifact.retrieval.response', { artifactId: artifact.id, context: 'content', status: response.status });
+        if (response.status === 429 && (sameOrigin || (verifiedChatGptUrl && !response.redirected))) {
+          checkFileRateLimit(globalThis.ChatGptConversationReconciliation.recordRateLimit(response));
+        }
         if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
         const buffer = await response.arrayBuffer();
         const mime = response.headers.get('content-type') || artifact.mime || 'application/octet-stream';
@@ -805,7 +821,7 @@
         const name = filenameFromContentDisposition(contentDisposition) || artifact.name || guessNameFromUrl(url) || 'artifact';
         return { name, mime, contentBase64: validateArtifactBuffer(buffer, { ...artifact, name, mime }, url) };
       } catch (fetchErr) {
-        if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID') throw fetchErr;
+        if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID' || fetchErr.code === 'CHATGPT_RATE_LIMIT') throw fetchErr;
         if (sameOrigin || typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch artifact: ${fetchErr.message || fetchErr}`);
         return await gmFetchArtifact(url, artifact, fetchErr);
       }

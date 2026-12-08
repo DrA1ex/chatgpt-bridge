@@ -1,3 +1,5 @@
+import { browserRateNoticeText } from './ui-core.js';
+
 const outcomes = {
   running: 'Running', completed: 'Task completed', blocked: 'Unable to continue', limit: 'Turn limit reached',
   stopped: 'Stopped', failed: 'Failed', interrupted: 'Interrupted',
@@ -32,7 +34,8 @@ export function checkpointSummary(result) {
   if (!result) return '';
   const state = { none: 'No match', ambiguous: 'Ambiguous', matched: 'Matched', invalid: 'Verification failed' }[result.state] || result.state;
   const names = result.file ? [fileDescription(result.file)] : (result.candidates || []).map(candidate => candidate.name);
-  return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, result.message].filter(Boolean).join('\n');
+  const message = result.rateLimit ? browserRateNoticeText(result.rateLimit) : result.message;
+  return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, message].filter(Boolean).join('\n');
 }
 
 function fileDescription(file) {

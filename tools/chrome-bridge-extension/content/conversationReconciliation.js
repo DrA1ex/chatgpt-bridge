@@ -5,13 +5,13 @@
   const DEFAULT_RATE_LIMIT_DELAY_MS = 30_000;
   let recordRetryAt = 0;
 
-  function recordRateLimit(response, now) {
-    if (response.status !== 429) return false;
+  function recordRateLimit(response, now = Date.now()) {
+    if (response.status !== 429) return null;
     const header = text(response.headers?.get('Retry-After')).trim();
     const estimate = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
     const retryAt = Number.isFinite(estimate) && estimate <= 8.64e15 ? Math.max(now + 1000, estimate) : now + DEFAULT_RATE_LIMIT_DELAY_MS;
     recordRetryAt = Math.max(recordRetryAt, retryAt);
-    return true;
+    return { source: 'chatgpt', retryAt: recordRetryAt };
   }
   const completedAssistant = message => message?.author?.role === 'assistant'
     && message.status === 'finished_successfully' && message.end_turn === true
@@ -291,7 +291,7 @@
     return uploadId(file);
   }
 
-  async function resolveFileDownload(expected, reference, page, fetchImpl, options) {
+  async function resolveFileDownload(expected, reference, page, fetchImpl, options, now) {
     const uploaded = Number.isInteger(expected.attachmentIndex);
     const endpoint = uploaded
       ? new URL(`/backend-api/files/download/${encodeURIComponent(reference)}`, page.origin)
@@ -304,7 +304,10 @@
       endpoint.searchParams.set('sandbox_path', reference);
     }
     const response = await fetchImpl(endpoint.href, options);
-    if (!response.ok) return { status: 'unavailable', reason: `http_${response.status}` };
+    if (!response.ok) {
+      const rateLimit = recordRateLimit(response, now());
+      return { status: 'unavailable', reason: `http_${response.status}`, ...(rateLimit ? { rateLimit } : {}) };
+    }
     const payload = await response.json();
     let download;
     try { download = new URL(text(payload?.download_url), page.origin); } catch { return { status: 'unavailable', reason: 'unsupported_download' }; }
@@ -409,11 +412,11 @@
         const reference = uploaded ? uploadedFileId(record, expected) : generatedFilePath(record, expected);
         if (!reference) return { status: 'not_referenced' };
         fileReferenced = true;
-        let result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions);
+        let result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now);
         if (authenticatedOptions === options && ['http_401', 'http_403', 'http_404'].includes(result.reason)) {
           const authenticated = await authenticate();
           if (recordRetryAt > now()) return unavailable('http_429');
-          if (authenticated) result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions);
+          if (authenticated) result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now);
         }
         if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
         return { ...result, fileReferenced };
@@ -441,6 +444,6 @@
   }
 
   globalThis.ChatGptConversationReconciliation = Object.freeze({
-    createResult, reconcile, read, readHistory, projectHistory, readGeneratedFile, readUploadedFile,
+    createResult, reconcile, read, readHistory, projectHistory, readGeneratedFile, readUploadedFile, recordRateLimit,
   });
 })();

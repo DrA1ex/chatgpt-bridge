@@ -434,6 +434,10 @@ test('checkpoint feedback exposes absence, ambiguity, integrity and the selected
   assert.match(checkpointSummary({ state: 'ambiguous', candidates: [{ name: 'one.zip' }, { name: 'two.zip' }] }), /Ambiguous · one.zip, two.zip/);
   assert.match(checkpointSummary({ state: 'matched', file: { name: 'snapshot.zip', size: 12, sha256: 'digest' } }), /snapshot.zip · 12 bytes · SHA-256 digest/);
   assert.match(checkpointSummary({ state: 'invalid' }), /^Verification failed$/);
+  assert.match(checkpointSummary({ state: 'invalid', file: { name: 'snapshot.zip' }, rateLimit: {
+    source: 'chatgpt', category: 'read', operation: 'artifact.history.read', retryAt: Date.now(),
+    second: { count: 1, limit: 8 }, minute: { count: 4, limit: 120 }, recommendation: 'Stagger file selection.',
+  } }), /snapshot\.zip\nChatGPT throttled browser reads .*1\/8 in 1s, 4\/120 in 60s.*Retry after .*Stagger file selection/);
 });
 
 test('rate budget messages distinguish Bridge counters from ChatGPT throttle hints', () => {

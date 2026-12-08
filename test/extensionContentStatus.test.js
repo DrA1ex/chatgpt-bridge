@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EXTENSION_COMPATIBILITY } from '../src/extensionCompatibility.js';
+import { EXTENSION_COMPATIBILITY, evaluateExtensionCompatibility } from '../src/extensionCompatibility.js';
 
 const CONTENT_RUNTIME_FILES = [
   'tools/chrome-bridge-extension/content.js',
@@ -67,12 +67,13 @@ test('background service worker emits a boot diagnostic with version and epoch',
   assert.match(source, /epoch=\$\{backgroundEpoch\}/);
 });
 
-test('extension manifest and content runtime expose the breaking-release versions', async () => {
+test('the packaged extension and content runtime satisfy the compatibility policy', async () => {
   const manifest = JSON.parse(await fs.readFile(path.resolve('tools/chrome-bridge-extension/manifest.json'), 'utf8'));
   const source = await readContentRuntimeSource();
   const declaredVersion = source.match(/const CONTENT_SCRIPT_VERSION = '([^']+)'/)?.[1] || '';
   assert.equal(manifest.version, EXTENSION_COMPATIBILITY.recommendedExtensionVersion);
-  assert.equal(declaredVersion, EXTENSION_COMPATIBILITY.minContentVersion);
+  assert.equal(evaluateExtensionCompatibility({ runtime: 'extension', extensionVersion: manifest.version,
+    extensionProtocolVersion: EXTENSION_COMPATIBILITY.protocolVersion, clientVersion: declaredVersion }).compatible, true);
   assert.match(source, /globalThis\[INSTANCE_KEY\] = \{ version: CONTENT_SCRIPT_VERSION/);
 });
 

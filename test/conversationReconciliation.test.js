@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import '../tools/chrome-bridge-extension/content/conversationReconciliation.js';
 import { BridgeOperations } from '../src/bridge/coordinator/bridgeOperations.js';
+import { BridgeCommandRegistry } from '../src/bridge/coordinator/bridgeCommandRegistry.js';
+import { BrowserOperationLimiter } from '../src/bridge/browserOperationLimiter.js';
 
 const { reconcile, read } = globalThis.ChatGptConversationReconciliation;
 const expected = { conversationId: 'conversation', userMessageId: 'user', assistantMessageId: 'assistant' };
@@ -473,6 +475,70 @@ test('history recovery on 429 uses the visible chat and skips scrolling', async 
     assert.equal(history.messages[0].text, 'Question');
   }
   assert.equal(sent.length, 2);
+});
+
+test('artifact lookups and transfers preserve ChatGPT Retry-After across browser tabs', async t => {
+  const root = 'tools/chrome-bridge-extension';
+  const scriptPaths = ['shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];
+  const scripts = await Promise.all(scriptPaths.map(file => fs.readFile(`${root}/${file}`, 'utf8')));
+  const chat = record();
+  chat.mapping['assistant-node'].message.content.parts = ['[Checkpoint](sandbox:/mnt/data/checkpoint.zip)'];
+  const responses = [
+    () => Response.json(chat),
+    () => Response.json({ download_url: 'https://chatgpt.com/backend-api/estuary/content?fn=checkpoint.zip' }),
+  ];
+  for (const [phase, requestsBeforeThrottle] of [['record', 0], ['signed link', 1], ['file bytes', 2]]) {
+    await t.test(phase, async () => {
+      const retryAt = Math.ceil((Date.now() + 45_000) / 1000) * 1000;
+      const header = new Date(retryAt).toUTCString();
+      const fetches = [];
+      const sandbox = vm.createContext({ location: new URL(url), URL, AbortController, setTimeout, clearTimeout,
+        fetch: async target => {
+          fetches.push(target);
+          if (fetches.length <= requestsBeforeThrottle) return responses[fetches.length - 1]();
+          assert.equal(fetches.length, requestsBeforeThrottle + 1);
+          return new Response('', { status: 429, headers: { 'Retry-After': header } });
+        },
+      });
+      for (const script of scripts) vm.runInContext(script, sandbox);
+      const limiter = new BrowserOperationLimiter({ limits: {
+        read: { perSecond: 8, perMinute: 120 }, write: { perSecond: 2, perMinute: 30 }, maxWaitMs: 1_000,
+      } });
+      const sent = [];
+      const registry = new BridgeCommandRegistry({ limiter, hub: {
+        sendToClientWithDelivery(clientId, payload) {
+          sent.push(clientId);
+          setImmediate(() => void transfer.handleArtifactFetch(payload));
+          return { client: { id: clientId }, delivered: Promise.resolve() };
+        },
+      } });
+      const transfer = sandbox.ChatGptArtifactTransfer.createArtifactTransfer({
+        isBrowserOnlyArtifactUrl: () => false, isCurrentPageNavigationUrl: () => false,
+        diagnostic() {},
+        EXTENSION_API: { httpRequest: () => assert.fail('Throttle must end this attempt') },
+        send: body => registry.handleResponse('tab-a', body),
+      });
+      const artifact = { id: 'fixture-file', kind: 'file', name: 'checkpoint.zip', url: 'sandbox:/mnt/data/checkpoint.zip',
+        historySource: { sessionId: 'conversation', messageId: 'assistant' } };
+      for (const sourceClientId of ['tab-a', 'tab-b']) {
+        await assert.rejects(registry.send('artifact.history.read', { artifact }, { sourceClientId }), error => {
+          assert.equal(error.code, 'CHATGPT_RATE_LIMIT');
+          assert.equal(error.statusCode, 429);
+          assert.equal(error.extra.rateLimit.retryAt, retryAt);
+          assert.equal(error.extra.rateLimit.operation, 'artifact.history.read');
+          assert.equal(error.extra.rateLimit.category, 'read');
+          assert.equal(error.extra.rateLimit.second.count, 1);
+          return true;
+        });
+      }
+      const history = await sandbox.ChatGptConversationReconciliation.readHistory('conversation');
+      assert.equal(history.stage, 'rate_limit_backoff');
+      assert.equal(history.rateLimit.retryAt, retryAt);
+      assert.deepEqual(sent, ['tab-a']);
+      assert.equal(fetches.length, requestsBeforeThrottle + 1);
+      registry.close();
+    });
+  }
 });
 
 test('history recovery accepts a generating chat and falls back to its visible messages on 404', async () => {
