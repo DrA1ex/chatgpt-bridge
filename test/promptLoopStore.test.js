@@ -34,7 +34,7 @@ test('restart preserves the pending rollover and blocks any automatic replay', a
     startKey: 'same-operation', status: 'running', startedAt: 123, phase: 'opening_tab',
     turnId: 'first', chats: [{ threadId: 'original', sessionId: 'previous-chat' }],
     pendingRollover: { launchToken: 'bridge-loop-12345678', fromSessionId: 'previous-chat', task: 'Private opener' },
-    params: { message: 'Private prompt' } });
+    params: { message: 'Private prompt', token: 'test-transport-credential' } });
   const manager = new EventEmitter();
   manager.getTurn = async id => ({ id });
   manager.startTurn = () => assert.fail('restored run must not dispatch');
@@ -46,4 +46,6 @@ test('restart preserves the pending rollover and blocks any automatic replay', a
   assert.equal(run.pendingRollover.task, undefined);
   assert.equal(run.params, undefined);
   assert.equal((await controller.start({ idempotencyKey: 'same-operation' })).turn.id, 'first');
+  await assert.rejects(controller.start({ idempotencyKey: 'same-operation', threadId: 'other' }), /different start/);
+  assert.equal((await store.loadRuns())[0].params.token, undefined);
 });

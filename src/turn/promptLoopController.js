@@ -11,6 +11,12 @@ const TERMINAL_EVENTS = new Set([...TERMINAL].map(status => 'turn/' + status));
 const concreteSession = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) && value !== 'new';
 const continuation = 'Continue the original task using the plan and results already recorded in this conversation.';
 
+function turnOptions(params, message, keepAttachmentIds) {
+  const { cwd, model, effort, reasoning_effort, autoOpenTab, project, output, outputFormat, metadata } = params;
+  return { message, cwd, model, effort, reasoning_effort, autoOpenTab, project, output, outputFormat, metadata,
+    ...(keepAttachmentIds ? { attachments: params.attachments || params.fileIds } : {}) };
+}
+
 function runRecord(loop) {
   const { timer, abort, deadlineTimer, checking, ...record } = loop;
   return structuredClone(record);
@@ -50,12 +56,16 @@ export class PromptLoopController {
 
   async #restore() {
     for (const loop of await this.store.loadRuns()) {
-      if (loop.status === 'running') {
+      const hadTransportFields = loop.params && ['token', 'apiToken', 'api_token'].some(key => Object.hasOwn(loop.params, key));
+      if (hadTransportFields) loop.params = turnOptions(loop.params, loop.params.message, !this.files);
+      const interrupted = loop.status === 'running';
+      if (interrupted) {
         loop.status = 'interrupted';
         loop.reason = 'Bridge restarted. A pending browser action may require inspection.';
         loop.nextIterationAt = 0;
-        await this.store.saveRun(loop);
+        loop.finishedAt = Date.now();
       }
+      if (interrupted || hadTransportFields) await this.store.saveRun(loop);
       this.#loops.set(loop.id, loop);
     }
   }
@@ -158,7 +168,15 @@ export class PromptLoopController {
       const startKey = String(params.idempotencyKey || '');
       if (startKey) {
         const existing = [...this.#loops.values()].find(loop => loop.startKey === startKey);
-        if (existing) return { loop: publicLoop(existing), turn: existing.turnId ? await this.turnManager.getTurn(existing.turnId) : null };
+        if (existing) {
+          const threadId = params.threadId || params.thread_id;
+          if ((threadId && threadId !== existing.threadId)
+            || (typeof params.message === 'string' && params.message.trim() !== existing.params?.message)) {
+            throw new Error('Loop idempotency key already belongs to a different start');
+          }
+          const turnId = existing.pendingTurnId || existing.turnId;
+          return { loop: publicLoop(existing), turn: turnId ? await this.turnManager.getTurn(turnId) : null };
+        }
       }
       const prompt = String(params.message || '').trim();
       if (!prompt) throw new Error('Loop prompt is empty');
@@ -191,7 +209,7 @@ export class PromptLoopController {
         errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
         checkpoints: [], checkpointDigests: [], chats: [{ threadId: thread.id, sessionId }],
         attachments, abort: new AbortController(),
-        params: structuredClone({ ...params, message: prompt }),
+        params: structuredClone(turnOptions(params, prompt, !this.files)),
       };
       this.#loops.set(loop.id, loop);
       loop.deadlineAt = loopDeadline(policy, startedAt);
@@ -214,7 +232,7 @@ export class PromptLoopController {
   }
 
   #initialAttempt(loop) {
-    return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : (loop.params.attachments || loop.params.fileIds), project: loop.params.project };
+    return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : loop.params.attachments, project: loop.params.project };
   }
 
   async #submit(loop, attempt = { task: continuation, attachments: [], project: null }) {
