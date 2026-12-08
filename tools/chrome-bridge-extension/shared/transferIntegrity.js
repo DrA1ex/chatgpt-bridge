@@ -30,5 +30,5 @@
     if (bytes.byteLength !== metadata.size) fail('raw size mismatch');
     if (await sha256(bytes) !== metadata.sha256) fail('SHA-256 mismatch');
   }
-  globalThis.ChatGptTransferIntegrity = Object.freeze({ validate, describe, sha256, verifyBytes, fail });
+  globalThis.ChatGptTransferIntegrity = Object.freeze({ MAX_RAW_SIZE, validate, describe, sha256, verifyBytes, fail });
 })();

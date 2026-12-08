@@ -162,6 +162,11 @@ test('tab queue preserves per-source order while reserving control capacity', as
   unblock();
   await Promise.all([running, request, release]);
   assert.deepEqual(order, ['request', 'release']);
+  assert.equal(queue.metrics(77).highWater, 3);
+  assert.equal(queue.metrics(77).rejected, 1);
+  queue.clear(77);
+  assert.equal(queue.metrics(77).highWater, 0);
+  assert.equal(queue.metrics(77).rejected, 0);
 });
 
 test('production hard cut contains no classifier, record reporter, legacy executor protocol, or lifecycle shadow mutation', async () => {

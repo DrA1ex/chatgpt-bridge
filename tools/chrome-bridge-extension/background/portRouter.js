@@ -359,7 +359,14 @@ export function installBackgroundPortRouter(deps) {
           if (message.type === 'bridge.payload') {
             const state = deps.connections.get(port);
             if (!state) throw new Error('Extension transport is not connected');
+            if (message.requestId && (!state.protocolReady || state.ws?.readyState !== WebSocket.OPEN)) {
+              throw new Error('Bridge disconnected during artifact transfer');
+            }
             await handlePayload(deps, port, state, message.payload || {});
+            if (message.requestId) {
+              if (state.ws?.readyState !== WebSocket.OPEN) throw new Error('Bridge disconnected during artifact transfer');
+              reply(deps.post, port, message.requestId, null);
+            }
             return;
           }
           if (message.type === 'bridge.effect.begin' || message.type === 'bridge.effect.settle'

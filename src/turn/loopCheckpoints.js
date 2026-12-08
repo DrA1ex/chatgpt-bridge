@@ -14,10 +14,12 @@ function matchesName(policy) {
     if (!safeName(policy.filename)) throw new Error('Choose a single safe checkpoint filename');
     return name => name === policy.filename;
   }
-  if (policy.selector !== 'glob' || typeof policy.filename !== 'string'
-    || !globPattern.test(policy.filename) || policy.filename.length > 180) throw new Error('Invalid checkpoint filename glob');
+  if (policy.selector !== 'glob' || typeof policy.filename !== 'string') throw new Error('Invalid checkpoint filename glob');
+  // Pasted Markdown can carry escapes and invisible separators around the glob.
+  const filename = policy.filename.replace(/^[\s\u200b\u2060]+|[\s\u200b\u2060]+$/gu, '').replace(/\\([*?_])/g, '$1');
+  if (!globPattern.test(filename) || filename.length > 180) throw new Error('Invalid checkpoint filename glob');
   // Match a basename using only * and ?. Keep regex metacharacters literal.
-  const pattern = policy.filename.replace(/\*+/g, '*');
+  const pattern = filename.replace(/\*+/g, '*');
   const tokens = [...pattern];
   return name => {
     const chars = [...name];

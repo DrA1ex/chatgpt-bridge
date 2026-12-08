@@ -347,11 +347,11 @@ export class BridgeOperations {
       throw new Error('ChatGPT returned a different file size');
     }
     if (response.filePath) return await this.#storeArtifactPath(artifactId, artifact, response, sourceClientId);
-    const emptyUpload = uploaded && artifact.size === 0 && response.contentBase64 === '';
-    if (!response.contentBase64 && !emptyUpload) throw new Error(`Artifact did not return downloadable content or file path: ${artifactId}`);
+    const bytes = response.bytes ?? (typeof response.contentBase64 === 'string' ? Buffer.from(response.contentBase64, 'base64') : null);
+    const emptyUpload = uploaded && artifact.size === 0 && bytes?.length === 0;
+    if (!bytes?.length && !emptyUpload) throw new Error(`Artifact did not return downloadable content or file path: ${artifactId}`);
 
     if (!this.#fileStore) {
-      const bytes = Buffer.from(response.contentBase64, 'base64');
       const file = { ...artifact, name: response.name || artifact.name,
         mime: isImageArtifact(artifact) ? artifact.mime : response.mime || artifact.mime };
       const normalized = uploaded ? file : normalizeImageArtifact(bytes, file);
@@ -362,7 +362,7 @@ export class BridgeOperations {
         size: bytes.length,
         name: normalized.name || artifactId,
         mime: normalized.mime || 'application/octet-stream',
-        contentBase64: response.contentBase64,
+        contentBase64: response.contentBase64 ?? bytes.toString('base64'),
       };
     }
 
@@ -370,7 +370,7 @@ export class BridgeOperations {
       artifactId,
       name: response.name || artifact.name || artifactId,
       mime: response.mime || artifact.mime || 'application/octet-stream',
-      contentBase64: response.contentBase64,
+      bytes,
       source: { url: artifact.url || artifact.src || artifact.downloadUrl || '', requestId: artifact.requestId || '', captureSource: response.captureSource || 'direct-fetch' },
       metadata: artifact,
     });
@@ -390,7 +390,7 @@ export class BridgeOperations {
     const normalized = normalizeImageArtifact(bytes, { ...artifact, kind: 'image', name: stored.name });
     if (stored.mime === normalized.mime && stored.name === normalized.name) return stored;
     return await this.#fileStore.putArtifact({ artifactId: stored.id, name: normalized.name,
-      mime: normalized.mime, contentBase64: bytes.toString('base64'), source: stored.source,
+      mime: normalized.mime, bytes, source: stored.source,
       metadata: { ...stored.metadata, ...artifact, kind: 'image' } });
   }
 

@@ -19,10 +19,21 @@ test('binary and Unicode layout payloads validate bytes independently of encoded
   const { bytes, content, meta, chunks } = fixture();
   const accumulator = new TransferAccumulator(meta, 'base64');
   for (const chunk of chunks) accumulator.append(chunk, chunk.contentBase64);
-  assert.equal(accumulator.finish(meta), content);
-  assert.equal(receiveInlineTransfer(describeTransfer(bytes), content, 'base64'), content);
+  assert.deepEqual(accumulator.finish(meta), bytes);
+  assert.deepEqual(receiveInlineTransfer(describeTransfer(bytes), content, 'base64'), bytes);
   const html = '<html>💡Привет</html>';
   assert.equal(receiveInlineTransfer(describeTransfer(Buffer.from(html), html.length, 1, 'utf8'), html, 'utf8'), html);
+});
+
+test('artifact bytes survive legacy chunk boundaries inside base64 quartets', () => {
+  const bytes = Buffer.from('archive');
+  const encoded = bytes.toString('base64');
+  const metadata = describeTransfer(bytes, encoded.length, 3);
+  const transfer = new TransferAccumulator(metadata, 'base64');
+  transfer.append({ ...metadata, index: 0, offset: 0 }, encoded.slice(0, 3));
+  transfer.append({ ...metadata, index: 1, offset: 3 }, encoded.slice(3, -1));
+  transfer.append({ ...metadata, index: 2, offset: encoded.length - 1 }, encoded.slice(-1));
+  assert.deepEqual(transfer.finish(metadata), bytes);
 });
 
 for (const [name, mutate] of [

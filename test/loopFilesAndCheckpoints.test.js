@@ -118,6 +118,14 @@ test('checkpoint verification uses the selected history chat and refuses ambiguo
   const params = { threadId: 'target', checkpoint: { selector: 'exact', filename: entry.name }, sourceClientId: composer.id };
   const { checkpoint: preview } = await verification(params);
   assert.equal(preview.file.name, entry.name);
+  const importedZip = { ...entry, id: 'imported-archive', name: 'AoE4_Unit_Control_HANDOFF_v682_COMPACT.zip' };
+  items.push({ type: 'artifact', status: 'completed', turnId: 'imported-turn', content: { ...content, artifact: importedZip } });
+  for (const filename of ['AoE4*HANDOFF_*.zip\u2060', String.raw`AoE4\*HANDOFF\_\*.zip` + '\u2060']) {
+    const { checkpoint: archive } = await verification({ ...params, checkpoint: { selector: 'glob', filename } });
+    assert.equal(archive.file?.name, importedZip.name);
+  }
+  await assert.rejects(verification({ ...params, checkpoint: { selector: 'glob', filename: '../*.zip' } }), /Invalid checkpoint filename glob/);
+  items.pop();
   assert.deepEqual(dispatched, []);
   const { checkpoint: verified } = await verification({ ...params, verify: true });
   assert.equal(verified.state, 'matched');

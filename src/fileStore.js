@@ -179,7 +179,7 @@ export class FileStore {
     if (isImageArtifact(metadata) || isImageArtifact({ mime })) {
       const buffer = await fs.readFile(absoluteSource);
       const stored = await this.#putArtifact({ artifactId, name: name || path.basename(absoluteSource), mime,
-        contentBase64: buffer.toString('base64'), source, metadata });
+        bytes: buffer, source, metadata });
       if (removeSource && (await this.getReadable(stored.id)).absolutePath !== absoluteSource) {
         await fs.unlink(absoluteSource).catch(() => null);
       }
@@ -213,9 +213,9 @@ export class FileStore {
     return stored;
   }
 
-  async #putArtifact({ artifactId, name, mime = 'application/octet-stream', contentBase64, content, source = {}, metadata = {} }) {
+  async #putArtifact({ artifactId, name, mime = 'application/octet-stream', bytes, contentBase64, content, source = {}, metadata = {} }) {
     await this.ready;
-    const buffer = decodeContent({ contentBase64, content });
+    const buffer = bytes ?? decodeContent({ contentBase64, content });
     if (isImageArtifact(metadata) || isImageArtifact({ mime })) {
       const normalized = normalizeImageArtifact(buffer, { ...metadata, kind: 'image', name, mime });
       mime = normalized.mime;

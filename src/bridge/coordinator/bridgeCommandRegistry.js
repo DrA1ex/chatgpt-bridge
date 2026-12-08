@@ -222,8 +222,8 @@ export class BridgeCommandRegistry {
         if (command.transfer && Object.hasOwn(result, 'contentBase64')) throw new Error('Mixed artifact transfer modes');
         if (filePath && (result.contentBase64 || result.transferId || Number(result.encodedSize) > 0 || Number(result.totalChunks) > 0)) throw new Error('Mixed artifact transfer modes');
         if (command.chunkMeta?.filePath && command.chunkMeta.filePath !== filePath) throw new Error('Artifact download path changed');
-        const contentBase64 = command.transfer ? command.transfer.finish(result)
-          : filePath ? '' : receiveInlineTransfer(result, result.contentBase64, 'base64');
+        const bytes = command.transfer ? command.transfer.finish(result)
+          : filePath ? null : receiveInlineTransfer(result, result.contentBase64, 'base64');
         command.resolve({
           type: 'artifact.data',
           sourceClientId: result.sourceClientId || command.sourceClientId || command.clientId,
@@ -232,10 +232,10 @@ export class BridgeCommandRegistry {
           artifactId: result.artifactId || command.chunkMeta?.artifactId,
           name: result.name || command.chunkMeta?.name,
           mime: result.mime || command.chunkMeta?.mime,
-          contentBase64,
+          bytes,
           transferId: result.transferId,
           sha256: result.sha256,
-          encodedSize: contentBase64.length,
+          encodedSize: bytes ? result.encodedSize : 0,
           filePath: result.filePath || result.filename || command.chunkMeta?.filePath || '',
           size: result.size || command.chunkMeta?.size || 0,
           captureSource: result.captureSource || command.chunkMeta?.captureSource || '',

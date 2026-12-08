@@ -222,6 +222,7 @@
       resourceRowDownloadName: artifactDom.resourceRowDownloadName,
       runObservedRequestEffect,
       send,
+      sendArtifactProgress: payload => extensionRequest('bridge.payload', { payload }),
       visibleArtifactPreviewContainers: previewApi.visibleArtifactPreviewContainers,
       waitForLateArtifactPreview: previewApi.waitForLateArtifactPreview,
     });

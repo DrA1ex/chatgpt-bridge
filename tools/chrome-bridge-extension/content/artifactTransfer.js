@@ -36,6 +36,7 @@
       resourceRowDownloadName,
       runObservedRequestEffect,
       send,
+      sendArtifactProgress = send,
       visibleArtifactPreviewContainers,
       waitForLateArtifactPreview,
     } = deps;
@@ -61,6 +62,7 @@
       const signal = payload.signal || null;
       try {
         if (payload.type === 'artifact.history.read') {
+          checkArtifactSize(artifact.size);
           const { sessionId, messageId, attachmentIndex, uploadIdentity } = artifact.historySource || {};
           const uploaded = Number.isInteger(attachmentIndex);
           const reconciliation = globalThis.ChatGptConversationReconciliation;
@@ -84,7 +86,7 @@
           if (data.name !== artifact.name) throw new Error('ChatGPT returned a different file name');
           await streamArtifactPayload(commandId, artifact, { ...data,
             captureSource: uploaded ? 'chatgpt-user-upload' : 'chatgpt-interpreter-file',
-          });
+          }, signal);
           return;
         }
         const initialUrl = artifact.downloadUrl || artifact.url || artifact.src || '';
@@ -124,7 +126,7 @@
                 }),
               })
             : await execute();
-          await streamArtifactPayload(commandId, artifact, materialized);
+          await streamArtifactPayload(commandId, artifact, materialized, signal);
           if (artifact.kind === 'image') {
             diagnostic('image.artifact.materialized', {
               artifactId: artifact.id || '',
@@ -194,7 +196,7 @@
           name: candidate.downloadName || artifact.name || 'artifact',
           mime: candidate.mime || candidate.blob.type || artifact.mime || 'application/octet-stream',
           size: candidate.blob.size || buffer.byteLength,
-          contentBase64: validateArtifactBuffer(buffer, {
+          bytes: validateArtifactBytes(new Uint8Array(buffer), {
             ...artifact,
             name: candidate.downloadName || artifact.name,
             mime: candidate.mime || candidate.blob.type || artifact.mime,
@@ -548,7 +550,7 @@
           size: result.size || 0,
           elapsedMs: Date.now() - startedAt,
           hasFilePath: Boolean(result.filePath || result.filename),
-          hasContent: Boolean(result.contentBase64),
+          hasContent: Boolean(result.bytes?.length || result.contentBase64),
         });
   
         // A page URL capture can finish slightly before a text preview mounts.
@@ -762,31 +764,37 @@
   
     async function streamArtifactData(commandId, artifact, url, signal = null) {
       const data = await fetchArtifactData(url, artifact, signal);
-      return await streamArtifactPayload(commandId, artifact, data);
+      return await streamArtifactPayload(commandId, artifact, data, signal);
     }
   
-    async function streamArtifactPayload(commandId, artifact, data = {}) {
+    async function streamArtifactPayload(commandId, artifact, data = {}, signal = null) {
       if (data.filePath || data.filename) {
         await streamArtifactDownloadedFile(commandId, artifact, data);
         return;
       }
-      const base64 = String(data.contentBase64 || '');
-      const bytes = data.bytes instanceof Uint8Array ? data.bytes : base64ToBytes(base64);
+      const bytes = data.bytes || base64ToBytes(String(data.contentBase64 || ''));
       const uploaded = Number.isInteger(artifact.historySource?.attachmentIndex);
       if (!uploaded) data = { ...data, ...globalThis.ChatGptArtifactImage.normalizeImageArtifact(bytes, {
         ...artifact, ...data, kind: artifact.kind,
         mime: globalThis.ChatGptArtifactImage.isImageArtifact(artifact) ? artifact.mime : data.mime,
       }), size: bytes.length };
-      if (!base64 && !(uploaded && artifact.size === 0)) throw new Error(`Artifact materialization returned no bytes: ${artifact.name || artifact.id || 'artifact'}`);
+      if (!bytes.length && !(uploaded && artifact.size === 0)) throw new Error(`Artifact materialization returned no bytes: ${artifact.name || artifact.id || 'artifact'}`);
       const chunkSize = Math.max(48 * 1024, Math.min(1024 * 1024, Math.floor(Number(artifact.chunkSize || CONFIG.artifactChunkSize) || 256 * 1024)));
-      const totalChunks = Math.max(1, Math.ceil(base64.length / chunkSize));
-      const integrity = await globalThis.ChatGptTransferIntegrity.describe(bytes, base64.length, totalChunks);
-      send({ type: 'artifact.data.started', commandId, artifactId: artifact.id, name: data.name || artifact.name, mime: data.mime || artifact.mime, ...integrity, captureSource: data.captureSource || '' });
+      // Three raw bytes encode to four base64 characters. Aligned chunks only pad the final block.
+      const rawChunkSize = Math.floor(chunkSize / 4) * 3;
+      const totalChunks = Math.max(1, Math.ceil(bytes.length / rawChunkSize));
+      const integrity = await globalThis.ChatGptTransferIntegrity.describe(bytes, Math.ceil(bytes.length / 3) * 4, totalChunks);
+      signal?.throwIfAborted();
+      await sendArtifactProgress({ type: 'artifact.data.started', commandId, artifactId: artifact.id, name: data.name || artifact.name, mime: data.mime || artifact.mime, ...integrity, captureSource: data.captureSource || '' });
+      let offset = 0;
       for (let index = 0; index < totalChunks; index += 1) {
-        const offset = index * chunkSize;
-        send({ type: 'artifact.data.chunk', commandId, artifactId: artifact.id, ...integrity, index, offset, contentBase64: base64.slice(offset, offset + chunkSize) });
-        await delay(0);
+        signal?.throwIfAborted();
+        const start = index * rawChunkSize;
+        const contentBase64 = arrayBufferToBase64(bytes.subarray(start, start + rawChunkSize));
+        await sendArtifactProgress({ type: 'artifact.data.chunk', commandId, artifactId: artifact.id, ...integrity, index, offset, contentBase64 });
+        offset += contentBase64.length;
       }
+      signal?.throwIfAborted();
       send({ type: 'artifact.data.done', commandId, artifactId: artifact.id, name: data.name || artifact.name, mime: data.mime || artifact.mime, ...integrity, captureSource: data.captureSource || '' });
       return data;
     }
@@ -826,26 +834,74 @@
           checkFileRateLimit(globalThis.ChatGptConversationReconciliation.recordRateLimit(response));
         }
         if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
-        const buffer = await response.arrayBuffer();
+        const bytes = sameOrigin
+          ? await readBoundedArtifactBytes(response, uploaded ? artifact.size : undefined)
+          : new Uint8Array(await response.arrayBuffer());
         const mime = response.headers.get('content-type') || artifact.mime || 'application/octet-stream';
         if (uploaded) {
-          if (Number.isSafeInteger(artifact.size) && buffer.byteLength !== artifact.size) {
-            throw new Error('ChatGPT returned a different file size');
-          }
-          const bytes = new Uint8Array(buffer);
           const image = globalThis.ChatGptArtifactImage.detectImageMime(bytes);
           // Keep the original file name. Only verified raster bytes are served as images.
           const safeMime = image || (mime.startsWith('image/') ? 'application/octet-stream' : mime);
-          return { name: artifact.name, mime: safeMime, bytes, contentBase64: arrayBufferToBase64(bytes) };
+          return { name: artifact.name, mime: safeMime, bytes };
         }
         const contentDisposition = response.headers.get('content-disposition') || '';
         const name = filenameFromContentDisposition(contentDisposition) || artifact.name || guessNameFromUrl(url) || 'artifact';
-        const bytes = validateArtifactBytes(new Uint8Array(buffer), { ...artifact, name, mime }, url);
-        return { name, mime, bytes, contentBase64: arrayBufferToBase64(bytes) };
+        return { name, mime, bytes: validateArtifactBytes(bytes, { ...artifact, name, mime }, url) };
       } catch (fetchErr) {
-        if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID' || fetchErr.code === 'CHATGPT_RATE_LIMIT') throw fetchErr;
+        if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID' || fetchErr.code === 'CHATGPT_RATE_LIMIT'
+          || fetchErr.code === 'ARTIFACT_TOO_LARGE') throw fetchErr;
         if (sameOrigin || typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch artifact: ${fetchErr.message || fetchErr}`);
         return await gmFetchArtifact(url, artifact, fetchErr);
+      }
+    }
+
+    function checkArtifactSize(size) {
+      if (size > globalThis.ChatGptTransferIntegrity.MAX_RAW_SIZE) {
+        const limit = globalThis.ChatGptTransferIntegrity.MAX_RAW_SIZE / (1024 * 1024);
+        throw Object.assign(new Error(`The file exceeds the Bridge transfer limit of ${limit} MiB`), { code: 'ARTIFACT_TOO_LARGE' });
+      }
+    }
+
+    async function readBoundedArtifactBytes(response, expectedSize) {
+      const contentLength = response.headers.get('content-length');
+      const contentEncoding = response.headers.get('content-encoding');
+      const declaredSize = (!contentEncoding || contentEncoding === 'identity') && /^\d+$/.test(contentLength || '')
+        ? Number(contentLength) : undefined;
+      const size = expectedSize ?? declaredSize;
+      const reader = response.body?.getReader();
+      let offset = 0;
+      try {
+        checkArtifactSize(declaredSize);
+        const bytes = Number.isSafeInteger(size) ? new Uint8Array(size) : null;
+        const chunks = [];
+        if (reader) {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const end = offset + value.length;
+            checkArtifactSize(end);
+            if (bytes && end > bytes.length) throw new Error('ChatGPT returned a different file size');
+            if (bytes) bytes.set(value, offset);
+            else chunks.push(value);
+            offset = end;
+          }
+        }
+        if (bytes) {
+          if (offset !== bytes.length) throw new Error('ChatGPT returned a different file size');
+          return bytes;
+        }
+        const combined = new Uint8Array(offset);
+        offset = 0;
+        for (const chunk of chunks) {
+          combined.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return combined;
+      } catch (error) {
+        await reader?.cancel().catch(() => {});
+        throw error;
+      } finally {
+        reader?.releaseLock();
       }
     }
   
@@ -867,7 +923,8 @@
             const mime = headers['content-type'] || artifact.mime || 'application/octet-stream';
             const name = filenameFromContentDisposition(headers['content-disposition'] || '') || artifact.name || guessNameFromUrl(url) || 'artifact';
             try {
-              resolve({ name, mime, captureSource: 'extension-background-fetch', contentBase64: validateArtifactBuffer(response.response, { ...artifact, name, mime }, url) });
+              const bytes = validateArtifactBytes(new Uint8Array(response.response), { ...artifact, name, mime }, url);
+              resolve({ name, mime, captureSource: 'extension-background-fetch', bytes });
             } catch (validationError) {
               reject(validationError);
             }
@@ -939,11 +996,6 @@
       return bytes;
     }
 
-    function validateArtifactBuffer(buffer, artifact = {}, url = '') {
-      const bytes = validateArtifactBytes(new Uint8Array(buffer), artifact, url);
-      return arrayBufferToBase64(bytes);
-    }
-
     function validateArtifactBase64(contentBase64, artifact = {}, url = '') {
       validateArtifactBytes(base64ToBytes(contentBase64), artifact, url);
       return contentBase64;
@@ -967,6 +1019,7 @@
   
     function arrayBufferToBase64(buffer) {
       const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+      if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
       const parts = [];
       const chunkSize = 0x8000;
       for (let i = 0; i < bytes.length; i += chunkSize) {

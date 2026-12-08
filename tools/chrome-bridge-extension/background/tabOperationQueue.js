@@ -201,9 +201,11 @@ export class TabOperationQueue {
   clear(tabId, reason = 'Tab operation queue cleared') {
     const key = tabKey(tabId);
     const state = this.#state(key);
-    if (!state) return 0;
-    const cancelled = this.cancel(key, null, reason);
-    if (state.running) state.running.controller.abort(reason);
+    const cancelled = this.cancel(tabId, null, reason);
+    state?.running?.controller.abort(reason);
+    this.#highWater.delete(key);
+    this.#rejected.delete(key);
+    this.#cancelled.delete(key);
     this.#deleteIfIdle(key);
     return cancelled;
   }

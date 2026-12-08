@@ -290,6 +290,70 @@ test('a pinned history upload requires a compatible runtime and rejects replaced
   registry.close();
 });
 
+test('historical attachments encode and hand off one bounded chunk at a time', async () => {
+  const raw = Buffer.alloc(96 * 1024 + 1, 0xab);
+  const messages = [];
+  const downloadUrl = 'https://chatgpt.com/backend-api/estuary/content?id=file_original';
+  let fetches = 0;
+  const sandbox = vm.createContext({
+    crypto: globalThis.crypto,
+    fetch: async target => {
+      assert.equal(target, downloadUrl);
+      fetches++;
+      return new Response(raw, { headers: { 'Content-Type': 'application/octet-stream' } });
+    },
+    btoa(value) {
+      assert.ok(value.length <= 36 * 1024);
+      return btoa(value);
+    },
+    ChatGptConversationReconciliation: {
+      readUploadedFile: async () => ({ status: 'available', url: downloadUrl }),
+    },
+  });
+  const root = 'tools/chrome-bridge-extension';
+  const files = ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/artifactTransfer.js'];
+  for (const script of await Promise.all(files.map(file => fs.readFile(`${root}/${file}`, 'utf8')))) vm.runInContext(script, sandbox);
+  vm.runInContext('delete Uint8Array.prototype.toBase64', sandbox);
+  let markFirstChunk;
+  const firstChunk = new Promise(resolve => { markFirstChunk = resolve; });
+  let acknowledge;
+  const receipt = new Promise(resolve => { acknowledge = resolve; });
+  const transfer = sandbox.ChatGptArtifactTransfer.createArtifactTransfer({
+    CONFIG: { artifactChunkSize: 48 * 1024 + 1 },
+    isBrowserOnlyArtifactUrl: () => false, isCurrentPageNavigationUrl: () => false,
+    diagnostic() {},
+    send: body => messages.push(body),
+    async sendArtifactProgress(body) {
+      messages.push(body);
+      if (body.index === 0) {
+        markFirstChunk();
+        await receipt;
+      }
+    },
+  });
+  const artifact = { id: 'history-upload', kind: 'file', name: 'seed.bin', size: raw.length,
+    historySource: { sessionId: 'conversation', messageId: 'user', attachmentIndex: 0 } };
+  const retrieve = transfer.handleArtifactFetch({ type: 'artifact.history.read', commandId: 'upload', artifact });
+  assert.equal(await Promise.race([firstChunk.then(() => 'waiting'), retrieve.then(() => 'finished')]), 'waiting');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages.map(body => body.type), ['artifact.data.started', 'artifact.data.chunk']);
+  acknowledge();
+  await retrieve;
+  const chunks = messages.filter(body => body.type === 'artifact.data.chunk');
+  assert.deepEqual(chunks.map(body => body.offset), [0, 48 * 1024, 96 * 1024]);
+  const encoded = chunks.map(body => body.contentBase64).join('');
+  assert.equal(encoded, raw.toString('base64'));
+  assert.equal(messages.at(-1).type, 'artifact.data.done');
+  assert.equal(messages.at(-1).sha256, createHash('sha256').update(raw).digest('hex'));
+
+  messages.length = 0;
+  await transfer.handleArtifactFetch({ type: 'artifact.history.read', commandId: 'large',
+    artifact: { ...artifact, size: sandbox.ChatGptTransferIntegrity.MAX_RAW_SIZE + 1 } });
+  assert.equal(fetches, 1);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].code, 'ARTIFACT_TOO_LARGE');
+});
+
 test('navigation and cancellation invalidate a pending record read', async () => {
   const location = new URL(url);
   const sandbox = vm.createContext({ URL, location, AbortController, setTimeout, clearTimeout,
@@ -528,7 +592,7 @@ test('history recovery on 429 uses the visible chat and skips scrolling', async 
 
 test('artifact lookups and transfers preserve ChatGPT Retry-After across browser tabs', async t => {
   const root = 'tools/chrome-bridge-extension';
-  const scriptPaths = ['shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];
+  const scriptPaths = ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];
   const scripts = await Promise.all(scriptPaths.map(file => fs.readFile(`${root}/${file}`, 'utf8')));
   const chat = record();
   chat.mapping['assistant-node'].message.content.parts = ['[Checkpoint](sandbox:/mnt/data/checkpoint.zip)'];
