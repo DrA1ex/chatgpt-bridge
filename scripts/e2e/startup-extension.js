@@ -41,7 +41,9 @@ export async function inspectLoopBrowser(options, api) {
   const compatibleBridge = versionAtLeast(status.extensionCompatibility?.minExtensionVersion, minExtensionVersion)
     && versionAtLeast(status.extensionCompatibility?.minContentVersion, minContentVersion);
   const clients = Array.isArray(status.clients) ? status.clients : [];
-  const eligible = clients.filter(client => client.id && client.ready
+  const pinned = Number.isSafeInteger(options.openerBrowserTabId);
+  const candidates = pinned ? clients.filter(client => client.browserTabId === options.openerBrowserTabId) : clients;
+  const eligible = candidates.filter(client => client.id && client.ready
     && Number.isInteger(client.browserTabId) && client.browserTabId >= 0
     && client.capabilities?.browserTabs === true && client.capabilities?.sessionDeletion === true
     && !client.activeRequest && !client.releasePending && !client.quarantined
@@ -49,11 +51,14 @@ export async function inspectLoopBrowser(options, api) {
     && client.extensionProtocolVersion === protocolVersion
     && versionAtLeast(client.extensionVersion, minExtensionVersion)
     && versionAtLeast(client.clientVersion, minContentVersion));
+  const ambiguous = eligible.length > 1 || (pinned && candidates.length > 1);
+  const result = !compatibleBridge ? 'bridge_incompatible'
+    : ambiguous ? 'ambiguous_browser_opener' : eligible.length ? 'ready' : 'no_compatible_idle_browser';
   return {
-    result: !compatibleBridge ? 'bridge_incompatible' : !eligible.length ? 'no_compatible_idle_browser' : 'ready',
+    result,
     connected: clients.length,
     eligible: eligible.length,
-    openerId: eligible[0]?.id || '',
+    openerId: result === 'ready' ? eligible[0].id : '',
   };
 }
 

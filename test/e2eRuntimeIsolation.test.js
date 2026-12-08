@@ -96,6 +96,20 @@ test('Loop preflight uses only public status and requires a compatible Bridge an
   assert.equal((await inspectLoopBrowser({}, api)).result, 'bridge_incompatible');
 });
 
+test('Loop preflight opens from the pinned test window and refuses other or ambiguous tabs', async () => {
+  const testWindow = { ...exactTabClient, id: 'test-window', browserTabId: 21 };
+  const clients = [exactTabClient, testWindow];
+  const api = async () => ({ extensionCompatibility: EXTENSION_COMPATIBILITY, clients });
+  assert.equal((await inspectLoopBrowser({}, api)).result, 'ambiguous_browser_opener');
+  assert.equal((await inspectLoopBrowser({ openerBrowserTabId: 21 }, api)).openerId, 'test-window');
+  assert.equal((await inspectLoopBrowser({ openerBrowserTabId: 22 }, api)).openerId, '');
+  testWindow.releasePending = true;
+  assert.deepEqual(await inspectLoopBrowser({ openerBrowserTabId: 21 }, api),
+    { result: 'no_compatible_idle_browser', connected: 2, eligible: 0, openerId: '' });
+  clients.push({ ...exactTabClient, id: 'conflicting-client', browserTabId: 21 });
+  assert.equal((await inspectLoopBrowser({ openerBrowserTabId: 21 }, api)).result, 'ambiguous_browser_opener');
+});
+
 test('sanitized Loop startup tests the exact receipt without selecting a global tab', async () => {
   const options = { evidenceOnly: true, extensionReloadPolicy: 'never', autoOpenBrowser: false };
   const calls = [];

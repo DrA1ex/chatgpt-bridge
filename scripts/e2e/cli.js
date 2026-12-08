@@ -45,6 +45,7 @@ export function parseArgs(argv) {
     extensionReloadPolicyExplicit: Boolean(process.env.E2E_EXTENSION_RELOAD),
     mockChatGpt: process.env.E2E_MOCK_CHATGPT === '1',
     evidenceOnly: false,
+    openerBrowserTabId: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -79,6 +80,13 @@ export function parseArgs(argv) {
     else if (arg === '--no-reload-extension') { options.extensionReloadPolicy = 'never'; options.extensionReloadPolicyExplicit = true; }
     else if (arg === '--mock-chatgpt' || arg === '--local-chatgpt') options.mockChatGpt = true;
     else if (arg === '--evidence-only') options.evidenceOnly = true;
+    else if (arg === '--opener-tab-id') {
+      const tabId = next();
+      if (!/^\d+$/.test(tabId) || !Number.isSafeInteger(Number(tabId))) {
+        throw new Error('--opener-tab-id requires a nonnegative Chrome tab ID');
+      }
+      options.openerBrowserTabId = Number(tabId);
+    }
     else if (arg === '--list-scenarios') options.listScenarios = true;
     else if (arg === '--color') options.colorMode = 'always';
     else if (arg === '--no-color') options.colorMode = 'never';
@@ -93,6 +101,9 @@ export function parseArgs(argv) {
     if (!options.reportDirExplicit) options.reportDir = path.join(process.cwd(), '.bridge-data', 'e2e', 'last-local-e2e');
   }
   options.scenarioIds = expandScenarioSelectors(options.scenarios);
+  if (options.openerBrowserTabId !== null && (!options.evidenceOnly || options.mockChatGpt)) {
+    throw new Error('--opener-tab-id requires real Chrome in --evidence-only mode');
+  }
   if (options.evidenceOnly) {
     if (options.scenarioIds.length !== 1 || options.scenarioIds[0] !== 'loop-rollover') {
       throw new Error('--evidence-only requires --scenario loop-rollover');
@@ -157,6 +168,7 @@ Options:
   --artifact-timeout-ms   Artifact materialization timeout, 10-60s (default: 45000)
   --no-start-server       Require an already running bridge
   --no-open-browser       Disable OS browser fallback
+  --opener-tab-id <id>    Use this exact Chrome source tab for evidence-only tab creation
   --reload-extension      Deploy and reload the unpacked extension only when its files or versions differ (default for real E2E)
   --force-reload-extension Reload the unpacked extension even when it is already current
   --no-reload-extension   Skip the startup extension reload prompt
