@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
+import '../tools/chrome-bridge-extension/shared/transferIntegrity.js';
 import '../tools/chrome-bridge-extension/content/conversationReconciliation.js';
 import { BridgeOperations } from '../src/bridge/coordinator/bridgeOperations.js';
 import { BridgeCommandRegistry } from '../src/bridge/coordinator/bridgeCommandRegistry.js';
@@ -175,8 +177,11 @@ test('imported history preserves file cards and upload labels while keeping code
     `Summary\n\n<card gap={2}><row><col>**card.csv** <caption>CSV file</caption></col>${button}</row></card>\n\n${markdown}\n\n${code}`,
   ];
   const { projectHistory, readGeneratedFile } = globalThis.ChatGptConversationReconciliation;
-  assert.deepEqual(projectHistory(data, 'conversation'), [
-    { id: 'user', role: 'user', text: '', historyAttachments: [{ name: 'seed.txt', mime: 'text/plain', size: 12, attachmentIndex: 0 }] },
+  const projected = await projectHistory(data, 'conversation');
+  const uploadIdentity = createHash('sha256').update(JSON.stringify(['conversation', 'user', 0, 'file_private-fixture'])).digest('hex');
+  assert.ok(!JSON.stringify(projected).includes('file_private-fixture'));
+  assert.deepEqual(projected, [
+    { id: 'user', role: 'user', text: '', historyAttachments: [{ name: 'seed.txt', mime: 'text/plain', size: 12, attachmentIndex: 0, uploadIdentity }] },
     { id: 'assistant', role: 'assistant', text: `Summary\n\nCSV file\n\n${markdown}\n\n${code}`,
       historyFiles: [{ name: 'card.csv', url: 'sandbox:/mnt/data/card.csv' },
         { name: 'report data.csv', url: 'sandbox:/mnt/data/report%20data.csv' }] },
@@ -215,6 +220,7 @@ test('historical upload download proves the exact user attachment and scopes its
     { id: 'file_original', name: 'seed.txt', size: 12 },
   ] };
   const expectedUpload = { conversationId: 'conversation', userMessageId: 'user', fileName: 'seed.txt', fileSize: 12, attachmentIndex: 1 };
+  const uploadIdentity = createHash('sha256').update(JSON.stringify(['conversation', 'user', 1, 'file_original'])).digest('hex');
   const signedUrl = 'https://chatgpt.com/backend-api/estuary/content?id=file_original&sig=EXAMPLE';
   let signerUrl = signedUrl;
   let signerCalls = 0;
@@ -229,16 +235,59 @@ test('historical upload download proves the exact user attachment and scopes its
     assert.equal(request.searchParams.get('check_context_scopes_for_conversation_id'), 'conversation');
     return Response.json({ download_url: signerUrl });
   } };
-  assert.equal((await readUploadedFile(expectedUpload, deps)).url, signedUrl);
+  assert.equal((await readUploadedFile({ ...expectedUpload, uploadIdentity }, deps)).url, signedUrl);
   for (const invalid of [{ attachmentIndex: 0 }, { userMessageId: 'assistant' }, { fileName: 'other.txt' }]) {
     assert.equal((await readUploadedFile({ ...expectedUpload, ...invalid }, deps)).status, 'not_referenced');
   }
   assert.equal(signerCalls, 1);
+  const attachment = data.mapping['user-node'].message.metadata.attachments[1];
+  attachment.id = 'file_replacement';
+  const changed = await readUploadedFile({ ...expectedUpload, uploadIdentity }, deps);
+  assert.deepEqual(changed, { status: 'not_referenced', reason: 'upload_identity_changed' });
+  assert.equal(signerCalls, 1);
+  attachment.id = 'file_original';
   for (const url of [signedUrl.replace('file_original', 'file_first'), signedUrl.replace('chatgpt.com', 'example.com'),
     `${signedUrl}&id=file_first`]) {
     signerUrl = url;
     assert.equal((await readUploadedFile(expectedUpload, deps)).reason, 'unsupported_download');
   }
+});
+
+test('a pinned history upload requires a compatible runtime and rejects replaced bytes before requesting a download', async () => {
+  const data = record();
+  data.mapping['user-node'].message.metadata = { attachments: [{ id: 'file_replacement', name: 'seed.txt', size: 12 }] };
+  const uploadIdentity = createHash('sha256').update(JSON.stringify(['conversation', 'user', 0, 'file_original'])).digest('hex');
+  const artifact = { id: 'history-upload', kind: 'file', name: 'seed.txt', size: 12,
+    historySource: { sessionId: 'conversation', messageId: 'user', attachmentIndex: 0, uploadIdentity } };
+  let recordReads = 0;
+  const sandbox = vm.createContext({ location: new URL(url), URL, AbortController, setTimeout, clearTimeout,
+    TextEncoder, crypto: globalThis.crypto, fetch: async target => {
+      assert.equal(target, 'https://chatgpt.com/backend-api/conversation/conversation');
+      recordReads++;
+      return Response.json(data);
+    } });
+  const root = 'tools/chrome-bridge-extension';
+  const files = ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];
+  for (const script of await Promise.all(files.map(file => fs.readFile(root + '/' + file, 'utf8')))) vm.runInContext(script, sandbox);
+  const client = { id: 'tab', clientVersion: '4.9.8' };
+  const registry = new BridgeCommandRegistry({ hub: {
+    clients: [client],
+    sendToClientWithDelivery(_clientId, payload) {
+      setImmediate(() => void transfer.handleArtifactFetch(payload));
+      return { client, delivered: Promise.resolve() };
+    },
+  } });
+  const transfer = sandbox.ChatGptArtifactTransfer.createArtifactTransfer({
+    isBrowserOnlyArtifactUrl: () => false, isCurrentPageNavigationUrl: () => false,
+    diagnostic() {}, send: body => registry.handleResponse(client.id, body),
+  });
+  const readPinned = () => registry.send('artifact.history.read', { artifact }, { sourceClientId: client.id });
+  await assert.rejects(readPinned(), { code: 'UPLOAD_IDENTITY_UNSUPPORTED' });
+  assert.equal(recordReads, 0);
+  client.clientVersion = '4.9.9';
+  await assert.rejects(readPinned(), { code: 'UPLOAD_IDENTITY_CHANGED' });
+  assert.equal(recordReads, 1);
+  registry.close();
 });
 
 test('navigation and cancellation invalidate a pending record read', async () => {
@@ -324,7 +373,7 @@ test('history import projects only visible text on the selected branch', async (
   data.mapping.alternate = { parent: 'user-node', message: { id: 'alternate', author: { role: 'assistant' }, content: { content_type: 'text', parts: ['alternate'] } } };
   const expectedMessages = [{ id: 'user', role: 'user', text: 'Question' }, { id: 'assistant', role: 'assistant', text: 'Answer' }];
   const { readHistory, projectHistory } = globalThis.ChatGptConversationReconciliation;
-  assert.deepEqual(projectHistory(data, 'conversation'), expectedMessages);
+  assert.deepEqual(await projectHistory(data, 'conversation'), expectedMessages);
   const history = await readHistory('conversation', { url, fetch: async () => Response.json(data) });
   assert.deepEqual(history.messages, expectedMessages);
   assert.deepEqual(history.completedAssistantIds, ['assistant']);
@@ -332,12 +381,12 @@ test('history import projects only visible text on the selected branch', async (
   const partial = await readHistory('conversation', { url, fetch: async () => Response.json(data) });
   assert.deepEqual(partial.messages, expectedMessages);
   assert.deepEqual(partial.completedAssistantIds, []);
-  assert.equal(projectHistory(data, 'wrong'), null);
+  assert.equal(await projectHistory(data, 'wrong'), null);
   data.mapping.root.parent = 'assistant-node';
-  assert.equal(projectHistory(data, 'conversation'), null);
+  assert.equal(await projectHistory(data, 'conversation'), null);
 });
 
-test('imported history preserves only citations backed by the same assistant text and public URLs', () => {
+test('imported history preserves only citations backed by the same assistant text and public URLs', async () => {
   const data = record();
   const { projectHistory } = globalThis.ChatGptConversationReconciliation;
   const first = '<Cite ref="turn1search3"/>';
@@ -357,13 +406,13 @@ test('imported history preserves only citations backed by the same assistant tex
     result(3, 22, { url: 'https://name:password@example.org/private' }),
   ] }] };
   data.mapping['user-node'].message.content = { content_type: 'text', parts: [first] };
-  assert.deepEqual(projectHistory(data, 'conversation'), [
+  assert.deepEqual(await projectHistory(data, 'conversation'), [
     { id: 'user', role: 'user', text: first },
     { id: 'assistant', role: 'assistant', text: `First. [Official reference](https://example.com/public%28a%29)\n\nSecond. [Second page](https://example.org/article)\n\n${ambiguous} ${unmatched}` },
   ]);
 });
 
-test('imported history resolves persisted zero-based result groups only for one marker turn', () => {
+test('imported history resolves persisted zero-based result groups only for one marker turn', async () => {
   const { projectHistory } = globalThis.ChatGptConversationReconciliation;
   const data = record();
   const assistant = data.mapping['assistant-node'].message;
@@ -373,17 +422,17 @@ test('imported history resolves persisted zero-based result groups only for one 
   ] }] };
   const first = '<Cite ref="turn380716search3"/>';
   assistant.content.parts = [`${first} <Cite ref="turn380716search13"/>`];
-  assert.equal(projectHistory(data, 'conversation').at(-1).text, '[example.com](https://example.com/three) [example.com](https://example.com/thirteen)');
-  assert.deepEqual(projectHistory(data, 'conversation', 'assistant').map(message => message.sources), [[
+  assert.equal((await projectHistory(data, 'conversation')).at(-1).text, '[example.com](https://example.com/three) [example.com](https://example.com/thirteen)');
+  assert.deepEqual((await projectHistory(data, 'conversation', 'assistant')).map(message => message.sources), [[
     { label: 'example.com', url: 'https://example.com/three' },
     { label: 'example.com', url: 'https://example.com/thirteen' },
   ]]);
-  assert.deepEqual(projectHistory(data, 'conversation', 'user'), []);
-  assert.deepEqual(projectHistory(data, 'conversation', 'other-assistant'), []);
+  assert.deepEqual(await projectHistory(data, 'conversation', 'user'), []);
+  assert.deepEqual(await projectHistory(data, 'conversation', 'other-assistant'), []);
   assistant.content.parts = [`${first} <Cite ref="turn42search13"/>`];
-  assert.equal(projectHistory(data, 'conversation').at(-1).text, assistant.content.parts[0]);
+  assert.equal((await projectHistory(data, 'conversation')).at(-1).text, assistant.content.parts[0]);
   assistant.content.parts = [`${first} <Cite ref="turn0search13"/>`];
-  assert.equal(projectHistory(data, 'conversation').at(-1).text, assistant.content.parts[0]);
+  assert.equal((await projectHistory(data, 'conversation')).at(-1).text, assistant.content.parts[0]);
 });
 
 test('history read retries cookie-only 404 with local authorization without navigating', async () => {
@@ -586,20 +635,20 @@ test('history timeout retains the HTTP stage and status', async () => {
   assert.equal(typeof result.elapsedMs, 'number');
 });
 
-test('canonical history excludes intermediate non-final assistant messages', () => {
+test('canonical history excludes intermediate non-final assistant messages', async () => {
   const data = record();
   data.mapping['user-node'].message.content = { content_type: 'text', parts: ['Question'] };
   data.mapping['assistant-node'].message.end_turn = false;
   const { projectHistory } = globalThis.ChatGptConversationReconciliation;
   const user = { id: 'user', role: 'user', text: 'Question' };
-  assert.deepEqual(projectHistory(data, 'conversation'), [user]);
+  assert.deepEqual(await projectHistory(data, 'conversation'), [user]);
 
   data.mapping['final-node'] = { parent: 'assistant-node', message: {
     ...data.mapping['assistant-node'].message, id: 'final-answer', end_turn: true,
     content: { content_type: 'text', parts: ['Final answer'] },
   } };
   data.current_node = 'final-node';
-  assert.deepEqual(projectHistory(data, 'conversation'), [
+  assert.deepEqual(await projectHistory(data, 'conversation'), [
     user, { id: 'final-answer', role: 'assistant', text: 'Final answer' },
   ]);
 });

@@ -1,4 +1,5 @@
 import { browserLaunchMetadataFromUrl } from '../browserLaunch.js';
+import { compareVersions, UPLOAD_IDENTITY_MIN_CONTENT_VERSION } from '../extensionCompatibility.js';
 
 export function normalizeConversationId(value = '') {
   const raw = String(value || '').trim();
@@ -21,6 +22,16 @@ export function clientMatchesSession(client = {}, sessionId = '') {
   const desired = normalizeConversationId(sessionId);
   if (!desired) return false;
   return sessionIdFromClient(client) === desired;
+}
+
+export function validateCommandSource(latest, writeSource, pinnedUpload) {
+  if (writeSource && (!latest || latest.url !== writeSource.url || latest.contentEpoch !== writeSource.contentEpoch
+    || latest.ready === false || latest.quarantined)) {
+    throw Object.assign(new Error('Browser source changed before the operation could run'), { code: 'BROWSER_WRITE_SOURCE_CHANGED' });
+  }
+  if (pinnedUpload && (compareVersions(latest?.clientVersion, UPLOAD_IDENTITY_MIN_CONTENT_VERSION) ?? -1) < 0) {
+    throw Object.assign(new Error('Update the Chrome extension to verify this historical attachment'), { code: 'UPLOAD_IDENTITY_UNSUPPORTED' });
+  }
 }
 
 export function busyClientLabel(client = {}, localServerInstanceId = '') {

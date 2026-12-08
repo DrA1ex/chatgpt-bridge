@@ -221,23 +221,30 @@
     return /^file[-_][a-zA-Z0-9_-]{1,120}$/.test(id) ? id : '';
   }
 
-  function uploadedFiles(message) {
+  function uploadIdentity(conversationId, messageId, index, id) {
+    const bytes = new TextEncoder().encode(JSON.stringify([conversationId, messageId, index, id]));
+    return globalThis.ChatGptTransferIntegrity.sha256(bytes);
+  }
+
+  async function uploadedFiles(message, conversationId) {
     const attachments = message.metadata?.attachments;
     if (!Array.isArray(attachments)) return [];
-    return attachments.slice(0, 100).flatMap((file, attachmentIndex) => {
+    const projected = await Promise.all(attachments.slice(0, 100).map(async (file, attachmentIndex) => {
       const name = text(file?.name).trim();
-      if (!name || name.length > 255 || /[\u0000-\u001f\u007f]/.test(name)) return [];
+      if (!name || name.length > 255 || /[\u0000-\u001f\u007f]/.test(name)) return null;
       const mime = text(file.mimeType);
-      return [{ name,
+      const id = uploadId(file);
+      return { name,
         ...(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mime) ? { mime } : {}),
         ...(Number.isSafeInteger(file.size) && file.size >= 0 ? { size: file.size } : {}),
-        ...(uploadId(file) ? { attachmentIndex } : {}),
-      }];
-    });
+        ...(id ? { attachmentIndex, uploadIdentity: await uploadIdentity(conversationId, message.id, attachmentIndex, id) } : {}),
+      };
+    }));
+    return projected.filter(Boolean);
   }
 
   // Hidden context, upload identifiers and signed URLs stay in the browser.
-  function projectHistory(record, conversationId, sourceMessageId = '') {
+  async function projectHistory(record, conversationId, sourceMessageId = '') {
     if (!conversationId || record?.conversation_id !== conversationId) return null;
     const branch = currentBranch(record);
     if (!branch) return null;
@@ -254,7 +261,7 @@
       let body = message.content.parts.filter((part) => typeof part === 'string').join('\n');
       const files = role === 'assistant' && !sourceMessageId && completedAssistant(message) ? generatedFiles(body) : null;
       const historyFiles = files ? [...files.values()].filter(Boolean).map(({ name, url }) => ({ name, url })) : [];
-      const historyAttachments = role === 'user' ? uploadedFiles(message) : [];
+      const historyAttachments = role === 'user' ? await uploadedFiles(message, conversationId) : [];
       if (historyFiles.length) body = projectFileCards(body, files);
       if (body.trim() || historyFiles.length || historyAttachments.length) messages.push({
         id: String(message.id), role,
@@ -333,12 +340,13 @@
     return await read({ conversationId, assistantMessageId, fileName, filePath: requested?.path }, undefined, deps);
   }
 
-  async function readUploadedFile({ conversationId, userMessageId, fileName, fileSize, attachmentIndex }, deps = {}) {
+  async function readUploadedFile({ conversationId, userMessageId, fileName, fileSize, attachmentIndex, uploadIdentity }, deps = {}) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(text(userMessageId)) || !text(fileName) || fileName.length > 255
-      || !Number.isInteger(attachmentIndex) || attachmentIndex < 0 || attachmentIndex >= 100) {
+      || !Number.isInteger(attachmentIndex) || attachmentIndex < 0 || attachmentIndex >= 100
+      || (uploadIdentity !== undefined && !/^[a-f0-9]{64}$/.test(text(uploadIdentity)))) {
       return { status: 'unavailable', reason: 'missing_identity' };
     }
-    return await read({ conversationId, userMessageId, fileName, fileSize, attachmentIndex }, undefined, deps);
+    return await read({ conversationId, userMessageId, fileName, fileSize, attachmentIndex, uploadIdentity }, undefined, deps);
   }
 
   async function read(expected, observedAnswer, deps = {}, history = false) {
@@ -411,6 +419,12 @@
       if (fileRead) {
         const reference = uploaded ? uploadedFileId(record, expected) : generatedFilePath(record, expected);
         if (!reference) return { status: 'not_referenced' };
+        if (uploaded && expected.uploadIdentity) {
+          const identity = await uploadIdentity(expected.conversationId, expected.userMessageId, expected.attachmentIndex, reference);
+          if (identity !== expected.uploadIdentity) return { status: 'not_referenced', reason: 'upload_identity_changed' };
+          if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
+          controller.signal.throwIfAborted();
+        }
         fileReferenced = true;
         let result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now);
         if (authenticatedOptions === options && ['http_401', 'http_403', 'http_404'].includes(result.reason)) {
@@ -422,7 +436,9 @@
         return { ...result, fileReferenced };
       }
       if (history) {
-        const messages = projectHistory(record, expected.conversationId, expected.sourceMessageId);
+        const messages = await projectHistory(record, expected.conversationId, expected.sourceMessageId);
+        if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
+        controller.signal.throwIfAborted();
         if (!messages) return unavailable('unsupported_record');
         if (JSON.stringify(messages).length > 500_000) return unavailable('history_too_large');
         const branch = currentBranch(record);

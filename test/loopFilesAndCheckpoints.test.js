@@ -151,14 +151,17 @@ test('file library lists the composer project and pins selections to the listed 
   const privateFile = await fileStore.putUpload({ name: 'project.zip', content: 'project', source: 'local-path' });
   const authorized = ['original', 'chat-without-file'];
   const upload = { id: 'earlier', kind: 'file', name: 'past.txt', size: 3,
-    historySource: { sessionId: 'original', messageId: 'native-message', attachmentIndex: 2 } };
+    historySource: { sessionId: 'original', messageId: 'native-message', attachmentIndex: 2, uploadIdentity: 'a'.repeat(64) } };
   const imported = await fileStore.putArtifact({ artifactId: upload.id, name: upload.name, content: 'old', metadata: upload });
   let messageId = upload.historySource.messageId;
+  let uploadIdentity = upload.historySource.uploadIdentity;
   let includeDuplicate = false;
+  let navigateBeforeDispatch = false;
+  let activeSession = 'original';
   let fetchCount = 0;
   const historyUpload = sourceMessageId => ({
     type: 'user_message', status: 'completed', content: { imported: true, sourceMessageId,
-      historyAttachments: [{ artifactId: upload.id, name: upload.name, size: upload.size, attachmentIndex: 2 }] },
+      historyAttachments: [{ artifactId: upload.id, name: upload.name, size: upload.size, attachmentIndex: 2, uploadIdentity }] },
   });
   const files = new LoopFiles({ fileStore, metadataStore: { getThread: async id => {
     assert.ok(authorized.includes(id));
@@ -167,12 +170,14 @@ test('file library lists the composer project and pins selections to the listed 
     ? [historyUpload(messageId), ...(includeDuplicate ? [historyUpload('another-message')] : [])] : [] },
   existingChats: { historyView: async (_, items) => ({ items }) }, projectService: { listSnapshotFiles: async cwd =>
     cwd === '/disposable-project' ? [{ id: privateFile.id, sha256: privateFile.sha256 }] : [] }, bridge: {
-    health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' } }] }),
+    health: () => ({ clients: [{ id: 'source', ready: true, session: { id: activeSession } }] }),
     fetchArtifact: async (id, options) => {
-      fetchCount++;
       assert.equal(id, upload.id);
       assert.equal(options.historySourceClientId, 'source');
       assert.deepEqual(options.expectedArtifact, { name: upload.name, size: upload.size, historySource: upload.historySource });
+      if (navigateBeforeDispatch) activeSession = 'another-chat';
+      options.validateDispatch(options.historySourceClientId);
+      fetchCount++;
       return imported;
     },
   } });
@@ -189,6 +194,7 @@ test('file library lists the composer project and pins selections to the listed 
   const historical = listed.files.find(file => file.id === upload.id);
   const choice = { threadId: 'original', id: upload.id, sourceClientId: 'source', selectionIdentity: historical.selectionIdentity };
   assert.equal(Object.hasOwn(historical, 'owner'), false);
+  assert.equal(Object.hasOwn(historical, 'uploadIdentity'), false);
   await assert.rejects(files.select({ ...choice, threadId: 'chat-without-file' }), /Library view/);
   await assert.rejects(files.select({ ...choice, sourceClientId: 'other' }), /selected tab/);
   messageId = 'changed-message';
@@ -199,6 +205,17 @@ test('file library lists the composer project and pins selections to the listed 
   await assert.rejects(files.select(choice), /Library view/);
   assert.equal(fetchCount, 0);
   includeDuplicate = false;
+  uploadIdentity = undefined;
+  assert.deepEqual((await files.list('original')).files.map(file => file.source), ['project', 'bridge']);
+  await assert.rejects(files.select(choice), /Library view/);
+  uploadIdentity = 'b'.repeat(64);
+  await assert.rejects(files.select(choice), /selection changed/);
+  uploadIdentity = upload.historySource.uploadIdentity;
+  navigateBeforeDispatch = true;
+  await assert.rejects(files.select(choice), { code: 'LIBRARY_SOURCE_CHANGED' });
+  assert.equal(fetchCount, 0);
+  navigateBeforeDispatch = false;
+  activeSession = 'original';
   const retained = await files.select(choice);
   assert.equal(fetchCount, 1);
   const [captured] = await files.capture([retained.id]);

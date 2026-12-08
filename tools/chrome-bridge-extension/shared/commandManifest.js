@@ -119,6 +119,10 @@
         'artifact.history.read requires a conversation and source message');
       issue(errors, text(artifact.name).length > 0 && text(artifact.name).length <= 255,
         'artifact.history.read requires a file name');
+      if (Object.hasOwn(source, 'uploadIdentity')) {
+        issue(errors, Object.hasOwn(source, 'attachmentIndex') && /^[a-f0-9]{64}$/.test(text(source.uploadIdentity)),
+          'artifact.history.read upload identity is invalid');
+      }
       if (Object.hasOwn(source, 'attachmentIndex')) {
         issue(errors, Number.isInteger(source.attachmentIndex) && source.attachmentIndex >= 0 && source.attachmentIndex < 100
           && !artifact.url && !artifact.src && !artifact.downloadUrl, 'artifact.history.read requires a user attachment index');

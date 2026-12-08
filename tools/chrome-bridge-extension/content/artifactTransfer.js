@@ -61,17 +61,22 @@
       const signal = payload.signal || null;
       try {
         if (payload.type === 'artifact.history.read') {
-          const { sessionId, messageId, attachmentIndex } = artifact.historySource || {};
+          const { sessionId, messageId, attachmentIndex, uploadIdentity } = artifact.historySource || {};
           const uploaded = Number.isInteger(attachmentIndex);
           const reconciliation = globalThis.ChatGptConversationReconciliation;
           const resolved = uploaded
             ? await reconciliation.readUploadedFile({ conversationId: sessionId, userMessageId: messageId,
-              fileName: artifact.name, fileSize: artifact.size, attachmentIndex,
+              fileName: artifact.name, fileSize: artifact.size, attachmentIndex, uploadIdentity,
             }, { signal })
             : await reconciliation.readGeneratedFile(messageId, artifact.name, {
               history: { conversationId: sessionId, reference: artifact.url }, signal,
             });
           checkFileRateLimit(resolved.rateLimit);
+          if (resolved.reason === 'upload_identity_changed') {
+            throw Object.assign(new Error('The historical attachment changed. Refresh the chat and choose the file again.'), {
+              code: 'UPLOAD_IDENTITY_CHANGED',
+            });
+          }
           if (resolved.status !== 'available') {
             throw new Error(`ChatGPT could not provide this file (${resolved.reason || resolved.status})`);
           }

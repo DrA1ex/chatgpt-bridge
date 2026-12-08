@@ -1,6 +1,7 @@
 import '../../../tools/chrome-bridge-extension/shared/commandManifest.js';
 import { makeRequestId } from '../../protocol.js';
 import { log } from '../../logger.js';
+import { validateCommandSource } from '../clientSelection.js';
 import { abortError } from '../requestState.js';
 import { TransferAccumulator, receiveInlineTransfer } from '../transferIntegrity.js';
 import { browserOperation, CHATGPT_RATE_LIMIT } from '../browserOperationLimiter.js';
@@ -311,7 +312,7 @@ export class BridgeCommandRegistry {
       throw new Error('Select a connected browser tab before sending this operation');
     }
     const source = operation?.category === 'write' && this.hub.clients?.find(client => client.id === sourceClientId);
-    const { url: sourceUrl, contentEpoch: sourceEpoch } = source || {};
+    const writeSource = source && { url: source.url, contentEpoch: source.contentEpoch };
     if (type !== 'request.release' && type !== 'command.cancel') {
       await this.waitForReleaseBarrier(sourceClientId, timeoutMs);
     }
@@ -326,11 +327,9 @@ export class BridgeCommandRegistry {
       if (operation && this.isReleasePending(sourceClientId)) {
         throw Object.assign(new Error('Browser source entered release while the operation was queued'), { code: 'BROWSER_RELEASE_PENDING' });
       }
-      if (source) {
-        const latest = this.hub.clients.find(client => client.id === sourceClientId);
-        if (!latest || latest.url !== sourceUrl || latest.contentEpoch !== sourceEpoch || latest.ready === false || latest.quarantined) {
-          throw Object.assign(new Error('Browser source changed before the operation could run'), { code: 'BROWSER_WRITE_SOURCE_CHANGED' });
-        }
+      const pinnedUpload = type === 'artifact.history.read' && Boolean(payload.artifact?.historySource?.uploadIdentity);
+      if (writeSource || pinnedUpload) {
+        validateCommandSource(this.hub.clients?.find(client => client.id === sourceClientId), writeSource, pinnedUpload);
       }
       if (operation) options.validateDispatch?.(sourceClientId);
     };

@@ -47,17 +47,18 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
     const uploads = item.content?.historyAttachments;
     if (item.type === 'user_message' && Array.isArray(uploads)) {
       const historyAttachments = uploads.map(file => {
-        const { attachmentIndex, ...attachment } = file;
+        const { attachmentIndex, uploadIdentity, ...attachment } = file;
         if (!Number.isInteger(attachmentIndex) || attachmentIndex < 0 || attachmentIndex >= 100
           || typeof file.name !== 'string' || !file.name || file.name.length > 255) return attachment;
-        const hash = createHash('sha256').update(JSON.stringify([
-          thread.sessionId, messageId, attachmentIndex, file.name, file.size,
-        ])).digest('hex');
+        const provedUpload = typeof uploadIdentity === 'string' && /^[a-f0-9]{64}$/.test(uploadIdentity) ? { uploadIdentity } : {};
+        const locator = [thread.sessionId, messageId, attachmentIndex, file.name, file.size];
+        if (provedUpload.uploadIdentity) locator.push(uploadIdentity);
+        const hash = createHash('sha256').update(JSON.stringify(locator)).digest('hex');
         const artifactId = `history_upload_${hash}`;
         registered.push({ id: artifactId, kind: 'file', name: file.name, size: file.size,
-          fromHistory: true, historySource: { sessionId: thread.sessionId, messageId, attachmentIndex },
+          fromHistory: true, historySource: { sessionId: thread.sessionId, messageId, attachmentIndex, ...provedUpload },
         });
-        return { ...attachment, ...(includeAttachmentIndex ? { attachmentIndex } : {}), artifactId };
+        return { ...attachment, ...(includeAttachmentIndex ? { attachmentIndex, ...provedUpload } : {}), artifactId };
       });
       return [{ ...item, content: { ...item.content, historyAttachments } }];
     }

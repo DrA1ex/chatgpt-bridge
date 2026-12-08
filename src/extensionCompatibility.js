@@ -4,13 +4,14 @@ const require = createRequire(import.meta.url);
 const packageInfo = require('../package.json');
 
 export const BRIDGE_VERSION = String(packageInfo.version || '0.0.0');
+export const UPLOAD_IDENTITY_MIN_CONTENT_VERSION = '4.9.9';
 
 export const EXTENSION_COMPATIBILITY = Object.freeze({
   protocolVersion: 5,
   minProtocolVersion: 5,
   maxProtocolVersion: 5,
   minExtensionVersion: '2.9.7',
-  recommendedExtensionVersion: '2.9.8',
+  recommendedExtensionVersion: '2.9.9',
   minContentVersion: '4.9.7',
 });
 

@@ -522,6 +522,17 @@ test('imported history keeps same-name files with their respective answers', asy
     { sessionId: 'session_test', messageId: 'a1' }, { sessionId: 'session_test', messageId: 'a2' },
   ]);
   assert.deepEqual((await call('thread/get', params)).result.items, items);
+  const uploadIdentity = 'a'.repeat(64);
+  historyAttachments[0].uploadIdentity = uploadIdentity;
+  await call('thread/history/refresh', { threadId: params.threadId, sourceClientId: 'tab' });
+  const { result: { items: refreshed } } = await call('thread/get', params);
+  const [verifiedUpload] = refreshed[0].attachments;
+  assert.notEqual(verifiedUpload.artifactId, upload.artifactId);
+  assert.deepEqual(verifiedUpload, { ...upload, artifactId: verifiedUpload.artifactId });
+  assert.ok(!JSON.stringify(refreshed).includes(uploadIdentity));
+  assert.deepEqual(descriptors.get(verifiedUpload.artifactId).historySource,
+    { sessionId: 'session_test', messageId: 'u1', attachmentIndex: 0, uploadIdentity });
+  assert.deepEqual(refreshed.slice(1), items.slice(1));
 });
 
 test('history fallback navigates only an idle tab and refreshes only the imported prefix', async () => {

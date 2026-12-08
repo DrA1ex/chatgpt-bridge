@@ -82,13 +82,15 @@ export class LoopFiles {
       if (!isConcreteChatSessionId(thread?.sessionId) || !item.content?.sourceMessageId
         || (!item.content.imported && !item.content.historyCanonical)) continue;
       for (const file of item.content?.historyAttachments || []) {
-        if (!file.artifactId || !Number.isInteger(file.attachmentIndex) || file.attachmentIndex < 0 || ambiguous.has(file.artifactId)) continue;
+        if (!file.artifactId || !/^[a-f0-9]{64}$/.test(file.uploadIdentity || '')
+          || !Number.isInteger(file.attachmentIndex) || file.attachmentIndex < 0 || ambiguous.has(file.artifactId)) continue;
         const entry = { id: file.artifactId, name: file.name, size: file.size, source: 'history',
-          owner: { sessionId: thread.sessionId, messageId: item.content.sourceMessageId, attachmentIndex: file.attachmentIndex } };
+          owner: { sessionId: thread.sessionId, messageId: item.content.sourceMessageId, attachmentIndex: file.attachmentIndex,
+            uploadIdentity: file.uploadIdentity } };
         const previous = historical.get(entry.id);
         if (previous && (previous.owner.messageId !== entry.owner.messageId
           || previous.owner.attachmentIndex !== entry.owner.attachmentIndex
-          || previous.name !== entry.name || previous.size !== entry.size)) {
+          || previous.owner.uploadIdentity !== entry.owner.uploadIdentity || previous.name !== entry.name || previous.size !== entry.size)) {
           historical.delete(entry.id);
           ambiguous.add(entry.id);
         } else {
@@ -119,12 +121,17 @@ export class LoopFiles {
     if (!selected) throw new Error('Choose a file available in this Library view');
     if (identity !== selectionIdentity(selected, threadId, cwd)) throw new Error('The Library selection changed. Reopen the Library and choose the file again');
     if (selected.source !== 'history') return this.#verifyRecord(selected);
-    const source = this.bridge.health().clients?.find(client => client.id === sourceClientId && client.ready
-      && client.compatible !== false && !client.quarantined && clientMatchesSession(client, selected.owner.sessionId));
-    if (!source) throw new Error('Connect this chat in the selected tab to reuse the historical attachment');
+    const validateDispatch = clientId => {
+      const source = clientId && clientId === sourceClientId && this.bridge.health().clients?.find(client => client.id === clientId && client.ready
+        && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined
+        && clientMatchesSession(client, selected.owner.sessionId));
+      if (!source) throw Object.assign(new Error('Connect this chat in the selected tab to reuse the historical attachment'),
+        { code: 'LIBRARY_SOURCE_CHANGED' });
+    };
+    validateDispatch(sourceClientId);
     const expectedArtifact = { historySource: selected.owner, name: selected.name };
     if (Number.isSafeInteger(selected.size)) expectedArtifact.size = selected.size;
-    const file = await this.bridge.fetchArtifact(id, { historySourceClientId: source.id, expectedArtifact });
+    const file = await this.bridge.fetchArtifact(id, { historySourceClientId: sourceClientId, expectedArtifact, validateDispatch });
     return localReference(await this.fileStore.retainVerifiedFile(file.id, { expected: { ...selected, name: file.name, sha256: file.sha256 },
       source: { type: 'history_attachment', artifactId: id, ...selected.owner } }));
   }
