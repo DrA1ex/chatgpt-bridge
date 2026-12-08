@@ -74,7 +74,7 @@ test('tab identification rejects previous content runtime when extension version
   });
   assert.equal(staleContent.compatible, false);
   assert.equal(staleContent.status, 'extension_outdated');
-  assert.match(staleContent.message, /Content runtime 4\.9\.4 is outdated/);
+  assert.match(staleContent.message, /Content runtime 4\.9\.5 is outdated/);
 });
 
 test('candidate package and extension versions match the release compatibility policy', async () => {
