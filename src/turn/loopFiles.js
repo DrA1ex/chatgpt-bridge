@@ -105,7 +105,7 @@ export class LoopFiles {
     if (!source) throw new Error('Connect this chat in the selected tab to reuse the historical attachment');
     const file = await this.bridge.fetchArtifact(id, { historySourceClientId: source.id,
       expectedArtifact: { historySource: selected.owner, name: selected.name } });
-    return localReference(await this.fileStore.retainVerifiedFile(file.id, { expected: { ...selected, sha256: file.sha256 },
+    return localReference(await this.fileStore.retainVerifiedFile(file.id, { expected: { ...selected, name: file.name, sha256: file.sha256 },
       source: { type: 'history_attachment', artifactId: id, ...selected.owner } }));
   }
 }

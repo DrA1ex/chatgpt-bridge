@@ -290,7 +290,11 @@ export class PromptLoopController {
       loop.errors = 0;
       loop.completedTurns++;
       loop.noProgress++;
-      if (loop.policy.checkpoint.enabled && this.checkpoints) await this.#checkProgress(loop, turn);
+      const interval = loop.policy.checkpoint.every;
+      const save = interval > 0 && loop.completedTurns % interval === 0;
+      if (loop.policy.checkpoint.enabled && this.checkpoints && (loop.policy.maxNoProgress || save)) {
+        await this.#checkProgress(loop, turn, save);
+      }
     } else if (turn.status === 'failed') {
       loop.errors++;
     }
@@ -342,22 +346,25 @@ export class PromptLoopController {
     loop.chats.at(-1).sessionId = sessionId;
   }
 
-  async #checkProgress(loop, turn) {
-    const snapshot = loop.policy.checkpoint.every && loop.completedTurns % loop.policy.checkpoint.every === 0;
+  async #checkProgress(loop, turn, save) {
+    loop.phase = 'verifying_checkpoint';
+    await this.#publish(loop);
     const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
-      turnId: turn.id, sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: Boolean(snapshot),
+      turnId: turn.id, sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: save,
     });
     loop.checkpointStatus = selected;
     if (selected.state !== 'matched') return;
-    if (!loop.checkpointDigests.includes(selected.file.sha256)) {
-      loop.checkpointDigests.push(selected.file.sha256);
+    if (!loop.checkpointDigests.includes(selected.progressDigest)) {
+      loop.checkpointDigests.push(selected.progressDigest);
       loop.noProgress = 0;
     }
-    if (snapshot) this.#recordCheckpoint(loop, selected.file, 'Interval');
+    if (save) this.#recordCheckpoint(loop, selected.file, 'Interval');
   }
 
   async #snapshot(loop, reason) {
     if (!this.checkpoints) throw new Error('Checkpoint storage is unavailable');
+    loop.phase = 'verifying_checkpoint';
+    await this.#publish(loop);
     const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
       sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: true,
     });

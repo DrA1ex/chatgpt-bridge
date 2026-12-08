@@ -196,6 +196,9 @@ export async function readZipJsonEntry(filePath, entryPath, options = {}) {
 export async function validateZipFile(filePath, options = {}) {
   const buffer = await fs.readFile(filePath);
   const parsed = parseZipBuffer(buffer, options);
+  const declaredContents = options.fingerprintContents && parsed.files.filter(file => !file.directory)
+    .map(file => [canonicalZipPath(file.path), file.uncompressedSize, file.crc32])
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
   return {
     ok: true,
     size: buffer.length,
@@ -203,6 +206,7 @@ export async function validateZipFile(filePath, options = {}) {
     totalUncompressedSize: parsed.totalUncompressedSize,
     files: parsed.files.map(({ path: name, directory, compressedSize, uncompressedSize }) => ({ path: name, directory, compressedSize, uncompressedSize })),
     sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+    ...(declaredContents ? { declaredContentsSha256: crypto.createHash('sha256').update(JSON.stringify(declaredContents)).digest('hex') } : {}),
     name: path.basename(filePath),
   };
 }

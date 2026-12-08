@@ -70,7 +70,11 @@ export class LoopCheckpoints {
     const candidateGroups = turnId
       ? [localCandidates(await this.metadataStore.getThread(threadId), await this.turnManager.getTurn(turnId))]
       : await this.#chatCandidates(threadId);
-    const group = candidateGroups.map(group => group.filter(candidate => match(candidate.artifact.name))).find(group => group.length);
+    let group;
+    for (const candidates of candidateGroups) {
+      const matches = candidates.filter(candidate => match(candidate.artifact.name));
+      if (matches.length) { group = matches; break; }
+    }
     if (!group) return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
     const candidates = [...new Map(group.map(candidate => [candidate.artifact.id, candidate])).values()];
     if (candidates.length > 1) return { state: 'ambiguous', message: 'Several files matched in the newest eligible turn', candidates: candidates.map(descriptor) };
@@ -93,15 +97,18 @@ export class LoopCheckpoints {
       if (!opened) throw new Error('Checkpoint was not materialized in Bridge storage');
       try {
         if (opened.size <= 0 || opened.size > MAX_BYTES) throw new Error('Checkpoint must contain 1 byte to 100 MiB');
+        let progressDigest = `file:${opened.sha256}`;
         if (/\.zip$/i.test(selected.name) || opened.mime === 'application/zip' || target.artifact.kind === 'archive') {
-          const zip = await validateZipFile(opened.absolutePath, { maxEntries: config.zipMaxEntries, maxUncompressedSize: config.zipMaxUncompressedSize });
+          const zip = await validateZipFile(opened.absolutePath, { maxEntries: config.zipMaxEntries,
+            maxUncompressedSize: config.zipMaxUncompressedSize, fingerprintContents: true });
           if (zip.sha256 !== opened.sha256) throw new Error('ZIP bytes changed during validation');
+          progressDigest = `zip:${zip.declaredContentsSha256}`;
         }
         const identity = { size: opened.size, sha256: opened.sha256, mime: opened.mime, name: opened.name };
-        if (!retain) return { state: 'matched', message: 'Checkpoint verified', file: { ...selected, ...identity, name: selected.name } };
+        if (!retain) return { state: 'matched', message: 'Checkpoint verified', progressDigest, file: { ...selected, ...identity, name: selected.name } };
         const file = await this.fileStore.retainVerifiedFile(opened.id, { expected: identity, name: selected.name,
-          source: { type: 'loop_checkpoint', threadId, turnId: selected.turnId, artifactId: selected.artifactId }, signal });
-        return { state: 'matched', message: 'Checkpoint verified and saved', file: {
+          source: { type: 'loop_checkpoint', threadId }, signal });
+        return { state: 'matched', message: 'Checkpoint verified and saved', progressDigest, file: {
           ...selected, id: file.id, name: file.name, size: file.size, mime: file.mime, sha256: file.sha256,
         } };
       } finally { await opened.close(); }
@@ -113,18 +120,20 @@ export class LoopCheckpoints {
 
   async #chatCandidates(threadId) {
     const { thread, turns, items } = await this.files.threadHistory(threadId);
+    if (!thread.metadata?.importedChat) return turns.map(turn => localCandidates(thread, turn));
     const sourceByTurn = new Map(turns.map(turn => [turn.id, turn]));
     const turnsInView = new Set();
     const groups = [];
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
-      if (item.type !== 'agent_message' || item.status !== 'completed' || turnsInView.has(item.turnId)) continue;
-      turnsInView.add(item.turnId);
+      if (item.status !== 'completed' || turnsInView.has(item.turnId)) continue;
       const turn = sourceByTurn.get(item.turnId);
-      if (turn) {
+      if (turn && ['agent_message', 'artifact'].includes(item.type)) {
+        turnsInView.add(item.turnId);
         const candidates = localCandidates(thread, turn);
         if (candidates.length) groups.push(candidates);
-      } else if (item.content?.imported && thread.metadata?.importedHistory?.source === 'conversation-record') {
+      } else if (!turn && item.type === 'agent_message' && item.content?.imported && thread.metadata?.importedHistory?.source === 'conversation-record') {
+        turnsInView.add(item.turnId);
         const messageId = item.content.sourceMessageId;
         if (!thread.metadata.importedMessages?.some(message => message.id === messageId && message.role === 'assistant' && message.status !== 'in_progress')) continue;
         const candidates = items.filter(candidate => candidate.type === 'artifact' && candidate.turnId === item.turnId
@@ -135,8 +144,6 @@ export class LoopCheckpoints {
         })));
       }
     }
-    // Artifact-only turns may have no assistant text item.
-    if (!thread.metadata?.importedChat) return turns.map(turn => localCandidates(thread, turn));
     return groups;
   }
 }

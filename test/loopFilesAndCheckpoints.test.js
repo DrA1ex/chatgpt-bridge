@@ -55,6 +55,11 @@ test('checkpoint tests order by finished turn, fail closed on ties, and retain v
   assert.equal(selected.file.sha256, stored.sha256);
   assert.equal((await fileStore.get(selected.file.id)).kind, 'upload');
   assert.equal((await checkpoints.select('target', policy, { retain: true })).file.id, selected.file.id);
+  await writeZip(zipPath, [{ name: 'project/hello.txt', data: 'hello\n', modifiedAt: '2021-06-01T04:00:00Z' }]);
+  await fileStore.importArtifactPath({ artifactId: two.id, filePath: zipPath, name: two.name, mime: 'application/zip', metadata: two });
+  const repacked = await checkpoints.select('target', policy);
+  assert.notEqual(repacked.file.sha256, selected.file.sha256);
+  assert.equal(repacked.progressDigest, selected.progressDigest);
   await fileStore.putArtifact({ artifactId: two.id, name: two.name, content: 'new bytes', metadata: artifact(two.id, two.name, 'another-request') });
   const wrongOwner = await checkpoints.select('target', policy, { retain: true });
   assert.equal(wrongOwner.state, 'invalid');
