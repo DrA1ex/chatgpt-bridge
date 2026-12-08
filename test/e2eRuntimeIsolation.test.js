@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { writeLoopEvidence } from '../scripts/e2e/diagnostics.js';
-import { resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
+import { mockBrowserBudgetEnvironment, resolveBridgeRuntime } from '../scripts/e2e/runtime.js';
 import { inspectLoopBrowser, prepareIsolatedE2eTab } from '../scripts/e2e/startup-extension.js';
 import { cleanupLoopEvidenceTab } from '../scripts/e2e/loop-tab-cleanup.js';
 import { cleanRollover } from '../scripts/e2e/scenarios/loop-rollover.js';
@@ -51,6 +51,18 @@ test('live or externally managed E2E keeps explicitly supplied credentials', asy
 
   assert.equal(options.apiToken, 'live-api');
   assert.equal(options.bridgeToken, 'live-bridge');
+});
+
+test('only an auto-started mock Bridge receives synthetic budgets and explicit limits still apply', () => {
+  const env = { BROWSER_READ_PER_SECOND: '1', BROWSER_WRITE_PER_MINUTE: '30' };
+  assert.deepEqual(mockBrowserBudgetEnvironment({ mockChatGpt: true, autoStartServer: true }, env), {
+    BROWSER_READ_PER_SECOND: '1',
+    BROWSER_READ_PER_MINUTE: '600',
+    BROWSER_WRITE_PER_SECOND: '12',
+    BROWSER_WRITE_PER_MINUTE: '30',
+  });
+  assert.deepEqual(mockBrowserBudgetEnvironment({ mockChatGpt: true, autoStartServer: false }, env), {});
+  assert.deepEqual(mockBrowserBudgetEnvironment({ mockChatGpt: false, autoStartServer: true }, env), {});
 });
 
 const exactTabClient = {

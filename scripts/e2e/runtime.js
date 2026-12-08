@@ -3,6 +3,18 @@ import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import path from 'node:path';
 
+const MOCK_BROWSER_BUDGETS = Object.freeze({
+  BROWSER_READ_PER_SECOND: '30',
+  BROWSER_READ_PER_MINUTE: '600',
+  BROWSER_WRITE_PER_SECOND: '12',
+  BROWSER_WRITE_PER_MINUTE: '600',
+});
+
+export function mockBrowserBudgetEnvironment({ mockChatGpt, autoStartServer }, env = process.env) {
+  if (!mockChatGpt || !autoStartServer) return {};
+  return Object.fromEntries(Object.entries(MOCK_BROWSER_BUDGETS).map(([name, value]) => [name, env[name] ?? value]));
+}
+
 async function findFreeLoopbackPort() {
   return await new Promise((resolve, reject) => {
     const server = net.createServer();

@@ -30,6 +30,8 @@ npm ci
 npm run test:e2e -- --mock-chatgpt --no-reload-extension
 ```
 
+The auto-started mock Bridge uses 30 reads and 12 writes per second, with 600 per minute for each category. The matrix runs several browser-heavy cases against a synthetic runtime in quick succession. Explicit browser budget environment variables override each mock default, including for limiter-specific tests. Live and externally managed runs use the configured server budgets.
+
 Run the sandbox-safe contract matrix when package installation or native builds are unavailable:
 
 ```bash

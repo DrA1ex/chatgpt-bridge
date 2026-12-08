@@ -37,7 +37,7 @@ import { createScenarioRunner } from './e2e/scenario-runner.js';
 import { artifactsFromTurnSnapshot, isZipArtifactCandidate } from './e2e/artifact-selection.js';
 import { abortableDelay, createE2eInterruptionController, createE2eSignalCoordinator, isE2eInterruption, ownedBridgeSpawnOptions, terminateOwnedChild } from './e2e/interruption.js';
 import { stopInterruptedBridgeWork } from './e2e/interrupted-cleanup.js';
-import { initializeDiagnostics, resolveBridgeRuntime, writeDiagnosticCheckpoint } from './e2e/runtime.js';
+import { initializeDiagnostics, mockBrowserBudgetEnvironment, resolveBridgeRuntime, writeDiagnosticCheckpoint } from './e2e/runtime.js';
 import { startMockChatGptRuntime, stopMockChatGptRuntime } from './e2e/mock-chatgpt/runtime.js';
 import { cleanupExactE2eDownloadFiles, verifyExactE2eDownloadFilesAbsent } from './e2e/download-source-cleanup.js';
 import { alternativeSelectionOption, explicitSelectionCases, intelligenceSnapshotFromApplied, normalizeSelectionValue, optionLabel, selectedOption, selectionOptionMatches } from './e2e/intelligence-selection.js';
@@ -162,8 +162,11 @@ async function startBridgeIfNeeded(options, { deferConsoleOutput = false } = {})
   if (!options.autoStartServer) throw new Error(`Bridge is not reachable at ${options.baseUrl}`);
   step(`Starting isolated bridge at ${options.baseUrl}`);
   const parsed = new URL(options.baseUrl);
+  const mockBudgets = mockBrowserBudgetEnvironment(options);
+  if (options.mockChatGpt) testLog('info', 'runner', 'Browser budgets for the isolated synthetic matrix', mockBudgets);
   const childEnv = {
     ...process.env,
+    ...mockBudgets,
     HOST: parsed.hostname,
     PORT: String(options.port),
     PUBLIC_BASE_URL: options.baseUrl,
