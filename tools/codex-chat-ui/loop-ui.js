@@ -640,7 +640,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   function renderView(view) {
     activeView = view;
     hideTooltip();
-    const isConfig = view === 'config';
+    const isConfig = view === 'config', isRunning = current?.status === 'running';
     $('loopConfigPane').hidden = !isConfig;
     $('loopManagePane').hidden = view !== 'manage';
     $('loopHistoryPane').hidden = view !== 'history';
@@ -649,7 +649,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopHeaderModeLabel').textContent = view === 'manage' ? 'Manage workflows' : 'Run history';
     $('loopToggleSaveDrawer').hidden = !isConfig;
     $('loopHistoryTab').hidden = !isConfig;
-    $('loopConfigTab').hidden = isConfig;
+    $('loopConfigTab').hidden = isConfig || isRunning;
     $('loopToggleSaveDrawer').setAttribute('aria-pressed', String(view === 'manage'));
     $('loopConfigTab').setAttribute('aria-pressed', String(isConfig));
     $('loopHistoryTab').setAttribute('aria-pressed', String(view === 'history'));
@@ -680,24 +680,48 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     badge.textContent = running ? 'Live' : String(loops.length);
     badge.className = running ? 'loop-pill warn' : 'loop-pill';
 
+    const statTile = (val, label, cls = '') => { const n = element('span', '', `loop-stat${cls ? ` ${cls}` : ''}`); n.append(element('strong', String(val)), ` ${label}`); return n; };
+    const runSection = (title, content) => { const b = element('div', '', 'loop-run-section'); b.append(element('h4', title), content); return b; };
+    const runLog = (title, rows) => {
+      const list = element('ul', '', 'loop-run-list');
+      for (const [turn, text, cls] of rows) { const li = element('li', '', 'loop-run-log-item'); li.append(element('span', `Turn ${turn}`, `loop-pill${cls ? ` ${cls}` : ''}`), element('span', text)); list.append(li); }
+      return runSection(title, list);
+    };
+    const runFileRow = (file, turn) => {
+      const row = element('li', '', 'loop-run-row'), main = element('div', '', 'loop-run-row-main'), meta = element('div', '', 'loop-run-row-meta');
+      if (turn != null) main.append(element('span', `Turn ${turn}`, 'loop-pill'));
+      const title = Object.assign(element('span', file.name || 'Unnamed file', 'loop-run-row-title'), { title: file.name || '' });
+      main.append(title);
+      if (file.size != null) meta.append(element('span', formatBytes(file.size)));
+      if (file.sha256) meta.append(Object.assign(element('span', `sha256:${file.sha256.slice(0, 8)}…`, 'loop-run-hash'), { title: `SHA-256: ${file.sha256}` }));
+      if (turn != null && file.id) meta.append(Object.assign(element('a', 'Download', 'loop-run-link'), { href: `/attachment/${encodeURIComponent(file.id)}`, download: file.name }));
+      row.append(main, meta);
+      return row;
+    };
+
     const host = $('loopRunList');
     const openRuns = new Set(Array.from(host.querySelectorAll('details[open]'), node => node.dataset.runId));
     const records = loops.map((loop, index) => {
       const card = element('details');
       card.dataset.runId = loop.id;
+      card.dataset.running = String(loop.status === 'running');
       card.open = openRuns.has(loop.id) || index === 0;
 
       const summary = element('summary');
       const tone = outcomeTones[loop.status] || '';
-      summary.append(element('span', outcomes[loop.status] || loop.status, `loop-pill${tone ? ` ${tone}` : ''}`));
-      summary.append(element('span', [loop.scenario, loopSummary(loop)].filter(Boolean).join(' · ')));
+      summary.append(element('span', outcomes[loop.status] || loop.status, `loop-pill${tone ? ` ${tone}` : ''}${loop.status === 'running' ? ' running-dot' : ''}`));
+      if (loop.scenario) summary.append(element('span', loop.scenario, 'loop-run-title'));
+      summary.append(element('span', loopSummary(loop), 'loop-run-sub'));
       card.append(summary);
 
       const body = element('div', '', 'loop-run-body');
-      if (loop.startedAt) body.append(element('p', `Started ${new Date(loop.startedAt).toLocaleString()}`));
+      const topbar = element('div', '', 'loop-run-topbar');
+      if (loop.startedAt) topbar.append(element('span', `Started ${new Date(loop.startedAt).toLocaleString()}`, 'loop-run-time'));
       const actionsRow = element('div', '', 'loop-row-actions');
       if (loop.status === 'running') {
-        actionsRow.append(button('Stop Loop', stop));
+        const stopBtn = button('Stop Loop', stop);
+        stopBtn.classList.add('loop-btn-danger');
+        actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
         const lastChat = loop.chats?.at(-1);
         if (lastChat && navigate) {
@@ -708,9 +732,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
               arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy });
               setPrompt?.('Continue the original task using the plan and results already recorded in this conversation.');
               notify?.('Ready to resume in the last chat — review the prompt and press Send.');
-            } catch (error) {
-              notify?.(error.message, true);
-            }
+            } catch (error) { notify?.(error.message, true); }
           });
           btn.classList.add('loop-btn-accent');
           actionsRow.append(btn);
@@ -720,80 +742,65 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
           btn.classList.add('loop-btn-accent');
           actionsRow.append(btn);
         }
-        actionsRow.append(button('Reuse settings in Setup', () => {
-          scenarioSelect.value = '';
-          $('loopScenarioName').value = '';
-          $('loopScenarioPrompt').value = '';
-          fillPolicy(loop.policy);
-          renderAttachments();
-          selectStepTab('basics');
-          renderView('config');
+        actionsRow.append(button('Reuse settings', () => {
+          scenarioSelect.value = ''; $('loopScenarioName').value = ''; $('loopScenarioPrompt').value = '';
+          fillPolicy(loop.policy); renderAttachments(); selectStepTab('basics'); renderView('config');
           setMessage('loopConfigStatus', 'Loaded settings from previous run. Adjust if needed and click "Use for next message" to resume.');
         }));
       }
-      if (actionsRow.children.length) body.append(actionsRow);
+      if (actionsRow.children.length) topbar.append(actionsRow);
+      if (topbar.children.length) body.append(topbar);
+
+      const metrics = element('div', '', 'loop-run-metrics');
+      metrics.append(statTile(loop.errors || 0, 'errors'), statTile(loop.noProgress || 0, 'no-progress'), statTile(loop.rollovers || 0, 'rollovers'));
+      if (loop.deadlineAt && loop.status === 'running') metrics.append(statTile(new Date(loop.deadlineAt).toLocaleTimeString(), 'deadline', 'warn'));
+      body.append(metrics);
       if (loop.decision) body.append(element('p', decisionDescription(loop.decision)));
       if (loop.pendingRollover?.rateLimit?.recommendation) body.append(element('p', loop.pendingRollover.rateLimit.recommendation));
-      const metrics = element('div', '', 'loop-run-metrics');
-      metrics.append(
-        element('span', `${loop.errors || 0} errors`, 'loop-pill'),
-        element('span', `${loop.noProgress || 0} no-progress`, 'loop-pill'),
-        element('span', `${loop.rollovers || 0} rollovers`, 'loop-pill'),
-      );
-      if (loop.deadlineAt && loop.status === 'running') metrics.append(element('span', `Deadline ${new Date(loop.deadlineAt).toLocaleTimeString()}`, 'loop-pill warn'));
-      body.append(metrics);
 
       const chats = loop.chats || [];
       if (chats.length) {
-        body.append(element('h4', 'Chats'));
-        const list = element('ul');
+        const list = element('ul', '', 'loop-run-list');
         for (const [chatIndex, chat] of chats.entries()) {
-          const item = element('li');
-          const label = chatIndex === 0 ? 'Original chat' : `Continued chat ${chatIndex}`;
-          item.append(button(`${label}${chat.threadId === loop.currentThreadId ? ' · Current' : ''}`, () => { dialog.close(); navigate(chat); }));
+          const item = element('li', '', 'loop-run-row');
+          const main = element('div', '', 'loop-run-row-main');
+          main.append(element('span', chatIndex === 0 ? 'Original chat' : `Continued chat ${chatIndex}`, 'loop-run-row-title'));
+          if (chat.threadId === loop.currentThreadId) main.append(element('span', 'Current', 'loop-pill active'));
+          const meta = element('div', '', 'loop-run-row-meta');
+          const openBtn = element('button', 'Open chat', 'loop-run-link');
+          openBtn.type = 'button';
+          openBtn.addEventListener('click', () => { dialog.close(); navigate(chat); });
+          meta.append(openBtn);
           if (/^[A-Za-z0-9_-]{1,128}$/.test(chat.sessionId || '')) {
-            const link = Object.assign(element('a', 'View in ChatGPT'), { href: `https://chatgpt.com/c/${encodeURIComponent(chat.sessionId)}`, target: '_blank', rel: 'noopener noreferrer' });
-            item.append(' ', link);
+            meta.append(Object.assign(element('a', 'ChatGPT ↗', 'loop-run-link'), { href: `https://chatgpt.com/c/${encodeURIComponent(chat.sessionId)}`, target: '_blank', rel: 'noopener noreferrer' }));
           }
+          item.append(main, meta);
           list.append(item);
         }
-        body.append(list);
+        body.append(runSection('Chats', list));
       }
       if (loop.attachments?.length) {
-        body.append(element('h4', 'Starting attachments'));
-        const list = element('ul', '', 'loop-file-list');
-        listFiles(list, loop.attachments, '');
-        body.append(list);
+        const list = element('ul', '', 'loop-run-list');
+        for (const file of loop.attachments) list.append(runFileRow(file));
+        body.append(runSection('Starting attachments', list));
       }
       if (loop.checkpointStatus && (loop.checkpointStatus.state !== 'invalid' || !loop.checkpointFailures?.length)) body.append(element('p', checkpointSummary(loop.checkpointStatus)));
-      if (loop.checkpointFailures?.length) {
-        body.append(element('h4', 'Checkpoint failures'));
-        const list = element('ul');
-        for (const result of loop.checkpointFailures) list.append(element('li', `Turn ${result.iteration} · ${checkpointSummary(result)}`));
-        body.append(list);
-      }
+      if (loop.checkpointFailures?.length) body.append(runLog('Checkpoint failures', loop.checkpointFailures.map(r => [r.iteration, checkpointSummary(r), 'warn'])));
       if (loop.checkpoints?.length) {
-        body.append(element('h4', 'Saved checkpoints'));
-        const list = element('ul');
-        for (const file of loop.checkpoints) {
-          const item = element('li', `Turn ${file.iteration} · ${fileDescription(file)}`);
-          if (file.id) item.append(' ', Object.assign(element('a', 'Download'), { href: `/attachment/${encodeURIComponent(file.id)}`, download: file.name }));
-          list.append(item);
-        }
-        body.append(list);
+        const list = element('ul', '', 'loop-run-list');
+        for (const file of loop.checkpoints) list.append(runFileRow(file, file.iteration));
+        body.append(runSection('Saved checkpoints', list));
       }
       if (loop.signals?.completion) {
-        const marks = element('details');
-        marks.append(element('summary', 'Run markers'), element('p', `Completion · ${loop.signals.completion}`));
-        for (const signal of loop.signals.custom || []) marks.append(element('p', `${signal.name} · ${signal.marker}`));
+        const marks = element('details', '', 'loop-run-markers');
+        const allMarks = [['Completion', loop.signals.completion], ...(loop.signals.custom || []).map(s => [s.name, s.marker])];
+        const mSum = element('summary'), mBody = element('div', '', 'loop-run-markers-body');
+        mSum.append('Run markers', element('span', String(allMarks.length), 'loop-pill'));
+        for (const [label, marker] of allMarks) { const r = element('div', '', 'loop-marker-row'); r.append(element('span', label), element('code', marker)); mBody.append(r); }
+        marks.append(mSum, mBody);
         body.append(marks);
       }
-      if (loop.history?.length) {
-        body.append(element('h4', 'Turn decisions'));
-        const decisions = element('ul');
-        for (const entry of [...loop.history].reverse()) decisions.append(element('li', `Turn ${entry.iteration} · ${decisionDescription(entry)}`));
-        body.append(decisions);
-      }
+      if (loop.history?.length) body.append(runLog('Turn decisions', [...loop.history].reverse().map(e => [e.iteration, decisionDescription(e), ''])));
       card.append(body);
       return card;
     });
@@ -801,15 +808,16 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   }
 
   function decisionDescription(entry) {
-    return [entry.rule, actions[entry.action] || entry.action, entry.reason, entry.errorCode]
-      .filter(Boolean).join(' · ');
+    return [entry.rule, actions[entry.action] || entry.action, entry.reason, entry.errorCode].filter(Boolean).join(' · ');
   }
 
   function updateRun(loop) {
     current = loop;
     if (!dialog.open) return;
-    $('loopConfigTab').disabled = loop?.status === 'running';
-    if ($('loopConfigTab').disabled) renderView('history');
+    const isRunning = loop?.status === 'running';
+    $('loopConfigTab').disabled = isRunning;
+    $('loopConfigTab').hidden = activeView === 'config' || isRunning;
+    if (isRunning) renderView('history');
     renderHistory(loop ? [loop, ...history.filter(record => record.id !== loop.id)] : history);
   }
 
