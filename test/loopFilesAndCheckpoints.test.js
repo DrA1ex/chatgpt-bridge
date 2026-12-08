@@ -67,7 +67,7 @@ test('checkpoint tests order by finished turn, fail closed on ties, and retain v
   assert.equal((await fileStore.get(selected.file.id)).sha256, stored.sha256);
 });
 
-test('file library only scans the selected history and returns verified immutable local references', async t => {
+test('file library lists the composer project and pins selections to the listed file and history', async t => {
   const { fileStore } = await makeStore(t);
   const local = await fileStore.putUpload({ name: 'explicit.txt', content: 'hello', source: 'webui-library' });
   const privateFile = await fileStore.putUpload({ name: 'project.zip', content: 'project', source: 'local-path' });
@@ -75,28 +75,54 @@ test('file library only scans the selected history and returns verified immutabl
   const upload = { id: 'earlier', kind: 'file', name: 'past.txt', size: 3,
     historySource: { sessionId: 'original', messageId: 'native-message', attachmentIndex: 2 } };
   const imported = await fileStore.putArtifact({ artifactId: upload.id, name: upload.name, content: 'old', metadata: upload });
+  let messageId = upload.historySource.messageId;
+  let includeDuplicate = false;
+  let fetchCount = 0;
+  const historyUpload = sourceMessageId => ({
+    type: 'user_message', status: 'completed', content: { imported: true, sourceMessageId,
+      historyAttachments: [{ artifactId: upload.id, name: upload.name, size: upload.size, attachmentIndex: 2 }] },
+  });
   const files = new LoopFiles({ fileStore, metadataStore: { getThread: async id => {
     assert.ok(authorized.includes(id));
     return { ...thread, id, cwd: id === 'original' ? '/disposable-project' : '' };
-  } }, turnManager: { listTurns: async () => [], getItems: async ({ threadId }) => threadId === 'original' ? [{
-    type: 'user_message', status: 'completed', content: { imported: true, sourceMessageId: 'native-message',
-      historyAttachments: [{ artifactId: upload.id, name: upload.name, size: upload.size, attachmentIndex: 2 }] },
-  }] : [] }, existingChats: { historyView: async (_, items) => ({ items }) }, projectService: { listSnapshotFiles: async cwd =>
-    cwd ? [{ id: privateFile.id, sha256: privateFile.sha256 }] : [] }, bridge: {
+  } }, turnManager: { listTurns: async () => [], getItems: async ({ threadId }) => threadId === 'original'
+    ? [historyUpload(messageId), ...(includeDuplicate ? [historyUpload('another-message')] : [])] : [] },
+  existingChats: { historyView: async (_, items) => ({ items }) }, projectService: { listSnapshotFiles: async cwd =>
+    cwd === '/disposable-project' ? [{ id: privateFile.id, sha256: privateFile.sha256 }] : [] }, bridge: {
     health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' } }] }),
     fetchArtifact: async (id, options) => {
+      fetchCount++;
       assert.equal(id, upload.id);
       assert.equal(options.historySourceClientId, 'source');
-      assert.deepEqual(options.expectedArtifact.historySource, upload.historySource);
+      assert.deepEqual(options.expectedArtifact, { name: upload.name, size: upload.size, historySource: upload.historySource });
       return imported;
     },
   } });
   assert.deepEqual((await files.list()).files.map(file => file.id), [local.id]);
-  assert.deepEqual((await files.list('original')).files.map(file => file.source), ['project', 'history', 'bridge']);
-  assert.equal((await files.list('original')).remoteAvailable, false);
-  await assert.rejects(files.select({ threadId: 'chat-without-file', id: upload.id, sourceClientId: 'source' }), /Library view/);
-  await assert.rejects(files.select({ threadId: 'original', id: upload.id, sourceClientId: 'other' }), /selected tab/);
-  const retained = await files.select({ threadId: 'original', id: upload.id, sourceClientId: 'source' });
+  const fresh = await files.list('', '/disposable-project');
+  assert.deepEqual(fresh.files.map(file => file.id), [privateFile.id, local.id]);
+  const [projectFile] = fresh.files;
+  const projectChoice = { cwd: '/disposable-project', id: projectFile.id, selectionIdentity: projectFile.selectionIdentity };
+  assert.equal((await files.select(projectChoice)).sha256, privateFile.sha256);
+  await assert.rejects(files.select({ ...projectChoice, cwd: '/outside-project' }), /Library view/);
+  const listed = await files.list('original');
+  assert.deepEqual(listed.files.map(file => file.source), ['project', 'history', 'bridge']);
+  assert.equal(listed.remoteAvailable, false);
+  const historical = listed.files.find(file => file.id === upload.id);
+  const choice = { threadId: 'original', id: upload.id, sourceClientId: 'source', selectionIdentity: historical.selectionIdentity };
+  assert.equal(Object.hasOwn(historical, 'owner'), false);
+  await assert.rejects(files.select({ ...choice, threadId: 'chat-without-file' }), /Library view/);
+  await assert.rejects(files.select({ ...choice, sourceClientId: 'other' }), /selected tab/);
+  messageId = 'changed-message';
+  await assert.rejects(files.select(choice), /selection changed/);
+  messageId = upload.historySource.messageId;
+  includeDuplicate = true;
+  assert.deepEqual((await files.list('original')).files.map(file => file.source), ['project', 'bridge']);
+  await assert.rejects(files.select(choice), /Library view/);
+  assert.equal(fetchCount, 0);
+  includeDuplicate = false;
+  const retained = await files.select(choice);
+  assert.equal(fetchCount, 1);
   const [captured] = await files.capture([retained.id]);
   assert.deepEqual(captured, retained);
   await fileStore.putArtifact({ artifactId: upload.id, name: upload.name, content: 'changed', metadata: upload });

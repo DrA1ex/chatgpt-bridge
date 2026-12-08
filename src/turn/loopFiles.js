@@ -1,7 +1,13 @@
+import { createHash } from 'node:crypto';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 
 const MAX_FILES = 32;
 const localReference = ({ id, name, size, mime, sha256 }) => ({ id, name, size, mime, sha256 });
+
+function selectionIdentity(file, threadId, cwd) {
+  return createHash('sha256').update(JSON.stringify([threadId || '', cwd || '', file])).digest('hex');
+}
 
 export class LoopFiles {
   constructor({ fileStore, metadataStore, turnManager, bridge, projectService, existingChats }) {
@@ -57,31 +63,40 @@ export class LoopFiles {
     return { thread, turns, items: view.items };
   }
 
-  async library(threadId) {
+  async library(threadId, cwd) {
     const files = new Map();
-    if (threadId) {
-      const { thread, items } = await this.threadHistory(threadId);
-      for (const ref of await this.projectService?.listSnapshotFiles(thread.cwd) || []) {
-        const record = await this.fileStore.get(ref.id);
-        if (record?.kind === 'upload' && record.sha256 === ref.sha256) files.set(ref.id, { ...localReference(record), source: 'project' });
+    const { thread, items } = threadId ? await this.threadHistory(threadId) : { thread: null, items: [] };
+    for (const ref of await this.projectService?.listSnapshotFiles(cwd || thread?.cwd) || []) {
+      const record = await this.fileStore.get(ref.id);
+      if (record?.kind === 'upload' && record.sha256 === ref.sha256) files.set(ref.id, { ...localReference(record), source: 'project' });
+    }
+    const historical = new Map();
+    const ambiguous = new Set();
+    for (const item of items) {
+      if (item.type !== 'user_message' || item.status !== 'completed') continue;
+      for (const id of item.content?.attachments || []) {
+        if (files.has(id)) continue;
+        const record = await this.fileStore.get(id);
+        if (record?.kind === 'upload') files.set(id, { ...localReference(record), source: 'bridge' });
       }
-      for (const item of items) {
-        if (item.type !== 'user_message' || item.status !== 'completed') continue;
-        for (const id of item.content?.attachments || []) {
-          if (files.has(id)) continue;
-          const record = await this.fileStore.get(id);
-          if (record?.kind === 'upload') files.set(id, { ...localReference(record), source: 'bridge' });
-        }
-        if (item.content?.sourceMessageId && (item.content.imported || item.content.historyCanonical)) {
-          for (const file of item.content?.historyAttachments || []) {
-            if (file.artifactId && Number.isInteger(file.attachmentIndex) && !files.has(file.artifactId)) {
-              files.set(file.artifactId, { id: file.artifactId, name: file.name, size: file.size, source: 'history',
-                owner: { sessionId: thread.sessionId, messageId: item.content.sourceMessageId, attachmentIndex: file.attachmentIndex } });
-            }
-          }
+      if (!isConcreteChatSessionId(thread?.sessionId) || !item.content?.sourceMessageId
+        || (!item.content.imported && !item.content.historyCanonical)) continue;
+      for (const file of item.content?.historyAttachments || []) {
+        if (!file.artifactId || !Number.isInteger(file.attachmentIndex) || file.attachmentIndex < 0 || ambiguous.has(file.artifactId)) continue;
+        const entry = { id: file.artifactId, name: file.name, size: file.size, source: 'history',
+          owner: { sessionId: thread.sessionId, messageId: item.content.sourceMessageId, attachmentIndex: file.attachmentIndex } };
+        const previous = historical.get(entry.id);
+        if (previous && (previous.owner.messageId !== entry.owner.messageId
+          || previous.owner.attachmentIndex !== entry.owner.attachmentIndex
+          || previous.name !== entry.name || previous.size !== entry.size)) {
+          historical.delete(entry.id);
+          ambiguous.add(entry.id);
+        } else {
+          historical.set(entry.id, entry);
         }
       }
     }
+    for (const [id, file] of historical) if (!files.has(id)) files.set(id, file);
     for (const file of (await this.fileStore.listFiles()).reverse()) {
       if (!files.has(file.id) && (file.source === 'api' || file.source === 'webui-library')) {
         files.set(file.id, { ...localReference(file), source: 'bridge' });
@@ -90,21 +105,26 @@ export class LoopFiles {
     return [...files.values()].slice(0, 250);
   }
 
-  async list(threadId) {
-    const files = (await this.library(threadId)).map(({ owner, ...file }) => file);
+  async list(threadId, cwd) {
+    const files = (await this.library(threadId, cwd)).map(entry => {
+      const { owner, ...file } = entry;
+      return { ...file, selectionIdentity: selectionIdentity(entry, threadId, cwd) };
+    });
     return { files, remoteAvailable: false };
   }
 
-  async select({ threadId, id, sourceClientId }) {
-    const files = await this.library(threadId);
+  async select({ threadId, cwd, id, sourceClientId, selectionIdentity: identity }) {
+    const files = await this.library(threadId, cwd);
     const selected = files.find(file => file.id === id);
     if (!selected) throw new Error('Choose a file available in this Library view');
+    if (identity !== selectionIdentity(selected, threadId, cwd)) throw new Error('The Library selection changed. Reopen the Library and choose the file again');
     if (selected.source !== 'history') return this.#verifyRecord(selected);
     const source = this.bridge.health().clients?.find(client => client.id === sourceClientId && client.ready
       && client.compatible !== false && !client.quarantined && clientMatchesSession(client, selected.owner.sessionId));
     if (!source) throw new Error('Connect this chat in the selected tab to reuse the historical attachment');
-    const file = await this.bridge.fetchArtifact(id, { historySourceClientId: source.id,
-      expectedArtifact: { historySource: selected.owner, name: selected.name } });
+    const expectedArtifact = { historySource: selected.owner, name: selected.name };
+    if (Number.isSafeInteger(selected.size)) expectedArtifact.size = selected.size;
+    const file = await this.bridge.fetchArtifact(id, { historySourceClientId: source.id, expectedArtifact });
     return localReference(await this.fileStore.retainVerifiedFile(file.id, { expected: { ...selected, name: file.name, sha256: file.sha256 },
       source: { type: 'history_attachment', artifactId: id, ...selected.owner } }));
   }

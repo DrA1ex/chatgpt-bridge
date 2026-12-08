@@ -31,7 +31,7 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
       return { scenario: await store.saveScenario({ id, name, rules, savedAttachments }) };
     }],
     ['loop/scenarios/delete', ({ id }) => store.deleteScenario(id)],
-    ['file/library/list', ({ threadId }) => files?.list(threadId) || { files: [], remoteAvailable: false }],
+    ['file/library/list', ({ threadId, cwd }) => files?.list(threadId, cwd) || { files: [], remoteAvailable: false }],
     ['file/library/select', async params => {
       if (!files) throw new Error('Attachment storage is unavailable');
       return { file: await files.select(params) };

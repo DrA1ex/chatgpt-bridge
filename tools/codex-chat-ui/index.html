@@ -3949,8 +3949,9 @@ import katex from './vendor/katex.mjs';
   const loopUi = setupLoopUi({
     rpc,
     getContext: () => ({
-      threadId: currentThreadId,
+      threadId: $('threadId').value.trim(),
       sourceClientId: $('browserClientSelect').value,
+      cwd: $('cwd').value.trim(),
       message: $('prompt').value,
       uploaded: uploadedFiles,
       pending: selectedFiles,

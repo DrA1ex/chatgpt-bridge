@@ -24,6 +24,7 @@ export async function writeLoopEvidence(reportDir, report) {
     bootstrapCompleted: Boolean(report.bootstrap),
     sourceConversationBound: Boolean(report.sessionId),
     scenarioStatus: scenario?.status || 'not_started',
+    librarySelectionPinned: scenario?.data?.librarySelectionPinned === true,
     markerRollover: rollover(scenario?.data?.marker),
     typedLimitRollover: rollover(scenario?.data?.typedLimit),
     replacementOpeningLimit: openingLimit ? { blocked: openingLimit.blocked === true,

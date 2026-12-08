@@ -172,8 +172,10 @@ export async function runLoopRolloverScenario(context) {
   try {
     const { file } = await rpc.call('file/upload', { name: noteName, mime: 'text/plain', content: 'LOOP_NOTE\n' });
     const { files } = await rpc.call('file/library/list', {});
-    context.assert.ok(files.some(row => row.id === file.id && row.source === 'bridge'));
-    const { file: selected } = await rpc.call('file/library/select', { id: file.id });
+    const listed = files.find(row => row.id === file.id && row.source === 'bridge');
+    context.assert.ok(listed?.selectionIdentity);
+    await context.assert.rejects(rpc.call('file/library/select', { id: file.id }), /selection changed/);
+    const { file: selected } = await rpc.call('file/library/select', { id: file.id, selectionIdentity: listed.selectionIdentity });
     context.assert.equal(selected.sha256, file.sha256);
     const marker = await runCase(context, rpc, selected, { sessionId: context.sessionId });
     const typedLimit = context.options.mockChatGpt
@@ -181,6 +183,7 @@ export async function runLoopRolloverScenario(context) {
     const openingLimit = context.options.mockChatGpt
       ? await runCase(context, rpc, selected, { sessionId: marker.originalSessionId, openingLimit: true }) : null;
     const rateLimit = await checkReadBudget(context, rpc);
-    return { marker: marker.evidence, typedLimit: typedLimit?.evidence || null, openingLimit: openingLimit?.evidence || null, rateLimit };
+    return { librarySelectionPinned: true, marker: marker.evidence, typedLimit: typedLimit?.evidence || null,
+      openingLimit: openingLimit?.evidence || null, rateLimit };
   } finally { rpc.close(); }
 }

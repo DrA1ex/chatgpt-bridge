@@ -380,8 +380,8 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
   function libraryIsCurrent(request) {
     if (request !== libraryRequest || !library.open) return false;
     const context = getContext();
-    if (request.threadId === context.threadId && request.sourceClientId === context.sourceClientId) return true;
-    setMessage('libraryStatus', 'The selected chat or tab changed. Reopen the Library for the current composer.', true);
+    if (request.threadId === context.threadId && request.sourceClientId === context.sourceClientId && request.cwd === context.cwd) return true;
+    setMessage('libraryStatus', 'The selected chat, tab or project changed. Reopen the Library for the current composer.', true);
     $('libraryFiles').disabled = true;
     $('libraryAttach').disabled = true;
     return false;
@@ -389,8 +389,8 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
 
   async function openLibrary() {
     if (library.open) return;
-    const { threadId, sourceClientId } = getContext();
-    const request = { threadId, sourceClientId, files: new Map() };
+    const { threadId, sourceClientId, cwd } = getContext();
+    const request = { threadId, sourceClientId, cwd, files: new Map() };
     libraryRequest = request;
     $('libraryFiles').replaceChildren();
     $('libraryAttach').disabled = true;
@@ -398,12 +398,12 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     setMessage('libraryStatus', 'Looking up files…');
     library.showModal();
     try {
-      const result = await rpc('file/library/list', { threadId });
+      const result = await rpc('file/library/list', { threadId, cwd });
       if (!libraryIsCurrent(request)) return;
       $('libraryScope').textContent = result.remoteAvailable
         ? 'Files available to this composer.' : 'Bridge uploads, project files and attachments from this chat. Remote ChatGPT Library browsing is unavailable.';
       for (const file of result.files || []) {
-        if (!file?.id || !file.name) continue;
+        if (!file?.id || !file.name || !file.selectionIdentity) continue;
         request.files.set(file.id, file);
         const size = file.size == null ? '' : ` · ${file.size.toLocaleString()} bytes`;
         $('libraryFiles').append(option(`${file.name} · ${sources[file.source] || 'Library'}${size}`, file.id));
@@ -424,7 +424,10 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     $('libraryFiles').disabled = true;
     setMessage('libraryStatus', 'Verifying selected file…');
     try {
-      const { file } = await rpc('file/library/select', { threadId: request.threadId, sourceClientId: request.sourceClientId, id });
+      const { file } = await rpc('file/library/select', {
+        threadId: request.threadId, sourceClientId: request.sourceClientId, cwd: request.cwd, id,
+        selectionIdentity: request.files.get(id).selectionIdentity,
+      });
       if (!libraryIsCurrent(request)) return;
       if (!file?.id || !file.name) throw new Error('Bridge did not return a verified attachment');
       addAttachment(file);
