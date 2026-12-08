@@ -1,0 +1,153 @@
+import { randomBytes } from 'node:crypto';
+
+export const CONVERSATION_LIMIT = 'CHATGPT_CONVERSATION_LIMIT';
+const SIGNAL_ACTIONS = new Set(['continue', 'complete', 'blocked', 'checkpoint', 'rollover']);
+const MINUTE = 60_000;
+
+function integer(value, fallback, min, max, label) {
+  const number = Number(value ?? fallback);
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw new Error(`${label} must be between ${min} and ${max}`);
+  }
+  return number;
+}
+
+function choice(value, allowed, fallback, label) {
+  if (value == null) return fallback;
+  if (!allowed.includes(value)) throw new Error(`Invalid ${label}`);
+  return value;
+}
+
+function shortText(value, maxLength, label) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text.length > maxLength) throw new Error(`${label} must contain 1–${maxLength} characters`);
+  return text;
+}
+
+export function normalizeLoopRules(value, legacyMaxIterations) {
+  const policy = value ?? {};
+  if (typeof policy !== 'object' || Array.isArray(policy)) throw new Error('Loop rules must be an object');
+  const signals = policy.signals ?? [];
+  if (!Array.isArray(signals) || signals.length > 12) throw new Error('Use up to 12 signal rules');
+  const names = new Set();
+  const rules = signals.map(signal => {
+    const name = shortText(signal?.name, 60, 'Signal name');
+    const key = name.toLowerCase();
+    if (names.has(key)) throw new Error(`Duplicate signal name: ${name}`);
+    names.add(key);
+    if (!SIGNAL_ACTIONS.has(signal.action)) throw new Error(`Invalid action for ${name}`);
+    return { name, instruction: shortText(signal.instruction, 400, 'Signal instruction'), action: signal.action };
+  });
+  const mode = choice(policy.rollover?.openerMode, ['original', 'template'], 'original', 'rollover opener mode');
+  const selection = choice(policy.checkpoint?.selector, ['exact', 'glob', 'sole'], 'sole', 'checkpoint selector');
+  const checkpoint = {
+    enabled: policy.checkpoint?.enabled === true,
+    selector: selection,
+    filename: selection === 'sole' ? '' : shortText(policy.checkpoint?.filename, 180, 'Checkpoint filename or pattern'),
+    every: integer(policy.checkpoint?.every, 0, 0, 500, 'Checkpoint interval'),
+  };
+  const contextLimitAction = choice(policy.contextLimitAction, ['stop', 'rollover'], 'stop', 'context limit action');
+  const maxRollovers = integer(policy.rollover?.max, 1, 0, 5, 'Rollover limit');
+  const checkpointMode = choice(policy.rollover?.checkpoint, ['none', 'optional', 'required'], 'none', 'rollover checkpoint policy');
+  if (checkpointMode !== 'none' && !checkpoint.enabled) throw new Error('Enable checkpoint selection for this rollover policy');
+  if (rules.some(rule => rule.action === 'checkpoint') && !checkpoint.enabled) throw new Error('Enable checkpoint selection before adding a checkpoint signal');
+  return {
+    maxIterations: integer(policy.maxIterations, legacyMaxIterations ?? 50, 1, 500, 'Loop limit'),
+    maxErrors: integer(policy.maxErrors, 1, 1, 10, 'Consecutive error limit'),
+    maxNoProgress: integer(policy.maxNoProgress, value == null ? 0 : 5, 0, 500, 'No-progress limit'),
+    maxMinutes: integer(policy.maxMinutes, value == null ? 0 : 60, 0, 1440, 'Run time limit in minutes'),
+    contextLimitAction,
+    rollover: {
+      max: maxRollovers,
+      openerMode: mode,
+      template: mode === 'template' ? shortText(policy.rollover?.template, 20_000, 'Rollover opener') : '',
+      checkpoint: checkpointMode,
+    },
+    checkpoint,
+    signals: rules,
+  };
+}
+
+export function makeLoopSignals(policy) {
+  return {
+    completion: `BRIDGEDONE-${randomBytes(24).toString('hex')}`,
+    custom: policy.signals.map(rule => ({ ...rule, marker: `BRIDGESIGNAL-${randomBytes(24).toString('hex')}` })),
+  };
+}
+
+export function renderRolloverOpener(policy, { prompt, sessionId, checkpointName = '' }) {
+  if (policy.rollover.openerMode === 'original') return prompt;
+  const values = { originalPrompt: prompt, previousSessionId: sessionId, checkpointName };
+  return policy.rollover.template.replace(/\{\{\s*(\w+)\s*\}\}/g, (original, key) => {
+    if (!Object.hasOwn(values, key)) throw new Error(`Unknown rollover template variable: ${key}`);
+    return values[key];
+  });
+}
+
+export function loopPrompt(prompt, marker, iteration = 1, custom = []) {
+  const task = iteration === 1 ? prompt : 'Continue the original task using the plan and results already recorded in this conversation.';
+  const instructions = `${task}\n\n[Completion protocol]\nWork through the task in order and build on completed work. If work remains after this turn, report what you finished and what comes next. Only when the entire original task is complete, append this exact marker as the final standalone line, in plain text without Markdown formatting: ${marker}\nIf any work remains, omit the marker.`;
+  if (!custom.length) return instructions;
+  return `${instructions}\n\n[Additional Loop signals]\nUse an exact marker on its own unformatted line only when its condition holds.\n${custom.map(rule => `${rule.instruction} Marker: ${rule.marker}`).join('\n')}`;
+}
+
+function answerSignals(answer) {
+  const lines = String(answer || '').replace(/(?:\r?\n)+$/, '').split(/\r?\n/);
+  const standalone = new Set();
+  let fence = '';
+  for (const line of lines) {
+    const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (match) {
+      const [, delimiter, rest] = match;
+      if (!fence) fence = delimiter;
+      else if (delimiter[0] === fence[0] && delimiter.length >= fence.length && !rest.trim()) fence = '';
+    } else if (!fence) {
+      standalone.add(line);
+    }
+  }
+  return { standalone, finalLine: fence ? '' : lines.at(-1) };
+}
+
+export function hasCompletionMarker(answer, marker) {
+  if (!marker) return false;
+  // Preserve the whitespace rule used by the original completion protocol.
+  const { standalone, finalLine } = answerSignals(String(answer || '').trimEnd());
+  return finalLine === marker && standalone.has(marker);
+}
+
+export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, errors, noProgress, rollovers }) {
+  const errorCode = turn.error?.code || '';
+  const decision = (rule, action, reason) => ({ rule, action, reason, ...(errorCode ? { errorCode } : {}) });
+  const iterationLimit = () => decision('Iteration limit', 'limit', 'Iteration limit reached');
+  let selected;
+  if (['cancelled', 'interrupted'].includes(turn.status)) return decision('Cancellation', 'stopped', turn.error?.message || turn.status);
+  if (turn.status === 'failed' && errorCode === CONVERSATION_LIMIT) {
+    selected = decision('Conversation length limit', policy.contextLimitAction === 'rollover' ? 'rollover' : 'blocked',
+      turn.error?.message || 'ChatGPT reached the conversation length limit');
+  } else if (turn.status !== 'completed') {
+    if (turn.error?.delivery !== 'proved_not_started') {
+      return decision('Turn failure', 'failed', turn.error?.message || turn.status);
+    }
+    if (errors >= policy.maxErrors) return decision('Consecutive error limit', 'failed', turn.error.message || 'Consecutive error limit reached');
+    selected = decision('Proved-unsent turn', 'retry', turn.error.message || 'Retry after verified non-delivery');
+  } else if (hasCompletionMarker(answer, signals.completion)) {
+    return decision('Task completed', 'complete', 'Completion marker received');
+  } else {
+    const { standalone } = answerSignals(answer);
+    const rule = signals.custom.find(signal => standalone.has(signal.marker));
+    if (rule) selected = decision(rule.name, rule.action, `Signal received: ${rule.name}`);
+  }
+  if (selected && ['complete', 'blocked'].includes(selected.action)) return selected;
+  if (iteration >= policy.maxIterations) return iterationLimit();
+  if (selected?.action === 'rollover' && rollovers >= policy.rollover.max) {
+    return decision('Rollover limit', 'blocked', 'Rollover limit reached');
+  }
+  if (turn.status === 'completed' && policy.maxNoProgress && noProgress >= policy.maxNoProgress) {
+    return decision('No-progress limit', 'blocked', 'No new verified deliverable within the configured turn limit');
+  }
+  return selected || decision('Continue', 'continue', 'Continue in the verified conversation');
+}
+
+export function loopDeadline(policy, startedAt) {
+  return policy.maxMinutes ? startedAt + policy.maxMinutes * MINUTE : 0;
+}

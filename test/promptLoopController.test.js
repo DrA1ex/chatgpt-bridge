@@ -180,3 +180,46 @@ test('stop during the continuation delay prevents the next submission', async ()
   assert.equal(manager.sent.length, 1);
   assert.deepEqual(manager.cancelled, []);
 });
+
+test('ordered custom signals use exact standalone lines and preserve success precedence', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });
+  await controller.start({ threadId: 'thread', message: 'Work', rules: {
+    signals: [
+      { name: 'Blocked', action: 'blocked', instruction: 'Report a missing prerequisite.' },
+      { name: 'Done', action: 'complete', instruction: 'Report an approved final result.' },
+    ],
+  } });
+  const markers = manager.sent[0].params.message.match(/BRIDGESIGNAL-[a-f0-9]+/g);
+  manager.finish('completed', `> ${markers[0]}\n- ${markers[1]}\n~~~md\n${markers[0]}\n~~~`);
+  await until(() => manager.sent.length === 2);
+  manager.finish('completed', `${markers[1]}\n${markers[0]}`);
+  await until(() => controller.get('thread').status === 'blocked');
+  assert.equal(controller.get('thread').decision.rule, 'Blocked');
+  assert.equal(controller.get('thread').history.length, 2);
+});
+
+test('new text alone does not reset the configured no-progress budget', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });
+  await controller.start({ threadId: 'thread', message: 'Work', rules: { maxNoProgress: 2 } });
+  manager.finish('completed', 'First narrative');
+  await until(() => manager.sent.length === 2);
+  manager.finish('completed', 'Entirely different narrative');
+  await until(() => controller.get('thread').status === 'blocked');
+  assert.equal(controller.get('thread').decision.rule, 'No-progress limit');
+});
+
+test('only proved non-delivery can enter the consecutive failure retry budget', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });
+  await controller.start({ threadId: 'thread', message: 'Work', rules: { maxErrors: 3 } });
+  manager.turns[0].error = { delivery: 'proved_not_started', message: 'Browser verified the send never started' };
+  manager.finish('failed', '');
+  await until(() => manager.sent.length === 2);
+  assert.equal(manager.sent[0].params.message, manager.sent[1].params.message);
+  manager.turns[1].error = { delivery: 'unconfirmed', message: 'Unconfirmed send' };
+  manager.finish('failed', '');
+  await until(() => controller.get('thread').status === 'failed');
+  assert.equal(manager.sent.length, 2);
+});

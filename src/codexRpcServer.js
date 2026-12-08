@@ -6,6 +6,7 @@ import { safeJsonParse } from './protocol.js';
 import { secureTokenEqual } from './security/token.js';
 import { ExistingChatConnector } from './turn/existingChatConnector.js';
 import { PromptLoopController, loopPrompt } from './turn/promptLoopController.js';
+import { PromptLoopStore } from './turn/promptLoopStore.js';
 import { canResolveUnsent } from './turn/conversationHistoryView.js';
 import { AsyncMutex } from './mutex.js';
 
@@ -67,7 +68,9 @@ export class CodexRpcServer extends EventEmitter {
     this.eventBus = eventBus;
     this.projectService = projectService;
     this.existingChats = new ExistingChatConnector({ bridge, turnManager, metadataStore });
-    this.promptLoops = new PromptLoopController({ turnManager, notify: (loop) => this.broadcast('loop/updated', { loop }) });
+    this.loopStore = new PromptLoopStore(metadataStore?.rootDir);
+    this.promptLoops = new PromptLoopController({ turnManager, store: this.loopStore,
+      notify: (loop) => this.broadcast('loop/updated', { loop }) });
     this.wss = null;
     this.clients = new Set();
     this.turnManager?.on('notification', (note) => this.broadcast(note.method, note.params));
@@ -132,6 +135,7 @@ export class CodexRpcServer extends EventEmitter {
   }
 
   async #dispatch(method, params) {
+    if (method.startsWith('loop/') || method.startsWith('thread/') || method === 'turn/start') await this.promptLoops.ready;
     switch (method) {
       case 'initialize': return this.#initialize();
       case 'thread/list': return { threads: await this.turnManager.listThreads(params) };
@@ -169,6 +173,10 @@ export class CodexRpcServer extends EventEmitter {
       });
       case 'loop/get': return { loop: this.promptLoops.get(params.threadId) };
       case 'loop/stop': return this.promptLoops.stop(params.threadId);
+      case 'loop/history': return { loops: this.promptLoops.list(params.threadId) };
+      case 'loop/scenarios/list': return { scenarios: await this.loopStore.scenarios() };
+      case 'loop/scenarios/save': return { scenario: await this.loopStore.saveScenario(params) };
+      case 'loop/scenarios/delete': return this.loopStore.deleteScenario(params.id);
       case 'turn/get': return this.#turnGet(params);
       case 'turn/list': return { turns: (await this.turnManager.listTurns(params)).map(turn => this.#withTurnActivity(turn)) };
       case 'turn/interrupt': return this.#turnInterrupt(params);
@@ -290,9 +298,11 @@ export class CodexRpcServer extends EventEmitter {
           throw new Error('Wait for the current turn to finish before retrying');
         }
         const { metadata = {}, ...input } = turn.input || {};
-        const { promptLoopId, promptLoopIteration, promptLoopMarker, ...rest } = metadata;
+        const { promptLoopId, promptLoopIteration, promptLoopMarker, promptLoopTask, ...rest } = metadata;
         let message = input.message || '';
-        if (promptLoopId) {
+        if (promptLoopId && promptLoopTask) {
+          message = promptLoopTask;
+        } else if (promptLoopId) {
           const protocolStart = message.lastIndexOf('\n\n[Completion protocol]\n');
           const marker = promptLoopMarker || message.slice(protocolStart).match(/BRIDGEDONE-[a-f0-9]{48}/)?.[0];
           if (protocolStart >= 0 && marker) {

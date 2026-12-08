@@ -12,7 +12,7 @@ A Loop should carry an objective across several ChatGPT turns and, when explicit
 
 ## Rollover and attachments
 
-- Use the typed canonical conversation-limit outcome. Integrate the explicitly provided prerequisite commits `0115588`, `cd3c9d5` and `20eb2c8` in order after this document. The sibling checkout supplies the captured Russian alert, reconnect handling and stale-lease recovery. Do not write to the source reproduction chat.
+- Use the typed canonical conversation-limit outcome. Integrate the explicitly provided prerequisite commits `0115588`, `cd3c9d5` and `20eb2c8` in order after this document, followed by compatibility coverage from `5498cdb`. The sibling checkout supplies the captured Russian alert, reconnect handling and stale-lease recovery. Do not write to the source reproduction chat.
 - Capture the initiating prompt and authorized attachments during admission, after validation and before scheduling browser work. Use immutable content identities for snapshots. Support replay of the original prompt or explicit opener text with a small documented template vocabulary and preview. Preserve exact file identities and display the effective attachment list.
 - Inspect FileStore, thread/project metadata, tenant integration and browser attachment lookup. An ordinary compose and Loop authoring picker should use authorized Library capabilities where available. Prior-message reuse needs exact chat, message and attachment identity. Local stored files and selected historical files remain usable where supported. Document any missing remote listing or selection operation and fail closed instead of guessing upload IDs or scanning account history.
 - Persist each rollover phase and its intended target before side effects. Materialize attachments before opening a single tab using the existing one-time launch admission. Bind the opener to the exact admitted source and a fresh thread. Publish the new session only after confirmed delivery/binding. Retain the old thread and session in history. If open or send is ambiguous, record the diagnostic and stop without replay or tab replacement. Cancellation blocks subsequent effects. A restart can expose interrupted state without repeating pending browser writes.
@@ -31,8 +31,8 @@ A Loop should carry an objective across several ChatGPT turns and, when explicit
 
 | Stage | Acceptance evidence | State |
 | --- | --- | --- |
-| Prerequisites | Three approved commits integrated in order, typed error reaches public turn, sibling checkout left alone | Planned |
-| Policy and UI | Focused tests for exact signals, precedence, success versus blocked, limits, saved scenario lifecycle and cancellation. Dialog and history verified through WebUI | Planned |
+| Prerequisites | Three approved commits integrated in order, typed error reaches public turn, sibling checkout left alone | Integrated as `dc72b1b`, `45af928`, `5137c11`, `655f52a`; typed-error tests pass |
+| Policy and UI | Focused tests for exact signals, precedence, success versus blocked, limits, saved scenario lifecycle and cancellation. Dialog and history verified through WebUI | Rule and persistence tests pass; UI in progress |
 | Reuse and checkpoints | Verify snapshot immutability, scoped picker, exact historical reuse, deterministic selector results, verified artifact bytes and failure behavior | Planned |
 | Rollover | Verify single admitted tab/opening prompt, exact binding, retained links, ambiguous effects, restart and cancellation in deterministic harness | Planned |
 | Operation budgets | Verify independent windows, queued cancellation, bounded wait, control bypass and typed upstream hints | Planned |

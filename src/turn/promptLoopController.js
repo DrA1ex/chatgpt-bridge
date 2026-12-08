@@ -1,96 +1,141 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncMutex } from '../mutex.js';
 import { log } from '../logger.js';
+import { evaluateLoopTurn, loopDeadline, loopPrompt, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
+import { PromptLoopStore } from './promptLoopStore.js';
+
+export { hasCompletionMarker, loopPrompt } from './promptLoopRules.js';
 
 const TERMINAL = new Set(['completed', 'completed_without_artifact', 'failed', 'cancelled', 'interrupted']);
 const TERMINAL_EVENTS = new Set([...TERMINAL].map(status => 'turn/' + status));
 const concreteSession = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) && value !== 'new';
+const continuation = 'Continue the original task using the plan and results already recorded in this conversation.';
 
-export function loopPrompt(prompt, marker, iteration = 1) {
-  const task = iteration === 1 ? prompt : 'Continue the original task using the plan and results already recorded in this conversation.';
-  return `${task}\n\n[Completion protocol]\nWork through the task in order and build on completed work. If work remains after this turn, report what you finished and what comes next. Only when the entire original task is complete, append this exact marker as the final standalone line, in plain text without Markdown formatting: ${marker}\nIf any work remains, omit the marker.`;
+function runRecord(loop) {
+  const { timer, abort, deadlineTimer, checking, ...record } = loop;
+  return structuredClone(record);
 }
 
-export function hasCompletionMarker(answer, marker) {
-  const lines = String(answer || '').trimEnd().split(/\r?\n/);
-  if (!marker || lines.pop() !== marker) return false;
-  let fence = '';
-  for (const line of lines) {
-    const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (!match) continue;
-    const [, delimiter, rest] = match;
-    if (!fence) fence = delimiter;
-    else if (delimiter[0] === fence[0] && delimiter.length >= fence.length && !rest.trim()) fence = '';
+function publicLoop(loop) {
+  if (!loop) return null;
+  const { params, startKey, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
+  if (pendingRollover) {
+    const { task, launchToken, ...target } = pendingRollover;
+    status.pendingRollover = target;
   }
-  return !fence;
+  return status;
 }
 
 export class PromptLoopController {
   #loops = new Map();
-  #mutex = new AsyncMutex();
+  #admission = new AsyncMutex();
 
-  constructor({ turnManager, notify = () => {}, checkIntervalMs = 5_000, continuationDelayMs = 3_000 }) {
+  constructor({ turnManager, store = new PromptLoopStore(), files, rollover, notify = () => {}, checkIntervalMs = 5_000, continuationDelayMs = 3_000 }) {
     this.turnManager = turnManager;
+    this.store = store;
+    this.files = files;
+    this.rollover = rollover;
     this.notify = notify;
     this.checkIntervalMs = checkIntervalMs;
     this.continuationDelayMs = continuationDelayMs;
+    this.ready = this.#restore();
+    this.ready.catch(error => log('Could not load Loop history', { message: error.message }));
     turnManager?.on?.('notification', ({ method, params }) => {
       if (!TERMINAL_EVENTS.has(method)) return;
-      void this.#mutex.runExclusive(async () => {
-        const loop = [...this.#loops.values()].find(value => value.status === 'running' && value.turnId === params.turnId);
-        if (loop) await this.#advance(loop);
-      }).catch(error => log('Loop completion check failed', { turnId: params.turnId, message: error.message }));
+      const loop = [...this.#loops.values()].find(value => value.status === 'running' && value.turnId === params.turnId);
+      if (loop) void this.#check(loop);
     });
   }
 
-  get(threadId) {
-    const loop = this.#loops.get(threadId);
-    if (!loop) return null;
-    const { params, marker, timer, startKey, sourceClientId, ...status } = loop;
-    return { ...status };
+  async #restore() {
+    for (const loop of await this.store.loadRuns()) {
+      if (loop.status === 'running') {
+        loop.status = 'interrupted';
+        loop.reason = 'Bridge restarted. A pending browser action may require inspection.';
+        loop.nextIterationAt = 0;
+        await this.store.saveRun(loop);
+      }
+      this.#loops.set(loop.id, loop);
+    }
   }
 
-  #publish(loop) {
-    try { this.notify(this.get(loop.threadId)); }
+  #forThread(threadId) {
+    if (!threadId) return [];
+    return [...this.#loops.values()].filter(loop => loop.threadId === threadId || loop.currentThreadId === threadId
+      || loop.chats.some(chat => chat.threadId === threadId)).reverse();
+  }
+
+  get(threadId) {
+    const loops = this.#forThread(threadId);
+    return publicLoop(loops.find(loop => loop.status === 'running') || loops[0]);
+  }
+
+  list(threadId) { return this.#forThread(threadId).slice(0, 30).map(publicLoop); }
+
+  async #publish(loop) {
+    await this.store.saveRun(runRecord(loop));
+    try { this.notify(publicLoop(loop)); }
     catch (error) { log('Loop status notification failed', { loopId: loop.id, message: error.message }); }
   }
 
-  // Notifications are a fast path. Persisted turn status is authoritative
-  // even when a notification is lost. The same mutex serializes both paths.
+  // Notifications only accelerate the persisted turn check. A per-run claim
+  // makes repeated terminal notifications and timer ticks harmless.
   #scheduleCheck(loop) {
-    if (loop.status !== 'running' || loop.timer) return;
+    if (loop.status !== 'running' || loop.timer || loop.checking) return;
     loop.timer = setTimeout(() => {
       loop.timer = null;
-      void this.#mutex.runExclusive(async () => {
-        if (loop.status === 'running') await this.#advance(loop);
-        this.#scheduleCheck(loop);
-      }).catch(error => this.#finish(loop, 'failed', error.message || String(error)));
+      void this.#check(loop);
     }, loop.nextIterationAt ? Math.max(0, loop.nextIterationAt - Date.now()) : this.checkIntervalMs);
     loop.timer.unref?.();
   }
 
-  #finish(loop, status, reason = '') {
+  async #check(loop) {
+    if (loop.checking || loop.status !== 'running') return;
+    loop.checking = true;
+    try { await this.#advance(loop); }
+    catch (error) {
+      if (loop.status === 'running') {
+        await this.#finish(loop, 'failed', error.message || String(error)).catch(saveError => {
+          log('Could not persist Loop failure', { loopId: loop.id, message: saveError.message });
+        });
+      }
+    } finally {
+      loop.checking = false;
+      this.#scheduleCheck(loop);
+    }
+  }
+
+  async #finish(loop, status, reason = '', { cancel = false } = {}) {
+    if (loop.status !== 'running') return;
+    const turnId = cancel && !loop.nextIterationAt ? loop.turnId : '';
     clearTimeout(loop.timer);
+    clearTimeout(loop.deadlineTimer);
     loop.timer = null;
     loop.nextIterationAt = 0;
     loop.status = status;
     loop.reason = reason;
+    loop.finishedAt = Date.now();
+    loop.abort.abort(reason);
     log('Prompt loop stopped', { loopId: loop.id, turnId: loop.turnId, iteration: loop.iteration, status, reason });
-    this.#publish(loop);
+    try { await this.#publish(loop); }
+    finally { if (turnId) await this.turnManager.cancelTurn(turnId, `Loop cancelled: ${reason}`); }
   }
 
   async start(params = {}) {
     if (!this.turnManager?.startTurn || !this.turnManager?.on) throw new Error('Prompt loops are unavailable in this server instance');
-    return await this.#mutex.runExclusive(async () => {
+    await this.ready;
+    return this.#admission.runExclusive(async () => {
       const startKey = String(params.idempotencyKey || '');
       if (startKey) {
         const existing = [...this.#loops.values()].find(loop => loop.startKey === startKey);
-        if (existing) return { loop: this.get(existing.threadId), turn: await this.turnManager.getTurn(existing.turnId) };
+        if (existing) return { loop: publicLoop(existing), turn: existing.turnId ? await this.turnManager.getTurn(existing.turnId) : null };
       }
       const prompt = String(params.message || '').trim();
       if (!prompt) throw new Error('Loop prompt is empty');
-      const maxIterations = Number(params.maxIterations ?? 50);
-      if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 500) throw new Error('Loop limit must be between 1 and 500');
+      const scenario = params.scenarioId ? (await this.store.scenarios()).find(item => item.id === params.scenarioId) : null;
+      if (params.scenarioId && !scenario) throw new Error('Loop scenario not found');
+      const policy = normalizeLoopRules(params.rules ?? scenario?.rules, params.maxIterations);
+      renderRolloverOpener(policy, { prompt, sessionId: '' });
 
       const requestedThread = params.threadId || params.thread_id;
       const thread = requestedThread
@@ -101,103 +146,221 @@ export class PromptLoopController {
       if ((sessionId && params.newSession) || (params.sessionPolicy && params.sessionPolicy !== 'reuse')
         || (params.sessionId && params.sessionId !== sessionId)) throw new Error('Loop must reuse the selected conversation');
       if ([...this.#loops.values()].some(loop => loop.status === 'running'
-        && (loop.threadId === thread.id || (sessionId && loop.sessionId === sessionId)))) {
+        && (loop.currentThreadId === thread.id || (sessionId && loop.sessionId === sessionId)))) {
         throw new Error('A loop is already running in this ChatGPT conversation');
       }
       const turns = await this.turnManager.listTurns({ threadId: thread.id, limit: 1000 });
       if (turns.some(turn => !TERMINAL.has(turn.status))) throw new Error('Wait for the current turn to finish before starting a loop');
-      const loop = { id: randomBytes(16).toString('hex'), marker: `BRIDGEDONE-${randomBytes(24).toString('hex')}`,
-        threadId: thread.id, sessionId, status: 'running', iteration: 0, maxIterations, turnId: '',
-        startKey, sourceClientId: params.sourceClientId || params.clientId || '', nextIterationAt: 0,
-        params: { ...params, message: prompt } };
-      this.#loops.set(thread.id, loop);
-      const turn = await this.#submit(loop);
-      return { loop: this.get(thread.id), turn };
+      const sourceClientId = params.sourceClientId || params.clientId || thread.metadata?.sourceClientId || '';
+      const attachmentIds = params.attachments || params.fileIds;
+      const attachments = this.files ? await this.files.capture(attachmentIds) : [];
+      const startedAt = Date.now();
+      const loop = {
+        id: randomBytes(16).toString('hex'), threadId: thread.id, currentThreadId: thread.id,
+        sessionId, sourceClientId, status: 'running', phase: 'preparing', startedAt,
+        iteration: 0, maxIterations: policy.maxIterations, turnId: '', nextIterationAt: 0,
+        startKey, scenario: scenario?.name || '', policy, signals: makeLoopSignals(policy),
+        errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
+        checkpoints: [], checkpointDigests: [], chats: [{ threadId: thread.id, sessionId }],
+        attachments, abort: new AbortController(),
+        params: structuredClone({ ...params, message: prompt }),
+      };
+      this.#loops.set(loop.id, loop);
+      loop.deadlineAt = loopDeadline(policy, startedAt);
+      if (loop.deadlineAt) {
+        loop.deadlineTimer = setTimeout(() => {
+          loop.decision = { rule: 'Run time limit', action: 'blocked', reason: 'Run time limit reached' };
+          void this.#finish(loop, 'blocked', loop.decision.reason, { cancel: true }).catch(error => log('Loop deadline failed', { message: error.message }));
+        }, loop.deadlineAt - startedAt);
+        loop.deadlineTimer.unref?.();
+      }
+      try {
+        await this.#publish(loop);
+        const turn = await this.#submit(loop, this.#initialAttempt(loop));
+        return { loop: publicLoop(loop), turn };
+      } catch (error) {
+        await this.#finish(loop, 'failed', error.message || String(error));
+        throw error;
+      } finally { this.#scheduleCheck(loop); }
     });
   }
 
-  async #submit(loop) {
-    try {
-      const thread = await this.turnManager.getThread(loop.threadId);
-      if (!thread || thread.archived || (concreteSession(thread.sessionId) ? thread.sessionId : '') !== loop.sessionId) {
-        throw new Error('Loop conversation changed or was archived');
-      }
-      const iteration = loop.iteration + 1;
-      const message = loopPrompt(loop.params.message, loop.marker, iteration);
-      const { turn } = await this.turnManager.startTurn({
-        ...loop.params, threadId: loop.threadId, sessionId: loop.sessionId, sourceClientId: loop.sourceClientId,
-        newSession: !loop.sessionId, sessionPolicy: loop.sessionId ? 'reuse' : 'new_per_turn',
-        message, input: message, id: undefined,
-        // The first turn establishes attachment context. Later turns continue
-        // in the exact same conversation without uploading identical files.
-        attachments: iteration === 1 ? (loop.params.attachments || loop.params.fileIds) : [],
-        // The RPC also accepts fileIds as an attachment alias. Explicitly
-        // clear it so no downstream normalization can reattach old files.
-        fileIds: [],
-        project: iteration === 1 ? loop.params.project : null,
-        metadata: { ...loop.params.metadata, promptLoopId: loop.id, promptLoopIteration: iteration, promptLoopMarker: loop.marker },
-      }, { idempotencyKey: `loop:${loop.id}:${iteration}` });
-      loop.iteration = iteration;
-      loop.turnId = turn.id;
-      loop.nextIterationAt = 0;
-      log('Prompt loop iteration queued', { loopId: loop.id, turnId: turn.id, iteration: loop.iteration });
-      this.#publish(loop);
-      this.#scheduleCheck(loop);
-      return turn;
-    } catch (error) {
-      this.#finish(loop, 'failed', error.message || String(error));
-      throw error;
+  #initialAttempt(loop) {
+    return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : (loop.params.attachments || loop.params.fileIds), project: loop.params.project };
+  }
+
+  async #submit(loop, attempt = { task: continuation, attachments: [], project: null }) {
+    const thread = await this.turnManager.getThread(loop.currentThreadId);
+    if (!thread || thread.archived || (concreteSession(thread.sessionId) ? thread.sessionId : '') !== loop.sessionId) {
+      throw new Error('Loop conversation changed or was archived');
     }
+    if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
+    const iteration = loop.iteration + 1;
+    const message = loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
+    loop.phase = 'submitting';
+    loop.nextIterationAt = 0;
+    loop.attempt = attempt;
+    const plannedTurnId = `turn_loop_${loop.id}_${iteration}`;
+    loop.pendingTurnId = plannedTurnId;
+    await this.#publish(loop);
+    loop.abort.signal.throwIfAborted();
+    const { turn } = await this.turnManager.startTurn({
+      ...loop.params, threadId: loop.currentThreadId, sessionId: loop.sessionId, sourceClientId: loop.sourceClientId,
+      newSession: !loop.sessionId, sessionPolicy: loop.sessionId ? 'reuse' : 'new_per_turn',
+      message, input: message, id: plannedTurnId,
+      ...(attempt.rollover ? { autoOpenTab: false } : {}),
+      attachments: attempt.attachments, fileIds: [], project: attempt.project,
+      metadata: { ...loop.params.metadata, promptLoopId: loop.id, promptLoopIteration: iteration,
+        promptLoopMarker: loop.signals.completion, promptLoopTask: attempt.task },
+    }, { idempotencyKey: `loop:${loop.id}:${iteration}`, signal: loop.abort.signal });
+    loop.iteration = iteration;
+    loop.turnId = turn.id;
+    loop.pendingTurnId = '';
+    if (loop.status !== 'running') {
+      await this.turnManager.cancelTurn(turn.id, 'Loop cancelled during turn admission');
+    } else {
+      loop.phase = 'turn';
+    }
+    await this.#publish(loop);
+    return turn;
   }
 
   async #advance(loop) {
-    try {
-      if (loop.nextIterationAt) {
-        if (Date.now() >= loop.nextIterationAt) await this.#submit(loop);
-        return;
-      }
-      const turn = await this.turnManager.getTurn(loop.turnId);
-      if (!turn) return this.#finish(loop, 'failed', 'Current loop turn was not found');
-      if (!TERMINAL.has(turn.status)) return;
-      if (turn.status !== 'completed') {
-        return this.#finish(loop, ['cancelled', 'interrupted'].includes(turn.status) ? 'stopped' : 'failed', turn.error?.message || turn.status);
-      }
+    if (!loop.turnId) return;
+    if (loop.nextIterationAt) {
+      if (Date.now() >= loop.nextIterationAt) await this.#submit(loop, loop.decision.action === 'retry' ? loop.attempt : undefined);
+      return;
+    }
+    const turn = await this.turnManager.getTurn(loop.turnId);
+    if (!turn) return this.#finish(loop, 'failed', 'Current loop turn was not found');
+    if (!TERMINAL.has(turn.status) || loop.status !== 'running') return;
+    let answer = '';
+    if (turn.status === 'completed') {
       const items = await this.turnManager.getItems({ turnId: turn.id });
       const answers = items.filter(item => item.type === 'agent_message' && item.status === 'completed');
-      const final = String(turn.output?.answer ?? turn.output?.response?.answer ?? turn.output?.text ?? answers.at(-1)?.content?.text ?? '');
-      if (!final.trim() && !items.some(item => item.type === 'artifact' && item.status === 'completed')
+      answer = String(turn.output?.answer ?? turn.output?.response?.answer ?? turn.output?.text ?? answers.at(-1)?.content?.text ?? '');
+      if (!answer.trim() && !items.some(item => item.type === 'artifact' && item.status === 'completed')
         && !turn.output?.artifacts?.length) {
         return this.#finish(loop, 'failed', 'Turn completed without a saved response; inspect history before retrying');
       }
-      log('Prompt loop iteration completed', { loopId: loop.id, turnId: turn.id, iteration: loop.iteration, answerLength: final.length });
-      if (hasCompletionMarker(final, loop.marker)) return this.#finish(loop, 'completed', 'Completion marker received');
-      if (loop.iteration >= loop.maxIterations) return this.#finish(loop, 'limit', 'Iteration limit reached');
-      const thread = await this.turnManager.getThread(loop.threadId);
-      const observedSession = turn.output?.response?.session?.id;
-      const sessionId = loop.sessionId || observedSession || thread?.sessionId;
-      if (!concreteSession(sessionId) || thread?.sessionId !== sessionId || (observedSession && observedSession !== sessionId)) {
-        return this.#finish(loop, 'failed', 'Could not verify the ChatGPT conversation for the next iteration');
-      }
-      loop.sessionId = sessionId;
-      loop.sourceClientId = turn.output?.response?.sourceClientId || turn.output?.sourceClientId || loop.sourceClientId;
-      loop.nextIterationAt = Date.now() + this.continuationDelayMs;
-      clearTimeout(loop.timer);
-      loop.timer = null;
-      this.#publish(loop);
-      this.#scheduleCheck(loop);
-    } catch (error) {
-      if (loop.status === 'running') this.#finish(loop, 'failed', error.message || String(error));
+      loop.errors = 0;
+      loop.completedTurns++;
+      loop.noProgress++;
+      if (loop.policy.checkpoint.enabled && this.files) await this.#checkProgress(loop, turn);
+    } else if (turn.status === 'failed') {
+      loop.errors++;
     }
+    if (loop.status !== 'running') return;
+    const decision = evaluateLoopTurn({ ...loop, turn, answer });
+    if (turn.status === 'completed' && (loop.attempt.rollover || !loop.sessionId
+      || (turn.output?.response?.session?.id || turn.output?.sessionId))) {
+      await this.#bindConversation(loop, turn, decision);
+      if (loop.attempt.rollover) {
+        loop.pendingRollover = null;
+        // The new conversation has now been proven. Future ordinary
+        // continuations bind to its concrete session on the same tab.
+        loop.attempt.rollover = false;
+      }
+    }
+    if (loop.status !== 'running') return;
+    loop.decision = decision;
+    loop.history.push({ at: Date.now(), iteration: loop.iteration, turnId: turn.id,
+      threadId: loop.currentThreadId, sessionId: loop.sessionId, turnStatus: turn.status, ...decision });
+    if (decision.action === 'complete') return this.#finish(loop, 'completed', decision.reason);
+    if (['blocked', 'failed', 'stopped', 'limit'].includes(decision.action)) return this.#finish(loop, decision.action, decision.reason);
+    await this.#bindConversation(loop, turn, decision);
+    if (decision.action === 'rollover') return this.#rollover(loop);
+    if (decision.action === 'checkpoint') await this.#snapshot(loop, 'Signal');
+    if (loop.status !== 'running') return;
+    loop.phase = 'waiting';
+    loop.nextIterationAt = Date.now() + this.continuationDelayMs;
+    clearTimeout(loop.timer);
+    loop.timer = null;
+    await this.#publish(loop);
+  }
+
+  async #bindConversation(loop, turn, decision) {
+    const thread = await this.turnManager.getThread(loop.currentThreadId);
+    const observed = turn.output?.response?.session?.id || turn.output?.sessionId;
+    const source = turn.output?.response?.sourceClientId || turn.output?.sourceClientId || loop.sourceClientId;
+    const sessionId = loop.sessionId || observed || thread?.sessionId;
+    if (decision.action === 'retry' && !loop.sessionId && !sessionId) return;
+    if (!concreteSession(sessionId) || thread?.sessionId !== sessionId || (observed && observed !== sessionId)
+      || (loop.sourceClientId && source !== loop.sourceClientId)) {
+      throw new Error('Could not verify the ChatGPT conversation for the next iteration');
+    }
+    if (loop.attempt.rollover && (!observed || observed === loop.chats.at(-2)?.sessionId || !source)) {
+      throw new Error('Could not verify delivery into the new ChatGPT conversation');
+    }
+    loop.sessionId = sessionId;
+    loop.sourceClientId = source;
+    loop.chats.at(-1).sessionId = sessionId;
+  }
+
+  async #checkProgress(loop, turn) {
+    const snapshot = loop.policy.checkpoint.every && loop.completedTurns % loop.policy.checkpoint.every === 0;
+    const selected = await this.files.checkpoint(loop.currentThreadId, loop.policy.checkpoint, {
+      turnId: turn.id, signal: loop.abort.signal,
+    });
+    loop.checkpointStatus = selected;
+    if (selected.state !== 'matched') return;
+    if (!loop.checkpointDigests.includes(selected.file.sha256)) {
+      loop.checkpointDigests.push(selected.file.sha256);
+      loop.noProgress = 0;
+    }
+    if (snapshot) this.#recordCheckpoint(loop, selected.file, 'Interval');
+  }
+
+  async #snapshot(loop, reason) {
+    if (!this.files) throw new Error('Checkpoint storage is unavailable');
+    const selected = await this.files.checkpoint(loop.currentThreadId, loop.policy.checkpoint, { signal: loop.abort.signal });
+    loop.checkpointStatus = selected;
+    if (selected.state === 'matched') this.#recordCheckpoint(loop, selected.file, reason);
+    return selected;
+  }
+
+  #recordCheckpoint(loop, file, reason) {
+    loop.checkpoints.push({ ...file, at: Date.now(), iteration: loop.iteration, reason });
+  }
+
+  async #rollover(loop) {
+    if (!this.rollover || !loop.sourceClientId) throw new Error('Rollover requires the exact source tab');
+    const mode = loop.policy.rollover.checkpoint;
+    const selected = mode === 'none' ? null : await this.#snapshot(loop, 'Rollover');
+    if (selected && (selected.state === 'invalid' || selected.state === 'ambiguous' || (mode === 'required' && selected.state !== 'matched'))) {
+      return this.#finish(loop, 'blocked', selected.message);
+    }
+    const checkpoint = selected?.file;
+    const task = renderRolloverOpener(loop.policy, { prompt: loop.params.message, sessionId: loop.sessionId, checkpointName: checkpoint?.name });
+    const attachments = [...new Set([...loop.attachments.map(file => file.id), ...(checkpoint ? [checkpoint.id] : [])])];
+    if (this.files) await this.files.verify(attachments, loop.attachments, loop.checkpoints);
+    loop.rollovers++;
+    const launchToken = `bridge-loop-${loop.id}-${loop.rollovers}`;
+    loop.phase = 'opening_tab';
+    loop.pendingRollover = { launchToken, fromThreadId: loop.currentThreadId, fromSessionId: loop.sessionId,
+      fromSourceClientId: loop.sourceClientId, attachments, task };
+    await this.#publish(loop);
+    loop.abort.signal.throwIfAborted();
+    const target = await this.rollover.open({ launchToken, sourceClientId: loop.sourceClientId, signal: loop.abort.signal });
+    loop.pendingRollover.target = target;
+    await this.#publish(loop);
+    loop.abort.signal.throwIfAborted();
+    const previous = await this.turnManager.getThread(loop.currentThreadId);
+    const thread = await this.turnManager.createThread({ id: `thread_loop_${loop.id}_${loop.rollovers}`,
+      title: `${previous?.title || 'Loop'} (continued)`, cwd: previous?.cwd,
+      metadata: { sourceClientId: target.sourceClientId, promptLoopId: loop.id, previousThreadId: loop.currentThreadId } });
+    loop.abort.signal.throwIfAborted();
+    loop.currentThreadId = thread.id;
+    loop.sourceClientId = target.sourceClientId;
+    loop.sessionId = '';
+    loop.chats.push({ threadId: thread.id, sessionId: '', browserTabId: target.browserTabId });
+    await this.#submit(loop, { task, attachments, project: null, rollover: true });
   }
 
   async stop(threadId) {
-    return await this.#mutex.runExclusive(async () => {
-      const loop = this.#loops.get(threadId);
-      if (!loop || loop.status !== 'running') return { loop: this.get(threadId) };
-      const cancel = loop.turnId && !loop.nextIterationAt;
-      this.#finish(loop, 'stopped', 'Stopped by user');
-      if (cancel) await this.turnManager.cancelTurn(loop.turnId, 'Loop cancelled by user');
-      return { loop: this.get(threadId) };
-    });
+    await this.ready;
+    const loop = this.#forThread(threadId).find(item => item.status === 'running');
+    if (loop) await this.#finish(loop, 'stopped', 'Stopped by user', { cancel: true });
+    return { loop: publicLoop(loop) || this.get(threadId) };
   }
 }
