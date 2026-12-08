@@ -10,6 +10,31 @@ const RECOVERY_COMMANDS = new Set([
 export const LOCAL_BROWSER_RATE_LIMIT = 'BRIDGE_BROWSER_RATE_LIMIT';
 export const CHATGPT_RATE_LIMIT = 'CHATGPT_RATE_LIMIT';
 
+function boundedRateInt(value, fallback, min, max, label) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${label} must be an integer between ${min} and ${max}`);
+  }
+  return parsed;
+}
+
+export function normalizeBrowserRateLimits(input = {}, fallback = {}) {
+  const read = input?.read && typeof input.read === 'object' ? input.read : {};
+  const write = input?.write && typeof input.write === 'object' ? input.write : {};
+  return {
+    read: {
+      perSecond: boundedRateInt(read.perSecond, fallback.read?.perSecond ?? 8, 1, 100, 'Read per second'),
+      perMinute: boundedRateInt(read.perMinute, fallback.read?.perMinute ?? 120, 1, 6_000, 'Read per minute'),
+    },
+    write: {
+      perSecond: boundedRateInt(write.perSecond, fallback.write?.perSecond ?? 2, 1, 100, 'Write per second'),
+      perMinute: boundedRateInt(write.perMinute, fallback.write?.perMinute ?? 30, 1, 6_000, 'Write per minute'),
+    },
+    maxWaitMs: boundedRateInt(input?.maxWaitMs, fallback.maxWaitMs ?? 4_000, 0, 10_000, 'Max queue wait (ms)'),
+  };
+}
+
 export function browserOperation(type, payload = {}, request = null) {
   if (RECOVERY_COMMANDS.has(type) || (type === 'browser.tab.reload' && request)) return null;
   if (type === 'prompt.send') {
@@ -130,6 +155,22 @@ export class BrowserOperationLimiter {
       if (retryAt) upstream.push({ operation, retryAt, source: 'chatgpt' });
     }
     return { read: budget(this.#lanes.read), write: budget(this.#lanes.write), maxWaitMs: this.#maxWaitMs, upstream };
+  }
+
+  updateLimits(next = {}) {
+    const normalized = normalizeBrowserRateLimits(next, {
+      read: { perSecond: this.#lanes.read.perSecond, perMinute: this.#lanes.read.perMinute },
+      write: { perSecond: this.#lanes.write.perSecond, perMinute: this.#lanes.write.perMinute },
+      maxWaitMs: this.#maxWaitMs,
+    });
+    this.#lanes.read.perSecond = normalized.read.perSecond;
+    this.#lanes.read.perMinute = normalized.read.perMinute;
+    this.#lanes.write.perSecond = normalized.write.perSecond;
+    this.#lanes.write.perMinute = normalized.write.perMinute;
+    this.#maxWaitMs = normalized.maxWaitMs;
+    this.#pump(this.#lanes.read);
+    this.#pump(this.#lanes.write);
+    return this.status();
   }
 
   close() {

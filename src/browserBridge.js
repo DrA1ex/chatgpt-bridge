@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { ArtifactRegistry, publishArtifactSettlement } from './bridge/artifacts/artifactRegistry.js';
 import { withAttachmentIntegrity } from './bridge/attachmentTransport.js';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +18,7 @@ import { BridgeClientEventRouter } from './bridge/coordinator/bridgeClientEventR
 import { BrowserClientCoordinator } from './bridge/coordinator/browserClientCoordinator.js';
 import { ObservedTurnJournal } from './bridge/observedTurns/observedTurnJournal.js';
 import { BridgeCommandRegistry } from './bridge/coordinator/bridgeCommandRegistry.js';
-import { BrowserOperationLimiter, browserOperation } from './bridge/browserOperationLimiter.js';
+import { BrowserOperationLimiter, browserOperation, normalizeBrowserRateLimits } from './bridge/browserOperationLimiter.js';
 import { RequestSubmissionCoordinator } from './bridge/coordinator/requestSubmissionCoordinator.js';
 import { RequestControlCoordinator } from './bridge/coordinator/requestControlCoordinator.js';
 import { StaleRequestReleaseCoordinator } from './bridge/coordinator/staleRequestReleaseCoordinator.js';
@@ -42,6 +44,8 @@ export class BrowserBridge {
   #operations;
   #commandRegistry;
   #browserLimits;
+  #defaultBrowserRateLimits;
+  #rateLimitsFile = '';
   #submission;
   #controls;
   #staleRequestRelease;
@@ -63,8 +67,22 @@ export class BrowserBridge {
       openExternalUrl: typeof runtimeOptions.openExternalUrl === 'function' ? runtimeOptions.openExternalUrl : openExternalBrowserUrl,
       publicBaseUrl: safeBridgeServerUrl(runtimeOptions.publicBaseUrl || config.publicBaseUrl),
     };
+    this.#defaultBrowserRateLimits = runtimeOptions.browserRateLimits || config.browserRateLimits;
+    this.#rateLimitsFile = runtimeOptions.browserRateLimits
+      ? ''
+      : path.join(runtimeOptions.dataDir || config.dataDir, 'browser-rate-limits.json');
+    let initialLimits = this.#defaultBrowserRateLimits;
+    if (this.#rateLimitsFile) {
+      try {
+        if (fs.existsSync(this.#rateLimitsFile)) {
+          initialLimits = normalizeBrowserRateLimits(JSON.parse(fs.readFileSync(this.#rateLimitsFile, 'utf8')), this.#defaultBrowserRateLimits);
+        }
+      } catch {
+        initialLimits = this.#defaultBrowserRateLimits;
+      }
+    }
     this.#browserLimits = new BrowserOperationLimiter({
-      limits: runtimeOptions.browserRateLimits || config.browserRateLimits,
+      limits: initialLimits,
       notify: (data) => this.#eventBus?.emitUser({ type: 'browser.rate_limit', requestId: data.requestId, data }),
     });
     this.#commandRegistry = new BridgeCommandRegistry({ hub: this.#hub, eventBus: this.#eventBus, limiter: this.#browserLimits });
@@ -236,6 +254,27 @@ export class BrowserBridge {
   }
 
   browserRateLimits() { return this.#browserLimits.status(); }
+
+  updateBrowserRateLimits(params = {}) {
+    const reset = params?.reset === true;
+    const status = this.#browserLimits.updateLimits(reset ? this.#defaultBrowserRateLimits : params);
+    if (this.#rateLimitsFile) {
+      try {
+        if (reset) {
+          fs.rmSync(this.#rateLimitsFile, { force: true });
+        } else {
+          fs.mkdirSync(path.dirname(this.#rateLimitsFile), { recursive: true });
+          const payload = {
+            read: { perSecond: status.read.second.limit, perMinute: status.read.minute.limit },
+            write: { perSecond: status.write.second.limit, perMinute: status.write.minute.limit },
+            maxWaitMs: status.maxWaitMs,
+          };
+          fs.writeFileSync(this.#rateLimitsFile, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        }
+      } catch {}
+    }
+    return status;
+  }
 
   requestDiagnostics() {
     return Array.from(this.#pending.values()).map((state) => {

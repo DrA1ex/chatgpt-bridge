@@ -283,3 +283,24 @@ test('cancelling an active lease removes its queued prompt step before any write
   assert.equal(hub.sent.filter(command => command.type === 'prompt.send').length, 1);
   assert.equal(hub.sent.find(command => command.type === 'prompt.cancel').requestId, requestId);
 });
+
+test('browser rate limits can be updated, validated, and reset live', (t) => {
+  const hub = new FakeHub();
+  const bridge = new BrowserBridge(hub, null, null, { browserRateLimits: limits });
+  t.after(() => bridge.close());
+  const updated = bridge.updateBrowserRateLimits({
+    read: { perSecond: 4, perMinute: 60 },
+    write: { perSecond: 1, perMinute: 15 },
+    maxWaitMs: 2_500,
+  });
+  assert.equal(updated.read.second.limit, 4);
+  assert.equal(updated.read.minute.limit, 60);
+  assert.equal(updated.write.second.limit, 1);
+  assert.equal(updated.write.minute.limit, 15);
+  assert.equal(updated.maxWaitMs, 2_500);
+  assert.throws(() => bridge.updateBrowserRateLimits({ read: { perSecond: 0 } }), /between 1 and 100/);
+  const reset = bridge.updateBrowserRateLimits({ reset: true });
+  assert.equal(reset.read.second.limit, limits.read.perSecond);
+  assert.equal(reset.write.minute.limit, limits.write.perMinute);
+  assert.equal(reset.maxWaitMs, limits.maxWaitMs);
+});

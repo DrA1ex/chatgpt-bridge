@@ -186,6 +186,7 @@ export class CodexRpcServer extends EventEmitter {
       case 'turn/steer': return this.turnManager.steerTurn(params.turnId, params.message);
       case 'browser/tabs/open': return this.#openBrowserTab(params);
       case 'browser/rateLimits': return this.bridge.browserRateLimits?.() || null;
+      case 'browser/rateLimits/update': return this.bridge.updateBrowserRateLimits?.(params) || null;
       case 'models/list': return await this.bridge.listModels({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000, allowPartial: params.allowPartial === true });
       case 'efforts/list': return await this.bridge.listEfforts({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000 });
       case 'intelligence/apply': {

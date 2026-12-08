@@ -577,8 +577,18 @@
     .routing-control select { flex:1; min-width:0; height:34px; padding:5px 9px; background-color:var(--input); }
     .routing-control button, .chat-header button { min-height:34px; padding:5px 10px; }
     .routing-control button { flex-shrink:0; white-space:nowrap; }
-    .chat-shell { position:relative; flex:1; min-height:0; display:grid; grid-template-columns:244px minmax(0,1fr); }
-    .chat-sidebar { min-width:0; display:flex; flex-direction:column; border-right:1px solid var(--border); background:var(--panel2); padding:14px 12px 10px; overflow:hidden; }
+    .chat-shell { position:relative; flex:1; min-height:0; display:grid; grid-template-columns:var(--sidebar-width, 256px) minmax(0,1fr); }
+    .chat-sidebar { position:relative; min-width:0; display:flex; flex-direction:column; border-right:1px solid var(--border); background:var(--panel2); padding:14px 12px 10px; overflow:hidden; }
+    .sidebar-resizer {
+      position:absolute; top:0; right:-4px; bottom:0; width:8px; cursor:col-resize; z-index:6;
+      touch-action:none;
+    }
+    .sidebar-resizer::after {
+      content:''; position:absolute; top:0; bottom:0; left:3px; width:2px; background:transparent;
+      transition:background .15s ease;
+    }
+    .sidebar-resizer:hover::after, .sidebar-resizer.dragging::after { background:var(--accent); }
+    body.sidebar-resizing { cursor:col-resize; user-select:none; }
     .sidebar-backdrop { display:none; }
     .chat-sidebar .primary, .composer .primary { background:var(--accent); border-color:transparent; color:#102620; font-weight:650; }
     .chat-sidebar .primary:hover:not(:disabled), .composer .primary:hover:not(:disabled) { background:#acf0df; }
@@ -1201,8 +1211,16 @@
     .card-row > strong { flex:none; }
     .card-spacer { flex:1 0 0; }
     .card-text-medium { font-weight:500; }
+    .card-text-centered { text-align:center; }
+    .card-box { display:grid; }
+    .card-box-border { border:1px solid var(--border); }
+    .card-box-centered { justify-items:center; }
+    .card-box-radius-md { border-radius:8px; }
+    .card-box-radius-lg { border-radius:10px; }
+    .card-box-radius-xl { border-radius:14px; }
     .card-box-rounded { border-radius:999px; }
     .card-box-clip { overflow:hidden; }
+    .card-arrow { color:var(--muted); line-height:1; }
     .card-check { flex:none; }
     .markdown-body .assistant-card hr { margin:0; }
     @media (max-width:560px) { .card-grid { grid-template-columns:minmax(0,1fr); } }
@@ -1215,8 +1233,19 @@
     .chat-sidebar .thread-row:hover { background:var(--panel); }
     .chat-sidebar .thread-row.active { background:#20302f; border-color:#344b47; color:#d5f3ed; }
     .chat-sidebar .thread-row:focus-visible { outline-offset:-2px; }
-    .sidebar-bottom { flex:0 1 auto; max-height:55%; min-height:0; overflow:auto; padding-top:8px; border-top:1px solid var(--border); }
-    .sidebar-bottom summary { padding:7px 5px; color:var(--muted); cursor:pointer; font-size:12px; }
+    .sidebar-bottom {
+      flex:0 1 auto; max-height:58%; min-height:0; overflow-y:auto; padding-top:8px; border-top:1px solid var(--border);
+      scrollbar-width:thin; scrollbar-color:#3a424c transparent;
+    }
+    .sidebar-bottom > details > summary {
+      list-style:none; display:flex; align-items:center; justify-content:space-between; gap:6px;
+      padding:7px 9px; border-radius:8px; color:var(--muted); cursor:pointer; font-size:12px; font-weight:550;
+      user-select:none; transition:background .12s ease, color .12s ease;
+    }
+    .sidebar-bottom > details > summary::-webkit-details-marker { display:none; }
+    .sidebar-bottom > details > summary::after { content:'▾'; font-size:11px; transition:transform .15s ease; }
+    .sidebar-bottom > details:not([open]) > summary::after { transform:rotate(-90deg); }
+    .sidebar-bottom > details > summary:hover { background:rgba(255,255,255,.04); color:var(--text); }
     .chat-main { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--bg); }
     .conversation-head { min-height:48px; display:flex; align-items:center; gap:10px; padding:8px 22px; border-bottom:1px solid var(--border); }
     .conversation-title { min-width:0; font-weight:650; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
@@ -1259,15 +1288,75 @@
     .message-attachments { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px; font-size:12px; }
     .message-attachments:last-child { margin-bottom:0; }
     .composer-hint { color:var(--muted); font-size:10px; padding:3px 9px 0; }
-    .advanced-panel { margin:8px 2px 0; border-top:1px solid var(--border); padding-top:8px; }
-    .advanced-panel .section { margin-top:8px; padding:9px; background:#10151b; }
-    .advanced-panel label { font-size:10px; }
-    .advanced-panel input, .advanced-panel select, .advanced-panel textarea { font-size:11px; }
+    .advanced-panel { margin:6px 0 0; padding:4px 0 2px; display:flex; flex-direction:column; gap:8px; }
+    .advanced-panel .section {
+      margin:0; padding:10px; border-radius:9px; border:1px solid var(--border); background:var(--panel);
+      display:flex; flex-direction:column; gap:7px;
+    }
+    .advanced-panel .section-title {
+      margin:0 0 2px; display:flex; align-items:center; justify-content:space-between; gap:6px;
+      font-size:11px; font-weight:650; text-transform:uppercase; letter-spacing:.05em; color:var(--muted);
+    }
+    .advanced-panel .section-title > div { display:flex; gap:5px; }
+    .advanced-panel .section-title button { padding:2px 7px; font-size:11px; min-height:22px; }
+    .advanced-panel label {
+      display:block; margin:0; font-size:11px; font-weight:550; color:var(--muted);
+    }
+    .advanced-panel input[type="text"], .advanced-panel select, .advanced-panel textarea {
+      width:100%; min-width:0; box-sizing:border-box; font-size:12px; padding:6px 8px; border-radius:7px;
+      border:1px solid var(--border); background:var(--input); color:var(--text);
+    }
+    .advanced-panel input[type="text"], .advanced-panel select { height:30px; }
+    .advanced-panel .row {
+      display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:end;
+    }
+    .advanced-panel .row > div { min-width:0; display:flex; flex-direction:column; gap:4px; }
+    .advanced-panel label.check {
+      display:flex; align-items:center; gap:7px; font-size:12px; font-weight:450; color:var(--text);
+      cursor:pointer; margin:0; min-height:24px;
+    }
+    .advanced-panel label.check input { width:14px; height:14px; margin:0; accent-color:var(--accent); flex:none; }
+    .advanced-panel .actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:2px; }
+    .advanced-panel .actions button { padding:4px 9px; font-size:11.5px; min-height:28px; border-radius:7px; flex:1 1 auto; }
+    .advanced-panel .connection-note { font-size:11px; color:var(--muted); line-height:1.4; margin:0; }
+    .advanced-panel .turn-state { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:12px; }
+    .advanced-panel .ids {
+      display:grid; grid-template-columns:52px minmax(0,1fr); gap:4px 8px; padding:7px 8px;
+      border-radius:7px; background:var(--input); border:1px solid var(--border);
+      font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
+    }
+    .advanced-panel .ids .key { color:var(--muted); }
+    .advanced-panel .ids > div:not(.key) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
+    .advanced-panel .dialog-message { font-size:11px; line-height:1.45; margin:0; }
+    .advanced-panel .dialog-message:empty { display:none; }
+    #rateLimitsDialog { width:min(540px,calc(100vw - 32px)); padding:0; overflow:hidden; }
+    #rateLimitsDialog[open] { display:flex; flex-direction:column; }
+    #rateLimitsDialog .rate-body { padding:14px 18px 16px; display:flex; flex-direction:column; gap:12px; overflow-y:auto; }
+    #rateLimitsDialog .rate-live {
+      padding:8px 11px; border-radius:8px; border:1px solid var(--border); background:var(--panel);
+      font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted); white-space:pre-line;
+    }
+    #rateLimitsDialog .rate-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 12px; }
+    #rateLimitsDialog input[type="number"] {
+      width:100%; min-width:0; border:0; background:transparent; color:var(--text);
+      padding:0 10px; font-size:13px; outline:none; box-sizing:border-box;
+      -moz-appearance:textfield; appearance:textfield;
+    }
+    #rateLimitsDialog input[type="number"]::-webkit-inner-spin-button,
+    #rateLimitsDialog input[type="number"]::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+    #rateLimitsDialog .rate-footer {
+      display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+      padding:12px 18px 14px; border-top:1px solid var(--border); background:var(--panel2);
+    }
+    #rateLimitsDialog .rate-footer .dialog-actions { margin:0; }
+    #rateLimitsDialog button.primary { background:var(--accent); border-color:transparent; color:#102620; font-weight:650; }
+    #rateLimitsDialog button.primary:hover:not(:disabled) { background:#acf0df; }
     #browserClientHint { display:none; }
     #attachments { width:min(800px,100%); margin:0 auto 6px; }
     #attachments:empty { display:none; }
     .connection-note { color:var(--muted); font-size:11px; }
     @media (max-width:760px) {
+      .sidebar-resizer { display:none; }
       .chat-shell { grid-template-columns:minmax(0,1fr); }
       .chat-header { flex-flow:row wrap; gap:6px 9px; padding:8px 12px; }
       .chat-header .status { margin-inline-start:auto; }
@@ -1369,7 +1458,8 @@
                 <button id="refreshTurnBtn" disabled>Refresh</button>
                 <button id="clearTurnBtn" class="ghost">Clear view</button>
                 <button id="copyAnswerBtn" class="ghost" disabled>Copy answer</button>
-                <button id="browserRateBudgetsBtn" type="button" class="ghost">Browser rate budgets</button>
+                <button id="browserRateBudgetsBtn" type="button" class="ghost">Check budgets</button>
+                <button id="openRateLimitsBtn" type="button" class="ghost">Rate limits…</button>
               </div>
               <div id="browserRateBudgets" class="dialog-message" role="status" style="white-space:pre-line"></div>
             </section>
@@ -1401,6 +1491,7 @@
           </div>
         </details>
       </div>
+      <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · Double-click to reset"></div>
     </aside>
 
     <button id="sidebarBackdrop" class="sidebar-backdrop" type="button" aria-label="Close chats" tabindex="-1"></button>
@@ -2012,6 +2103,78 @@
   </div>
 </dialog>
 
+<dialog id="rateLimitsDialog" aria-labelledby="rateLimitsTitle">
+  <div class="library-header">
+    <h3 id="rateLimitsTitle">Browser rate limits</h3>
+    <p>Control how fast Bridge sends read/write commands to ChatGPT. Saved automatically and applied live.</p>
+  </div>
+  <form id="rateLimitsForm">
+    <div class="rate-body">
+      <div id="rateLimitsLive" class="rate-live">Loading current budgets…</div>
+      <div class="loop-card">
+        <div class="loop-card-head"><div><h4 class="loop-card-title">Read requests</h4><p class="loop-card-sub">History reads, snapshots, and tab status checks.</p></div></div>
+        <div class="rate-grid">
+          <div class="loop-field-group">
+            <label for="rateReadPerSec">Per second (1–100)</label>
+            <div class="loop-num-wrap">
+              <input id="rateReadPerSec" type="number" min="1" max="100" required>
+              <button type="button" class="loop-step-btn" data-rate-step="rateReadPerSec" data-step="-1" aria-label="Decrease read per second">−</button>
+              <button type="button" class="loop-step-btn" data-rate-step="rateReadPerSec" data-step="1" aria-label="Increase read per second">+</button>
+            </div>
+          </div>
+          <div class="loop-field-group">
+            <label for="rateReadPerMin">Per minute (1–6000)</label>
+            <div class="loop-num-wrap">
+              <input id="rateReadPerMin" type="number" min="1" max="6000" required>
+              <button type="button" class="loop-step-btn" data-rate-step="rateReadPerMin" data-step="-10" aria-label="Decrease read per minute">−</button>
+              <button type="button" class="loop-step-btn" data-rate-step="rateReadPerMin" data-step="10" aria-label="Increase read per minute">+</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="loop-card">
+        <div class="loop-card-head"><div><h4 class="loop-card-title">Write requests &amp; queue</h4><p class="loop-card-sub">Sending prompts, switching chats, and max queue wait time.</p></div></div>
+        <div class="rate-grid">
+          <div class="loop-field-group">
+            <label for="rateWritePerSec">Write / sec (1–100)</label>
+            <div class="loop-num-wrap">
+              <input id="rateWritePerSec" type="number" min="1" max="100" required>
+              <button type="button" class="loop-step-btn" data-rate-step="rateWritePerSec" data-step="-1" aria-label="Decrease write per second">−</button>
+              <button type="button" class="loop-step-btn" data-rate-step="rateWritePerSec" data-step="1" aria-label="Increase write per second">+</button>
+            </div>
+          </div>
+          <div class="loop-field-group">
+            <label for="rateWritePerMin">Write / min (1–6000)</label>
+            <div class="loop-num-wrap">
+              <input id="rateWritePerMin" type="number" min="1" max="6000" required>
+              <button type="button" class="loop-step-btn" data-rate-step="rateWritePerMin" data-step="-5" aria-label="Decrease write per minute">−</button>
+              <button type="button" class="loop-step-btn" data-rate-step="rateWritePerMin" data-step="5" aria-label="Increase write per minute">+</button>
+            </div>
+          </div>
+          <div class="loop-field-group loop-wide">
+            <label for="rateMaxWaitMs">Max queue wait in ms (0–10000)</label>
+            <div class="loop-num-wrap">
+              <input id="rateMaxWaitMs" type="number" min="0" max="10000" required>
+              <button type="button" class="loop-step-btn" data-rate-step="rateMaxWaitMs" data-step="-500" aria-label="Decrease max queue wait">−</button>
+              <button type="button" class="loop-step-btn" data-rate-step="rateMaxWaitMs" data-step="500" aria-label="Increase max queue wait">+</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="rateLimitsStatus" class="dialog-message" role="status"></div>
+    </div>
+    <div class="rate-footer">
+      <button id="rateLimitsReset" type="button" class="ghost">Reset defaults</button>
+      <div class="dialog-actions">
+        <button id="rateLimitsCancel" type="button" class="ghost">Cancel</button>
+        <button id="rateLimitsSave" type="submit" class="primary">Save limits</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<div id="appTooltip" class="loop-tooltip" role="tooltip" hidden></div>
+
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle">
   <h3 id="filePreviewTitle"></h3>
   <div id="filePreviewBody" class="markdown-body"></div>
@@ -2266,8 +2429,16 @@ import katex from './vendor/katex.mjs';
         const tip = document.createElement('span');
         tip.className = 'loop-tip-dot';
         tip.textContent = '?';
-        tip.title = fullText;
+        tip.dataset.tip = fullText;
+        tip.tabIndex = 0;
         row.append(tip);
+        const cfgBtn = document.createElement('button');
+        cfgBtn.type = 'button';
+        cfgBtn.className = 'ghost';
+        cfgBtn.textContent = 'Settings';
+        cfgBtn.style.marginLeft = 'auto';
+        cfgBtn.addEventListener('click', () => void openRateLimitsDialog());
+        row.append(cfgBtn);
         host.append(row);
       }
     }
@@ -2281,6 +2452,54 @@ import katex from './vendor/katex.mjs';
     const host = $('browserRateBudgets');
     try { host.textContent = browserRateBudgetText(await rpc('browser/rateLimits', {})); }
     catch (error) { host.textContent = error.message; }
+  }
+
+  function fillRateLimitsForm(status) {
+    if (!status) return;
+    $('rateReadPerSec').value = status.read?.second?.limit ?? 8;
+    $('rateReadPerMin').value = status.read?.minute?.limit ?? 120;
+    $('rateWritePerSec').value = status.write?.second?.limit ?? 2;
+    $('rateWritePerMin').value = status.write?.minute?.limit ?? 30;
+    $('rateMaxWaitMs').value = status.maxWaitMs ?? 4000;
+    $('rateLimitsLive').textContent = browserRateBudgetText(status);
+  }
+
+  async function openRateLimitsDialog() {
+    const dlg = $('rateLimitsDialog');
+    const st = $('rateLimitsStatus');
+    st.textContent = '';
+    st.classList.remove('error');
+    $('rateLimitsLive').textContent = 'Loading current budgets…';
+    if (!dlg.open) dlg.showModal();
+    try {
+      fillRateLimitsForm(await rpc('browser/rateLimits', {}));
+    } catch (error) {
+      st.textContent = error.message;
+      st.classList.add('error');
+    }
+  }
+
+  async function submitRateLimits(payload, doneText) {
+    const st = $('rateLimitsStatus');
+    st.textContent = '';
+    st.classList.remove('error');
+    $('rateLimitsSave').disabled = true;
+    $('rateLimitsReset').disabled = true;
+    try {
+      const updated = await rpc('browser/rateLimits/update', payload);
+      fillRateLimitsForm(updated);
+      $('browserRateBudgets').textContent = browserRateBudgetText(updated);
+      st.textContent = doneText;
+      showToast(doneText);
+    } catch (error) {
+      st.textContent = /Unknown method/i.test(error.message)
+        ? 'Restart the Bridge server once to enable live rate limit updates.'
+        : error.message;
+      st.classList.add('error');
+    } finally {
+      $('rateLimitsSave').disabled = false;
+      $('rateLimitsReset').disabled = false;
+    }
   }
 
   function rememberHistoryRateLimit(limit) {
@@ -4890,6 +5109,7 @@ import katex from './vendor/katex.mjs';
     $('attachFilesBtn').disabled = !isOpen() || active || submittingTurn || looping || branchBusy;
     $('libraryBtn').disabled = $('attachFilesBtn').disabled;
     $('browserRateBudgetsBtn').disabled = !isOpen();
+    $('openRateLimitsBtn').disabled = !isOpen();
     renderBrowserRateNotice();
     $('interruptBtn').disabled = !isOpen() || (!looping && !active);
     const historyBusy = looping || active;
@@ -5006,6 +5226,98 @@ import katex from './vendor/katex.mjs';
   $('sendBtn').addEventListener('click', startTurn);
   $('loopConfigBtn').addEventListener('click', () => void loopUi.open(currentLoop));
   $('browserRateBudgetsBtn').addEventListener('click', () => void loadBrowserRateBudgets());
+  $('openRateLimitsBtn').addEventListener('click', () => void openRateLimitsDialog());
+  $('rateLimitsCancel').addEventListener('click', () => $('rateLimitsDialog').close());
+  $('rateLimitsReset').addEventListener('click', () => void submitRateLimits({ reset: true }, 'Rate limits reset to defaults.'));
+  $('rateLimitsForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void submitRateLimits({
+      read: { perSecond: $('rateReadPerSec').valueAsNumber, perMinute: $('rateReadPerMin').valueAsNumber },
+      write: { perSecond: $('rateWritePerSec').valueAsNumber, perMinute: $('rateWritePerMin').valueAsNumber },
+      maxWaitMs: $('rateMaxWaitMs').valueAsNumber,
+    }, 'Rate limits saved and applied.');
+  });
+  for (const btn of $('rateLimitsDialog').querySelectorAll('[data-rate-step]')) {
+    btn.addEventListener('click', () => {
+      const target = $(btn.dataset.rateStep);
+      if (!target) return;
+      const min = Number(target.min), max = Number(target.max);
+      const base = Number.isFinite(target.valueAsNumber) ? target.valueAsNumber : min;
+      target.value = String(Math.min(max, Math.max(min, base + (Number(btn.dataset.step) || 0))));
+    });
+  }
+
+  // Global cursor-following tooltip for [data-tip] outside #loopDialog (e.g. #browserRateNotice)
+  (() => {
+    const tip = $('appTooltip');
+    let timer = 0, activeTarget = null;
+    const hide = () => { clearTimeout(timer); timer = 0; activeTarget = null; tip.hidden = true; };
+    const place = (x, y) => {
+      if (tip.hidden) return;
+      const r = tip.getBoundingClientRect();
+      tip.style.left = `${Math.min(Math.max(8, x + 12), Math.max(8, window.innerWidth - r.width - 12))}px`;
+      tip.style.top = `${Math.min(Math.max(8, y + 14), Math.max(8, window.innerHeight - r.height - 12))}px`;
+    };
+    const show = (node, x, y) => {
+      clearTimeout(timer);
+      activeTarget = node;
+      timer = setTimeout(() => {
+        if (!activeTarget || !document.contains(activeTarget)) return;
+        tip.textContent = activeTarget.dataset.tip || '';
+        tip.hidden = !tip.textContent;
+        place(x, y);
+      }, 90);
+    };
+    const match = (el) => {
+      const target = el?.closest?.('[data-tip]');
+      return target && !target.closest('#loopDialog') ? target : null;
+    };
+    document.addEventListener('mouseover', (e) => { const t = match(e.target); if (t && t !== activeTarget) show(t, e.clientX, e.clientY); });
+    document.addEventListener('mousemove', (e) => { if (activeTarget) place(e.clientX, e.clientY); });
+    document.addEventListener('mouseout', (e) => { if (activeTarget && !activeTarget.contains(e.relatedTarget)) hide(); });
+    document.addEventListener('focusin', (e) => { const t = match(e.target); if (t) { const r = t.getBoundingClientRect(); show(t, r.left + 8, r.bottom - 4); } });
+    document.addEventListener('focusout', (e) => { if (activeTarget && e.target === activeTarget) hide(); });
+  })();
+
+  // Resizable left sidebar with min/max clamp & localStorage persistence
+  (() => {
+    const shell = document.querySelector('.chat-shell');
+    const handle = $('sidebarResizer');
+    const storageKey = 'codex-chat-ui:sidebarWidth';
+    const DEFAULT_W = 256, MIN_W = 220, MAX_W = 460;
+    const clamp = (w) => Math.round(Math.min(Math.min(MAX_W, Math.max(MIN_W, window.innerWidth - 360)), Math.max(MIN_W, w)));
+    const apply = (w, persist = false) => {
+      const width = clamp(w);
+      shell.style.setProperty('--sidebar-width', `${width}px`);
+      if (persist) { try { localStorage.setItem(storageKey, String(width)); } catch {} }
+    };
+    try {
+      const saved = Number(localStorage.getItem(storageKey));
+      if (Number.isFinite(saved) && saved >= MIN_W) apply(saved);
+    } catch {}
+    let dragging = false;
+    handle.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      handle.classList.add('dragging');
+      document.body.classList.add('sidebar-resizing');
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => { if (dragging) apply(e.clientX); });
+    const stopDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove('dragging');
+      document.body.classList.remove('sidebar-resizing');
+      apply(e.clientX, true);
+    };
+    handle.addEventListener('pointerup', stopDrag);
+    handle.addEventListener('pointercancel', stopDrag);
+    handle.addEventListener('dblclick', () => apply(DEFAULT_W, true));
+    window.addEventListener('resize', () => {
+      const current = parseInt(shell.style.getPropertyValue('--sidebar-width'), 10);
+      if (Number.isFinite(current)) apply(current);
+    });
+  })();
   $('libraryBtn').addEventListener('click', () => void loopUi.openLibrary());
   $('interruptBtn').addEventListener('click', interruptTurn);
   $('refreshTurnBtn').addEventListener('click', () => refreshCurrentTurn());
