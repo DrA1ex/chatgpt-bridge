@@ -118,6 +118,69 @@ test('health projects the command registry physical release barrier without maki
   assert.equal(health.clients[0].releaseState, 'idle');
 });
 
+test('a new turn on an existing conversation waits for a verified stale lease release before sending', async (t) => {
+  for (const outcome of ['confirmed', 'active generation', 'quarantined', 'conversation changed']) {
+    await t.test(outcome, async (subtest) => {
+      const sessionId = 'session-resume';
+      const previousRequest = {
+        requestId: 'earlier-turn', leaseId: 'earlier-lease', ownerServerInstanceId: 'previous-server', responseEpoch: 2,
+      };
+      const client = {
+        id: 'tab-for-session', ready: true, url: `https://chatgpt.com/c/${sessionId}`, session: { id: sessionId },
+        activeRequest: { ...previousRequest },
+        tabObservation: {
+          observerId: 'observer-1', revision: 1, observedAt: Date.now(), activeRequest: { ...previousRequest },
+          generation: { state: outcome === 'active generation' ? 'active' : 'idle' },
+        },
+      };
+      const hub = new ClientSelectionHub([client], { autoRelease: false });
+      const bridge = new BrowserBridge(hub, null, null, { serverInstanceId: 'current-server', autoOpenTab: false });
+      subtest.after(() => bridge.close());
+      const response = bridge.sendRequest({ requestId: 'new-turn', message: 'Continue', sessionId });
+      const settle = outcome === 'confirmed' ? response : assert.rejects(response, {
+        message: outcome === 'active generation' ? /tab is busy/ : outcome === 'quarantined' ? /did not confirm release/ : /changed conversation/,
+      });
+      await nextTick();
+      assert.equal(hub.sent.some(({ payload }) => payload.type === 'prompt.send'), false);
+
+      if (outcome === 'active generation') {
+        assert.deepEqual(hub.sent, []);
+      } else {
+        const [release] = hub.sent;
+        assert.equal(hub.sent.length, 1);
+        assert.equal(release.clientId, client.id);
+        assert.equal(release.payload.type, 'request.release');
+        assert.equal(release.payload.requestId, previousRequest.requestId);
+        assert.equal(release.payload.recoveryMode, 'stale_lease');
+        if (outcome === 'conversation changed') client.session = { id: 'another-conversation' };
+        if (outcome !== 'quarantined') client.activeRequest = null;
+        hub.emit('client.message', {
+          clientId: client.id,
+          payload: {
+            type: outcome === 'quarantined' ? 'lease.quarantined' : 'lease.released',
+            commandId: release.payload.commandId, requestId: previousRequest.requestId, activeRequest: client.activeRequest,
+          },
+        });
+      }
+
+      if (outcome === 'confirmed') {
+        await nextTick();
+        const prompts = hub.sent.filter(({ payload }) => payload.type === 'prompt.send');
+        assert.equal(prompts.length, 1);
+        assert.equal(prompts[0].clientId, client.id);
+        assert.equal(prompts[0].payload.requestId, 'new-turn');
+        assert.equal(prompts[0].payload.options.sessionId, sessionId);
+        hub.autoRelease = true;
+        await finishPrompt(hub, client.id, prompts[0].payload);
+        assert.equal((await settle).answer, 'ok');
+      } else {
+        await settle;
+        assert.equal(hub.sent.some(({ payload }) => payload.type === 'prompt.send'), false);
+      }
+    });
+  }
+});
+
 test('prompt target prefers an idle tab already on the requested session', async () => {
   const hub = new ClientSelectionHub([
     { id: 'client-a', ready: true, url: 'https://chatgpt.com/c/session-a', session: { id: 'session-a' }, activeRequest: null },

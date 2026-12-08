@@ -105,6 +105,7 @@ export class BrowserBridge {
       runtimeOptions: this.#runtimeOptions,
       sendCommand: async (type, data, options) => await this.#sendCommand(type, data, options),
       releaseCoordinator: this.#commandRegistry,
+      recoverStaleLease: (identity) => this.#staleRequestRelease.releaseStaleRequestLease(identity),
     });
     this.#staleRequestRelease = new StaleRequestReleaseCoordinator({
       activeRequestCandidates: () => this.#browserClients.activeRequestCandidates(),

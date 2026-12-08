@@ -135,7 +135,8 @@ export class StaleRequestReleaseCoordinator {
     }
 
     for (const state of this.pending.values()) {
-      if (state?.clientId === identity.clientId && !isRequestRuntimeFinished(state)) {
+      if ((state?.clientId === identity.clientId || state?.reservedClientId === identity.clientId)
+        && !isRequestRuntimeFinished(state)) {
         return rejected('active_pending_request');
       }
     }

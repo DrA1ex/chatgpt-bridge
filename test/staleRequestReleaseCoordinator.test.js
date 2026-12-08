@@ -276,14 +276,16 @@ test('rejects duplicate active request candidates', async () => {
   assert.equal(h.calls.length, 0);
 });
 
-test('rejects an active pending bridge request using the client', async () => {
-  const pending = new Map([['request-pending', { requestId: 'request-pending', clientId: 'client-1', runtime: { finished: false } }]]);
-  const h = makeHarness({ pending });
+test('rejects an active pending bridge request using or reserving the client', async () => {
+  for (const field of ['clientId', 'reservedClientId']) {
+    const pending = new Map([['request-pending', { requestId: 'request-pending', [field]: 'client-1', runtime: { finished: false } }]]);
+    const h = makeHarness({ pending });
 
-  const outcome = await h.coordinator.releaseStaleRequestLease(h.releaseIdentity);
+    const outcome = await h.coordinator.releaseStaleRequestLease(h.releaseIdentity);
 
-  assert.equal(outcome.status, 'rejected');
-  assert.equal(h.calls.length, 0);
+    assert.deepEqual(outcome, { status: 'rejected', reason: 'active_pending_request' });
+    assert.equal(h.calls.length, 0);
+  }
 });
 
 test('rejects a release while the client release barrier is pending', async () => {
