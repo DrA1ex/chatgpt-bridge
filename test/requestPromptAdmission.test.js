@@ -37,7 +37,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
   const effectResults = [];
   const turns = [{ key: 'user-existing' }];
   const options = { sessionId: 'session-admission', ...(loopTarget ? { loopTarget } : {}) };
-  let session = loopTarget === 'empty' ? { id: 'new', url: 'https://chatgpt.com/' } : { id: options.sessionId };
+  let session = ['empty', 'new'].includes(loopTarget) ? { id: 'new', url: 'https://chatgpt.com/' } : { id: options.sessionId };
   let sent = 0;
   const commands = context.ChatGptRequestPromptCommands.createRequestPromptCommands({
     REQUEST_STATE: { createRequestState() { throw new Error('prompt continuation must retain its request state'); } },
@@ -159,7 +159,7 @@ test('prompt submission admits the exact new user-turn key returned by ChatGPT',
 
 test('a Loop validates the live conversation again immediately before the composer sends', async () => {
   const anchor = { key: 'user-new' };
-  for (const loopTarget of ['existing', 'empty']) {
+  for (const loopTarget of ['existing', 'empty', 'new']) {
     const switched = makeHarness({ loopTarget, anchor, requestKeyAfterAnchor: anchor.key,
       sessionAfterComposer: { id: 'different-conversation', url: 'https://chatgpt.com/c/different-conversation' } });
     await switched.submit();

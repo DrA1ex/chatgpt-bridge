@@ -312,6 +312,8 @@ handleClientMessage(clientId, payload, envelope = null) {
     const transition = this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.EFFECT_CANCELLED, {
       effectId: payload.effectId || '',
       effectType,
+      code: payload.code || '',
+      provenNotExecuted: payload.provenNotExecuted === true,
       message: payload.message || 'Browser operation cancelled',
     }, 'browser_effect'));
     if (transition?.accepted) {

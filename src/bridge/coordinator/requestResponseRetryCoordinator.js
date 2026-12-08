@@ -36,16 +36,23 @@ export class RequestResponseRetryCoordinator {
       throw error;
     }
 
+    let options = state.promptPayload.options || {};
+    if (['empty', 'new'].includes(options.loopTarget)) {
+      const sessionId = canonical?.source?.conversationId;
+      if (!sessionId || sessionId === 'new') throw new Error('Cannot bind the proven retry to its ChatGPT conversation');
+      options = { ...options, loopTarget: 'existing', sessionId };
+    }
     const request = owner.requestIdentity(state, targetResponseEpoch);
     const executionPlan = createPromptResponseRetryPlan({
       request,
       message: String(state.promptPayload.message || ''),
-      options: state.promptPayload.options || {},
+      options,
       attachments: state.promptPayload.attachments || [],
     });
     const attempt = Math.max(1, Number(effect.data?.attempt) || 1);
     const payload = {
       ...state.promptPayload,
+      options,
       requestId: state.requestId,
       leaseId: request.leaseId,
       ownerServerInstanceId: request.ownerServerInstanceId,

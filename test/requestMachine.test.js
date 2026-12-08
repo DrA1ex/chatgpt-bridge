@@ -27,6 +27,28 @@ function apply(state, nextEvent) {
   return outcome;
 }
 
+test('proven Loop destination mismatch stops and only verified unsent submissions qualify for retry', () => {
+  for (const [code, proof, submitted, terminal, retry] of [
+    ['LOOP_SOURCE_CHANGED', true, false, RequestTerminalCode.CONVERSATION_CHANGED, false],
+    ['PROMPT_SUBMIT_NOT_EXECUTED', true, false, RequestTerminalCode.EFFECT_FAILED, true],
+    ['COMPOSER_TEXT_CHANGED', true, false, RequestTerminalCode.EFFECT_FAILED, false],
+    ['PROMPT_SUBMIT_NOT_EXECUTED', false, false, null, false],
+    ['PROMPT_SUBMIT_NOT_EXECUTED', true, true, null, false],
+  ]) {
+    const requestId = 'req-loop-admission';
+    let state = apply(null, event(RequestEventType.CREATED, requestId)).state;
+    state = apply(state, event(RequestEventType.PROMPT_ACCEPTED, requestId, {}, null, 2)).state;
+    if (submitted) state = apply(state, event(RequestEventType.PROMPT_SUBMITTED, requestId, {}, null, 3)).state;
+    const effect = { effectId: 'submit-1', effectType: 'prompt.submit' };
+    state = apply(state, event(RequestEventType.EFFECT_STARTED, requestId, effect, null, 4)).state;
+    state = apply(state, event(RequestEventType.EFFECT_CANCELLED, requestId, {
+      ...effect, code, provenNotExecuted: proof, message: 'Submission did not run',
+    }, null, 5)).state;
+    assert.equal(state.terminal?.code ?? null, terminal, code);
+    assert.equal(state.terminal?.evidence?.safeToRetryAsNewRequest === true, retry, code);
+  }
+});
+
 test('pure reducer models normal request progress without reading clocks or invoking effects', () => {
   let outcome = apply(null, event(RequestEventType.CREATED, 'req-normal', {}, null, 10));
   let state = outcome.state;

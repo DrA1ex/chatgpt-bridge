@@ -166,8 +166,8 @@
             previousSessionId: String(getCurrentSession()?.id || ''),
           };
           await runObservedRequestEffect(request, currentStepKind, async () => {
+            if (!options.loopTarget || options.loopTarget === 'new') await applySessionOptions(options, request);
             if (options.loopTarget) requireLoopTarget();
-            else await applySessionOptions(options, request);
             await waitForChatPageReady(request, { stage: 'session' });
           }, { effect: currentStep, evidence: sessionEvidence });
           scheduleTabObservation('prompt.execution.session_applied', 0);

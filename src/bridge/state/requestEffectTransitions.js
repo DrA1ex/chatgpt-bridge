@@ -67,6 +67,17 @@ export function reduceRequestEffectTransition(state, event) {
         activeType: null,
         lastResult: { type: event.type, at, data },
       });
+      if (domain === 'browser' && event.type === RequestEventType.EFFECT_CANCELLED && data.provenNotExecuted === true) {
+        if (data.code === 'LOOP_SOURCE_CHANGED') {
+          return terminalResult(nextState, RequestTerminalCode.CONVERSATION_CHANGED, data.message, data, event);
+        }
+        if (data.effectType === 'prompt.submit' && state.submission !== SubmissionState.SUBMITTED
+          && ['PROMPT_SUBMIT_NOT_EXECUTED', 'COMPOSER_TEXT_CHANGED'].includes(data.code)) {
+          return terminalResult(nextState, RequestTerminalCode.EFFECT_FAILED, data.message, {
+            ...data, safeToRetryAsNewRequest: data.code === 'PROMPT_SUBMIT_NOT_EXECUTED',
+          }, event);
+        }
+      }
       if (domain === 'browser' && String(data.effectType || '') === 'prompt.cancel') {
         if (event.type === RequestEventType.EFFECT_SUCCEEDED) {
           return terminalResult(

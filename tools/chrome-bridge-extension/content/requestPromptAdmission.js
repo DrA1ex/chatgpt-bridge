@@ -16,7 +16,7 @@
   function requireLoopTarget(options, session) {
     if (!options.loopTarget) return;
     if (options.loopTarget === 'existing' && options.sessionId && session?.id === options.sessionId) return;
-    if (options.loopTarget === 'empty' && session?.id === 'new') {
+    if (['empty', 'new'].includes(options.loopTarget) && session?.id === 'new') {
       try {
         const url = new URL(session.url);
         if (url.pathname === '/' && ['https://chatgpt.com', 'https://chat.openai.com'].includes(url.origin)) return;
@@ -24,6 +24,8 @@
     }
     const error = new Error('The ChatGPT tab changed conversations before the Loop could send');
     error.code = 'LOOP_SOURCE_CHANGED';
+    error.provenNotExecuted = true;
+    error.cancellationEvidence = { source: 'loop_target', reason: 'conversation_not_matched' };
     throw error;
   }
 
