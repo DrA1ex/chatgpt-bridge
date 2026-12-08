@@ -238,6 +238,8 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
     bootstrap: { sessionId: privateText }, error: { message: privateText },
     bridgeEvents: [{ data: privateText }], cleanup: { failed: true, clientId: privateText },
     scenarios: [{ id: 'loop-rollover', status: 'failed', data: {
+      markerAttempt: { status: 'blocked', phase: 'verifying_checkpoint', iterations: 1,
+        rollovers: 0, verifiedCheckpoints: 0, errorCode: privateText, reason: privateText },
       marker: { completion: true, iterations: 2, checkpointSize: privateText, attachmentId: privateText },
     } }],
   };
@@ -252,6 +254,8 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   assert.equal(evidence.sourceTabAdmitted, true);
   assert.equal(evidence.sourceComposerReady, false);
   assert.equal(evidence.sourceConversationBound, true);
+  assert.deepEqual(evidence.markerAttempt, { status: 'blocked', phase: 'verifying_checkpoint',
+    errorCode: null, iterations: 1, rollovers: 0, verifiedCheckpoints: 0 });
   assert.equal(evidence.markerRollover.iterations, 2);
   assert.equal(evidence.markerRollover.checkpointSize, null);
   assert.equal(evidence.cleanup.failed, true);

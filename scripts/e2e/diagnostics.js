@@ -1,6 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+const markerStatuses = new Set(['running', 'completed', 'blocked', 'cancelled', 'interrupted']);
+const markerPhases = new Set(['preparing', 'submitting', 'turn', 'waiting', 'verifying_checkpoint', 'opening_tab']);
+const markerErrors = new Set(['CHATGPT_CONVERSATION_LIMIT', 'CHATGPT_RATE_LIMIT', 'BROWSER_RATE_LIMIT']);
+
 export async function writeLoopEvidence(reportDir, report) {
   const scenario = report.scenarios.find(entry => entry.id === 'loop-rollover');
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -15,6 +19,7 @@ export async function writeLoopEvidence(reportDir, report) {
   } : null;
   const rate = scenario?.data?.rateLimit;
   const openingLimit = scenario?.data?.openingLimit;
+  const markerAttempt = scenario?.data?.markerAttempt;
   const preflight = report.browserPreflight;
   const evidence = {
     runId: report.runId,
@@ -27,6 +32,14 @@ export async function writeLoopEvidence(reportDir, report) {
     sourceConversationBound: Boolean(report.sessionId),
     scenarioStatus: scenario?.status || 'not_started',
     librarySelectionPinned: scenario?.data?.librarySelectionPinned === true,
+    markerAttempt: markerAttempt ? {
+      status: markerStatuses.has(markerAttempt.status) ? markerAttempt.status : null,
+      phase: markerPhases.has(markerAttempt.phase) ? markerAttempt.phase : null,
+      errorCode: markerErrors.has(markerAttempt.errorCode) ? markerAttempt.errorCode : null,
+      iterations: count(markerAttempt.iterations),
+      rollovers: count(markerAttempt.rollovers),
+      verifiedCheckpoints: count(markerAttempt.verifiedCheckpoints),
+    } : null,
     markerRollover: rollover(scenario?.data?.marker),
     typedLimitRollover: rollover(scenario?.data?.typedLimit),
     replacementOpeningLimit: openingLimit ? { blocked: openingLimit.blocked === true,

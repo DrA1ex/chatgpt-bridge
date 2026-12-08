@@ -87,6 +87,10 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
       if (sourceSession) context.onSourceBound?.(sourceSession);
       return state?.status !== 'running' ? state : null;
     }, { timeoutMs: Math.min(options.turnMaxTimeoutMs || 300_000, 300_000), intervalMs: 650, message: 'Loop rollover and completion' });
+    if (!saturation && !openingLimit) context.onEvidence?.({ markerAttempt: {
+      status: state.status, phase: state.phase, iterations: state.iteration, rollovers: state.rollovers,
+      verifiedCheckpoints: state.checkpoints.length, errorCode: state.decision?.errorCode,
+    } });
     if (openingLimit) {
       assert.equal(state.status, 'blocked', `Loop stopped at ${state.phase}: ${state.reason}`);
       assert.equal(state.decision.rule, 'Rollover limit');
@@ -170,7 +174,9 @@ export async function runLoopRolloverScenario(context) {
     await context.assert.rejects(rpc.call('file/library/select', { id: file.id }), /selection changed/);
     const { file: selected } = await rpc.call('file/library/select', { id: file.id, selectionIdentity: listed.selectionIdentity });
     context.assert.equal(selected.sha256, file.sha256);
+    context.onEvidence?.({ librarySelectionPinned: true });
     const marker = await runCase(context, rpc, selected, { sessionId: context.sessionId });
+    context.onEvidence?.({ marker: marker.evidence });
     const typedLimit = context.options.mockChatGpt
       ? await runCase(context, rpc, selected, { sessionId: marker.originalSessionId, saturation: true }) : null;
     const openingLimit = context.options.mockChatGpt

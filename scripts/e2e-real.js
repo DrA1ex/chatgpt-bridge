@@ -865,14 +865,19 @@ async function run() {
     logEvent('tab.opened', { clientId: testClient.id, openedBy: opened.openedBy, launchToken, bootstrapClientId: opened.bootstrapClientId || '', targetUrl: opened.targetUrl || '' });
     if (evidenceOnly) {
       report.sourceComposerReady = true;
-      await scenario('loop-rollover', () => runLoopRolloverScenario({
-        options, runId, testClient, api, assert, waitUntil,
-        onSourceBound(observedSessionId) {
-          assert(!sessionId || sessionId === observedSessionId, 'The Loop source conversation changed');
-          sessionId = observedSessionId;
-          sessionUrl = new URL(`/c/${encodeURIComponent(sessionId)}`, testClient.url).toString();
-        },
-      }));
+      await scenario('loop-rollover', async entry => {
+        const partial = entry.data = {};
+        const result = await runLoopRolloverScenario({
+          options, runId, testClient, api, assert, waitUntil,
+          onEvidence(data) { Object.assign(partial, data); },
+          onSourceBound(observedSessionId) {
+            assert(!sessionId || sessionId === observedSessionId, 'The Loop source conversation changed');
+            sessionId = observedSessionId;
+            sessionUrl = new URL(`/c/${encodeURIComponent(sessionId)}`, testClient.url).toString();
+          },
+        });
+        return { ...partial, ...result };
+      });
     } else {
       step('Bootstrapping an owned ChatGPT conversation for the selected scenarios');
       const bootstrapExpected = `BOOTSTRAP_${marker}`;
