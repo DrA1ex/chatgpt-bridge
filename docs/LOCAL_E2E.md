@@ -55,6 +55,7 @@ Run focused groups:
 ```bash
 npm run test:e2e -- --mock-chatgpt --no-reload-extension --scenario conversation,response-markdown,reasoning-lifecycle,model-effort,reasoning-steer,reload-mid-request,quarantine-isolation,multiple-files,zip-artifact,project-context,project-no-context
 npm run test:e2e -- --mock-chatgpt --no-reload-extension --scenario workflows
+npm run test:e2e -- --mock-chatgpt --no-reload-extension --scenario loop-rollover
 npm test
 ```
 
@@ -88,7 +89,8 @@ The local matrix covers:
 - passive workflow ingestion, approval, rollback/remediation, and apply;
 - primary/worker observed-turn transport;
 - project context, multi-turn project updates, and no-context fallback;
-- session create/select/delete, layout capture, and release cleanup.
+- session create/select/delete, layout capture, and release cleanup;
+- Loop ZIP rollover through Codex RPC, including the exact marker trigger and the mock conversation-limit observation, one owned replacement tab, and exact original and checkpoint attachment IDs. The live scenario uses the marker path so it can run on a small disposable chat.
 
 ## Live-only boundary
 

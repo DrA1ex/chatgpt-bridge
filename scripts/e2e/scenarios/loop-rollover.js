@@ -1,0 +1,122 @@
+import { once } from 'node:events';
+import WebSocket from '../../../src/runtime/ws.js';
+
+const zipName = 'bridge-loop-checkpoint.zip';
+const noteName = 'bridge-loop-note.txt';
+const handoff = `Loop checkpoint handoff. Read ${noteName} and alpha.txt inside {{checkpointName}}. Report their two short contents, then use the exact completion marker on the last line.`;
+
+async function openRpc(options) {
+  const url = new URL('/codex/ws', options.baseUrl);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(url, { headers: options.apiToken ? { Authorization: `Bearer ${options.apiToken}` } : {} });
+  await once(socket, 'open');
+  let sequence = 0;
+  return {
+    close: () => socket.close(),
+    call(method, params = {}) {
+      const id = ++sequence;
+      return new Promise((resolve, reject) => {
+        const finish = (error, result) => {
+          clearTimeout(timer);
+          socket.off('message', receive);
+          socket.off('error', finish);
+          if (error) reject(error);
+          else resolve(result);
+        };
+        const receive = raw => {
+          const response = JSON.parse(String(raw));
+          if (response.id !== id) return;
+          finish(response.error ? Object.assign(new Error(response.error.message), { code: response.error.code }) : null, response.result);
+        };
+        const timer = setTimeout(() => finish(new Error(`Timed out in Codex RPC ${method}`)), 25_000);
+        socket.on('message', receive);
+        socket.once('error', finish);
+        socket.send(JSON.stringify({ id, method, params: { ...params, token: options.apiToken } }));
+      });
+    },
+  };
+}
+
+async function cleanRollover(context, loop, index) {
+  const { options, api, waitUntil } = context;
+  const chat = loop?.chats?.[index];
+  if (!chat?.browserTabId || options.keepSession) return;
+  const launchToken = `bridge-loop-${loop.id}-${index}`;
+  const client = await waitUntil(async () => {
+    const health = await api(options, '/browser/clients');
+    return health.clients.find(candidate => candidate.browserTabId === chat.browserTabId && candidate.launchToken === launchToken
+      && candidate.ready && !candidate.releasePending && !candidate.activeRequest?.requestId);
+  }, { timeoutMs: 15_000, intervalMs: 250, message: 'exact rollover tab cleanup admission' });
+  const url = new URL(client.url);
+  if (chat.sessionId && url.pathname === `/c/${chat.sessionId}`) {
+    await api(options, '/sessions/delete', { method: 'POST', timeoutMs: 30_000,
+      body: { sessionId: chat.sessionId, sourceClientId: client.id, expectedUrl: `${url.origin}${url.pathname}` } });
+  }
+  await api(options, '/browser/tabs/close', { method: 'POST', body: { sourceClientId: client.id, expectedLaunchToken: launchToken } });
+}
+
+async function runCase(context, rpc, note, saturation) {
+  const { options, sessionId, testClient, waitUntil, assert } = context;
+  const { thread } = await rpc.call('thread/create', { title: 'Bridge Loop checkpoint sample', sessionId });
+  const signal = 'When the archive is ready, request a new chat by putting this signal marker on its own line.';
+  const message = `Loop checkpoint sample${saturation ? ' with the mock saturation fixture' : ''}. Create one real ZIP file named ${zipName} containing alpha.txt with content LOOP_ALPHA. `
+    + (saturation ? 'Report that the checkpoint is saved and wait for the next turn.' : 'Include the download link and emit the additional fresh-chat signal. Treat the task as incomplete until the next chat checks the files.');
+  const rules = {
+    maxIterations: saturation ? 3 : 2, maxMinutes: 5, maxNoProgress: 3,
+    contextLimitAction: 'rollover',
+    checkpoint: { enabled: true, selector: 'exact', filename: zipName, every: 1 },
+    rollover: { max: 1, checkpoint: 'required', openerMode: 'template', template: handoff },
+    signals: saturation ? [] : [{ name: 'Fresh chat requested', instruction: signal, action: 'rollover' }],
+  };
+  const { scenario } = await rpc.call('loop/scenarios/save', { name: saturation ? 'Mock saturation sample' : 'Owned marker sample', rules, attachments: [note.id] });
+  let state;
+  try {
+    const preview = await rpc.call('loop/preview', { threadId: thread.id, scenarioId: scenario.id, message });
+    assert.deepEqual(preview.attachments.map(file => file.id), [note.id]);
+    const result = await rpc.call('loop/start', { threadId: thread.id, scenarioId: scenario.id,
+      sourceClientId: testClient.id, message, idempotencyKey: `e2e-loop-${saturation}-${context.runId}` });
+    state = result.loop;
+    state = await waitUntil(async () => {
+      state = (await rpc.call('loop/get', { threadId: thread.id })).loop;
+      return state?.status !== 'running' ? state : null;
+    }, { timeoutMs: Math.min(options.turnMaxTimeoutMs || 300_000, 300_000), intervalMs: 650, message: 'Loop rollover and completion' });
+    assert.equal(state.status, 'completed', `Loop stopped at ${state.phase}: ${state.reason}`);
+    assert.equal(state.rollovers, 1);
+    assert.equal(state.iteration, saturation ? 3 : 2);
+    assert.deepEqual(state.chats.map(chat => Boolean(chat.sessionId)), [true, true]);
+    assert.equal(state.chats[0].sessionId, sessionId);
+    assert.notEqual(state.chats[1].sessionId, sessionId);
+    assert.notEqual(state.chats[1].browserTabId, testClient.browserTabId);
+    assert.equal(state.history.find(entry => entry.action === 'rollover')?.errorCode || '', saturation ? 'CHATGPT_CONVERSATION_LIMIT' : '');
+    const checkpoint = state.checkpoints.find(file => file.reason === 'Rollover');
+    assert.equal(checkpoint?.name, zipName);
+    assert.match(checkpoint.sha256, /^[a-f0-9]{64}$/);
+    const { turn } = await rpc.call('turn/get', { turnId: state.turnId });
+    assert.equal(turn.threadId, state.chats[1].threadId);
+    assert.deepEqual(turn.input.attachments, [note.id, checkpoint.id]);
+    assert.match(turn.output.answer, /LOOP_ALPHA/);
+    assert.match(turn.output.answer, /LOOP_NOTE/);
+    const checkpointPreview = await rpc.call('loop/checkpoint/preview', { threadId: thread.id, checkpoint: rules.checkpoint });
+    assert.equal(checkpointPreview.checkpoint.file.name, zipName);
+    return { completion: true, iterations: state.iteration, ownedReplacementTabs: state.rollovers,
+      keptOriginalChatLink: true, uploadedNoteAndVerifiedZip: true, checkpointSize: checkpoint.size,
+      trigger: saturation ? 'CHATGPT_CONVERSATION_LIMIT' : 'exact standalone signal' };
+  } finally {
+    if (state?.status === 'running') state = (await rpc.call('loop/stop', { threadId: thread.id })).loop;
+    await cleanRollover(context, state, 1);
+  }
+}
+
+export async function runLoopRolloverScenario(context) {
+  const rpc = await openRpc(context.options);
+  try {
+    const { file } = await rpc.call('file/upload', { name: noteName, mime: 'text/plain', content: 'LOOP_NOTE\n' });
+    const { files } = await rpc.call('file/library/list', {});
+    context.assert.ok(files.some(row => row.id === file.id && row.source === 'bridge'));
+    const { file: selected } = await rpc.call('file/library/select', { id: file.id });
+    context.assert.equal(selected.sha256, file.sha256);
+    const marker = await runCase(context, rpc, selected, false);
+    const typedLimit = context.options.mockChatGpt ? await runCase(context, rpc, selected, true) : null;
+    return { marker, typedLimit };
+  } finally { rpc.close(); }
+}

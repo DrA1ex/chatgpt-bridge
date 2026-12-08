@@ -5,7 +5,7 @@ import { config } from '../../config.js';
 import { log } from '../../logger.js';
 import { makeRequestId } from '../../protocol.js';
 import { normalizeConversationId } from '../clientSelection.js';
-import { assertArtifactOwner } from '../artifacts/artifactOwner.js';
+import { assertArtifactOwner, registerObservedArtifact } from '../artifacts/artifactOwner.js';
 import {
   completedReasoningRecords,
   mergeProgressRecords,
@@ -208,7 +208,7 @@ export class BridgeOperations {
       sourceTurnKey: artifact.sourceTurnKey || metadata.turnKey || '',
       sessionId: artifact.sessionId || metadata.sessionId || '',
     })) : [];
-    for (const artifact of normalized) if (artifact.id) this.#artifacts.set(artifact.id, artifact);
+    for (const artifact of normalized) registerObservedArtifact(this.#artifacts, artifact);
     return normalized;
   }
 

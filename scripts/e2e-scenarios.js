@@ -45,6 +45,11 @@ export const REAL_E2E_SCENARIOS = Object.freeze([
     description: 'One generated ZIP, exact entries, and archive-content validation.',
   },
   {
+    id: 'loop-rollover',
+    name: 'Loop rules, verified checkpoint and owned-tab rollover',
+    description: 'Verifies one rollover, exact standalone markers, and continuity with saved original and ZIP checkpoint attachments.',
+  },
+  {
     id: 'passive-workflow',
     name: 'passive workflow auto apply',
     description: 'A prompt submitted outside the request pipeline is observed, verified by project identity, applied automatically, and validated.',

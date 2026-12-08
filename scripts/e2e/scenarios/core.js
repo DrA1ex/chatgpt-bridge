@@ -2,6 +2,7 @@ import { verifyArtifactContent } from '../artifact-content.js';
 import { selectCompleteReasoningAttempt } from '../reasoning-support.js';
 import { browserOwnershipIdentity, waitForOwnedBrowserClient } from '../scenario-recovery.js';
 import { runQuarantineIsolationScenario } from './quarantine.js';
+import { runLoopRolloverScenario } from './loop-rollover.js';
 export function reloadScenarioWaitOptions(options = {}) {
   return {
     ...options,
@@ -70,6 +71,7 @@ export async function runCoreScenarios(context = {}) {
     path
   } = context;
   if (typeof effortFor !== 'function') throw new TypeError('Core E2E scenarios require effortFor(context)');
+  await scenario('loop-rollover', () => runLoopRolloverScenario(context));
 
   await scenario('conversation', async () => {
     const control = `CONVERSATION_CONTROL_${marker}`;

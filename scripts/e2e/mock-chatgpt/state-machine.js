@@ -91,6 +91,24 @@ async function responseForPrompt(prompt, context = {}) {
   const payload = source.match(/PAYLOAD START\n\n([\s\S]*?)\n\nPAYLOAD END/);
   if (payload) return { answer: payload[1] };
 
+  if (source.startsWith('Loop checkpoint sample')) {
+    const bytes = await zipBuffer([{ name: 'alpha.txt', data: 'LOOP_ALPHA' }]);
+    const signal = source.match(/BRIDGESIGNAL-[a-f0-9]+/)?.[0];
+    return {
+      answer: signal ? `[Checkpoint](sandbox:/mnt/data/bridge-loop-checkpoint.zip)\n\n${signal}` : 'Loop saturation sample saved.',
+      artifacts: [artifact(randomUUID(), 'bridge-loop-checkpoint.zip', 'application/zip', bytes)],
+    };
+  }
+  if (source.startsWith('Continue the original task') && context.previousAssistant === 'Loop saturation sample saved.') {
+    return { conversationLimit: true };
+  }
+  if (source.startsWith('Loop checkpoint handoff')) {
+    const names = new Set(context.attachments.map(item => item.name));
+    if (!names.has('bridge-loop-note.txt') || !names.has('bridge-loop-checkpoint.zip')) return { answer: 'The exact handoff files are missing.' };
+    const completion = source.match(/BRIDGEDONE-[a-f0-9]+/)?.[0];
+    return { answer: `LOOP_NOTE and LOOP_ALPHA\n${completion}` };
+  }
+
   if (/reasoning test/i.test(source) && /TEST_/.test(source)) {
     const testId = source.match(/TEST_([^\s]+)_BEGIN/)?.[1] || 'MOCK';
     return {
@@ -421,6 +439,7 @@ export class MockChatGptStateMachine {
       selectedModel: this.selectedModel,
       selectedEffort: this.selectedEffort,
       reasoningAttempt,
+      attachments: this.attachments,
     });
     const generationSequence = ++this.generationSequence;
     this.activeGenerationSequence = generationSequence;
@@ -462,14 +481,15 @@ export class MockChatGptStateMachine {
       && /reload/i.test(String(effectiveRequest?.requestId || effectiveRequest?.id || ''))
       && Number(effectiveRequest?.responseEpoch || 0) === 0
       && !this.transientRequestFailures.has(transientFailureKey);
-    if (shouldFailTransiently) {
-      this.transientRequestFailures.add(transientFailureKey);
+    if (shouldFailTransiently || plan.conversationLimit) {
+      if (shouldFailTransiently) this.transientRequestFailures.add(transientFailureKey);
       const submittedUser = [...this.turns].reverse().find((candidate) => candidate.role === 'user');
       if (submittedUser) {
-        submittedUser.errorText = 'Что-то пошло не так. Попробуйте еще раз.';
-        submittedUser.errorCode = 'CHATGPT_TRANSIENT_REQUEST_ERROR';
-        submittedUser.errorKind = 'transient_request_error';
-        submittedUser.errorRetryable = true;
+        submittedUser.errorText = plan.conversationLimit
+          ? 'You have reached the maximum length for this conversation.' : 'Что-то пошло не так. Попробуйте еще раз.';
+        submittedUser.errorCode = plan.conversationLimit ? 'CHATGPT_CONVERSATION_LIMIT' : 'CHATGPT_TRANSIENT_REQUEST_ERROR';
+        submittedUser.errorKind = plan.conversationLimit ? 'conversation_limit' : 'transient_request_error';
+        submittedUser.errorRetryable = !plan.conversationLimit;
       }
       turn.text = '';
       turn.final = true;
@@ -477,7 +497,7 @@ export class MockChatGptStateMachine {
       this.steerReady = false;
       this.phase = 'error';
       this.revision += 1;
-      await onChange('transient-request-error');
+      await onChange(plan.conversationLimit ? 'conversation-length-limit' : 'transient-request-error');
       return turn;
     }
     turn.text = plan.answer;
