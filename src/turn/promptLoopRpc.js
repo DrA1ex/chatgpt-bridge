@@ -21,7 +21,7 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
       if (!checkpoints) throw new Error('Checkpoint selection is unavailable');
       const { checkpoint } = normalizeLoopRules({ checkpoint: params.checkpoint });
       return { checkpoint: await checkpoints.select(params.threadId, checkpoint, {
-        preview: params.verify !== true, sourceClientId: params.sourceClientId,
+        preview: params.verify !== true, sourceClientId: params.sourceClientId, testExistingChat: true,
       }) };
     }],
     ['loop/scenarios/list', async () => ({ scenarios: await store.scenarios() })],

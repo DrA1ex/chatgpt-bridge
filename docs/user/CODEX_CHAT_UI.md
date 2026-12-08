@@ -81,6 +81,8 @@ Choose a literal filename, a glob using `*` and `?`, or the sole eligible file i
 
 If a checkpoint shares a starting file’s name, Bridge uses the starting file once when the verified bytes match. Different bytes stop rollover before tab creation. A template that renders an empty opener also stops rollover.
 
+To verify a file from imported history, keep the selected chat open in a connected Chrome tab. If several connected tabs show that chat, select the intended tab in WebUI before verifying.
+
 Use the attachment picker for uploaded Bridge files, recorded packages for the composer's project and eligible earlier uploads from the selected chat. You can choose a project package before creating a chat. For an earlier upload, keep its conversation connected in the selected tab. Bridge checks that the file still matches the listing before saving a reusable local copy. Personal ChatGPT Library and remote Project Files listing are unavailable in Bridge.
 
 **Stop** cancels the active turn or prevents a pending continuation. Closing WebUI leaves the run active. Restarting Bridge records an interrupted run with its last known state for inspection. When delivery or tab creation is uncertain, Bridge stops the run and retains the available diagnostic.

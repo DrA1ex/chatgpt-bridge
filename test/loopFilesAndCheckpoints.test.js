@@ -13,6 +13,7 @@ import { BridgeOperations } from '../src/bridge/coordinator/bridgeOperations.js'
 import { BrowserTabCoordinator } from '../src/bridge/coordinator/browserTabCoordinator.js';
 import { PromptLoopController } from '../src/turn/promptLoopController.js';
 import { PromptLoopStore } from '../src/turn/promptLoopStore.js';
+import { createPromptLoopRpc } from '../src/turn/promptLoopRpc.js';
 import { openLoopRollover } from '../src/turn/loopRollover.js';
 
 async function makeStore(t) {
@@ -79,6 +80,69 @@ test('checkpoint tests order by finished turn, fail closed on ties, and retain v
   assert.equal(wrongOwner.state, 'invalid');
   assert.equal(wrongOwner.code, 'ARTIFACT_OWNER_MISMATCH');
   assert.equal((await fileStore.get(selected.file.id)).sha256, stored.sha256);
+});
+
+test('checkpoint verification uses the selected history chat and refuses ambiguous or changed sources', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const entry = { id: 'imported-checkpoint', name: 'checkpoint.txt', kind: 'file', phase: 'READY', url: 'sandbox:/checkpoint.txt' };
+  const stored = await fileStore.putArtifact({ artifactId: entry.id, name: entry.name, content: 'verified bytes' });
+  const importedThread = { ...thread, metadata: { importedChat: true, importedHistory: { source: 'conversation-record' },
+    importedMessages: [{ id: 'assistant-native', role: 'assistant', status: 'completed' }] } };
+  const content = { imported: true, sourceMessageId: 'assistant-native' };
+  const items = [
+    { type: 'agent_message', status: 'completed', turnId: 'imported-turn', content },
+    { type: 'artifact', status: 'completed', turnId: 'imported-turn', content: { ...content, artifact: entry } },
+  ];
+  const tab = (id, sessionId) => ({ id, ready: true, session: { id: sessionId } });
+  const composer = tab('composer', 'other-conversation');
+  const source = tab('source', 'original');
+  let clients = [composer, source];
+  let navigateBeforeDispatch = false;
+  const dispatched = [];
+  const metadataStore = { rootDir: root, getThread: async id => id === thread.id ? importedThread : null };
+  const turnManager = { listTurns: async () => [], getItems: async () => items };
+  const existingChats = { historyView: async (_, selectedItems) => ({ items: selectedItems }) };
+  const bridge = {
+    health: () => ({ clients }),
+    async fetchArtifact(id, options) {
+      assert.equal(id, entry.id);
+      assert.deepEqual(options.expectedArtifact.historySource, { sessionId: 'original', messageId: 'assistant-native' });
+      if (navigateBeforeDispatch) clients = [composer, tab('source', 'changed-conversation')];
+      options.validateDispatch(options.historySourceClientId);
+      dispatched.push(options.historySourceClientId);
+      return stored;
+    },
+  };
+  const { methods } = createPromptLoopRpc({ turnManager, fileStore, metadataStore, existingChats, bridge });
+  const verification = methods.get('loop/checkpoint/preview');
+  const params = { threadId: 'target', checkpoint: { selector: 'exact', filename: entry.name }, sourceClientId: composer.id };
+  const { checkpoint: preview } = await verification(params);
+  assert.equal(preview.file.name, entry.name);
+  assert.deepEqual(dispatched, []);
+  const { checkpoint: verified } = await verification({ ...params, verify: true });
+  assert.equal(verified.state, 'matched');
+  assert.equal(verified.file.sha256, stored.sha256);
+  assert.equal(verified.file.id, undefined);
+  assert.deepEqual(dispatched, [source.id]);
+
+  const files = new LoopFiles({ metadataStore, turnManager, existingChats });
+  const automatic = new LoopCheckpoints({ files, metadataStore, turnManager, fileStore, bridge });
+  const rejected = await automatic.select(params.threadId, params.checkpoint, { sourceClientId: composer.id, retain: true });
+  assert.equal(rejected.code, 'CHECKPOINT_SOURCE_CHANGED');
+  clients = [composer, source, tab('second', 'original')];
+  const { checkpoint: ambiguous } = await verification({ ...params, verify: true });
+  assert.equal(ambiguous.code, 'CHECKPOINT_SOURCE_AMBIGUOUS');
+  assert.deepEqual(dispatched, [source.id]);
+  const { checkpoint: explicit } = await verification({ ...params, sourceClientId: 'second', verify: true });
+  assert.equal(explicit.state, 'matched');
+  assert.deepEqual(dispatched, [source.id, 'second']);
+  navigateBeforeDispatch = true;
+  const { checkpoint: changed } = await verification({ ...params, sourceClientId: source.id, verify: true });
+  assert.equal(changed.code, 'CHECKPOINT_SOURCE_CHANGED');
+  assert.deepEqual(dispatched, [source.id, 'second']);
+  const { checkpoint: disconnected } = await verification({ ...params, verify: true });
+  assert.equal(disconnected.code, 'CHECKPOINT_SOURCE_CHANGED');
+  assert.deepEqual(dispatched, [source.id, 'second']);
 });
 
 test('file library lists the composer project and pins selections to the listed file and history', async t => {

@@ -76,7 +76,9 @@ export class LoopCheckpoints {
     Object.assign(this, { files, fileStore, metadataStore, turnManager, bridge });
   }
 
-  async select(threadId, policy, { turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [] } = {}) {
+  async select(threadId, policy, {
+    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [], testExistingChat = false,
+  } = {}) {
     const match = matchesName(policy);
     const candidateGroups = turnId
       ? [localCandidates(await this.metadataStore.getThread(threadId), await this.turnManager.getTurn(turnId))]
@@ -84,13 +86,13 @@ export class LoopCheckpoints {
     for (const candidates of candidateGroups) {
       const matches = matchingCandidates(candidates, match);
       if (matches.length) {
-        return this.#selectCandidate(threadId, matches, { sourceClientId, signal, preview, retain, previousFailures });
+        return this.#selectCandidate(threadId, matches, { sourceClientId, signal, preview, retain, previousFailures, testExistingChat });
       }
     }
     return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
   }
 
-  async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures }) {
+  async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures, testExistingChat }) {
     if (candidates.length > 1) return { state: 'ambiguous', message: 'Several file identities matched in the newest eligible turn', candidates: candidates.map(descriptor) };
     const target = candidates[0];
     const selected = descriptor(target);
@@ -100,17 +102,28 @@ export class LoopCheckpoints {
     try {
       signal?.throwIfAborted();
       const historySource = target.owner.historySource;
-      const expectedClientId = historySource ? sourceClientId : target.owner.sourceClientId;
-      const validateDispatch = clientId => {
-        const client = this.bridge.health().clients?.find(candidate => candidate.id === expectedClientId && candidate.ready
-          && candidate.compatible !== false && !candidate.quarantined && clientMatchesSession(candidate, target.sessionId));
-        if (clientId !== expectedClientId || !client) {
-          throw Object.assign(new Error('The exact checkpoint conversation tab is unavailable'), { code: 'CHECKPOINT_SOURCE_CHANGED' });
+      const exactClients = () => (this.bridge.health().clients || []).filter(client => client.id && client.ready
+        && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined
+        && clientMatchesSession(client, target.sessionId));
+      let expectedClientId = historySource ? sourceClientId : target.owner.sourceClientId;
+      if (historySource && testExistingChat) {
+        const clients = exactClients();
+        if (!clients.some(client => client.id === expectedClientId)) {
+          if (clients.length > 1) {
+            throw Object.assign(new Error('Several connected tabs show this checkpoint conversation. Select its tab before verifying.'), {
+              code: 'CHECKPOINT_SOURCE_AMBIGUOUS',
+            });
+          }
+          expectedClientId = clients[0]?.id || '';
         }
+      }
+      const validateDispatch = clientId => {
+        if (clientId === expectedClientId && exactClients().some(client => client.id === expectedClientId)) return;
+        throw Object.assign(new Error('The exact checkpoint conversation tab is unavailable'), { code: 'CHECKPOINT_SOURCE_CHANGED' });
       };
       if (historySource) validateDispatch(expectedClientId);
       const stored = await this.bridge.fetchArtifact(selected.artifactId, {
-        expectedArtifact: target.owner, historySourceClientId: sourceClientId, signal, validateDispatch,
+        expectedArtifact: target.owner, historySourceClientId: historySource ? expectedClientId : sourceClientId, signal, validateDispatch,
       });
       signal?.throwIfAborted();
       const opened = await this.fileStore.openVerifiedReadable(stored.id, { size: selected.size, sha256: stored.sha256 });
