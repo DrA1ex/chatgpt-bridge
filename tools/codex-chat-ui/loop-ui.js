@@ -523,17 +523,17 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
     const rules = readPolicy();
     if (!rules) return;
     const { threadId, message, uploaded, pending, project } = getContext();
-    const { opener, attachments, checkpoint, blockedReason } = await rpc('loop/preview', {
+    const { opener, attachments, effectiveAttachments, checkpoint, blockedReason, attachmentNotice } = await rpc('loop/preview', {
       threadId, message, rules, scenarioId: scenarioSelect.value, attachments: uploaded.map(file => file.id),
     });
     if (!stillOpen()) return;
     $('loopPreviewOpener').textContent = opener || 'Enter the initiating prompt in the composer.';
-    const files = [...attachments, ...pending];
+    const files = [...(effectiveAttachments ?? attachments), ...pending];
+    if (!effectiveAttachments && checkpoint?.state === 'matched') files.push(checkpoint.file);
     if (project) files.push({ name: 'Project package (resolved on the first turn)' });
-    if (checkpoint?.state === 'matched') files.push(checkpoint.file);
     listFiles($('loopEffectiveAttachments'), files, 'No attachments');
-    const status = [blockedReason ? 'Rollover would stop with the current checkpoint selection.' : '',
-      checkpointSummary(checkpoint) || blockedReason].filter(Boolean).join('\n');
+    const status = [blockedReason && blockedReason !== checkpoint?.message ? blockedReason : '',
+      attachmentNotice, checkpointSummary(checkpoint)].filter(Boolean).join('\n');
     setMessage('loopPreviewCheckpoint', status, Boolean(blockedReason));
     $('loopPreview').hidden = false;
   }));

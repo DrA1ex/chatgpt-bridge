@@ -1,6 +1,33 @@
 import { browserLaunchMetadataFromUrl, safeChatGptUrl } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 
+export function planLoopRolloverAttachments(attachments, mode, checkpoint) {
+  const plan = { effectiveAttachments: attachments, blockedReason: '', attachmentNotice: '' };
+  if (mode === 'none') return plan;
+  if (checkpoint?.state === 'invalid' || checkpoint?.state === 'ambiguous'
+    || (mode === 'required' && checkpoint?.state !== 'matched')) {
+    plan.blockedReason = checkpoint?.message || 'A matching checkpoint is required in the source chat';
+    return plan;
+  }
+  if (checkpoint?.state !== 'matched') return plan;
+  const file = checkpoint.file;
+  if (!file) return { ...plan, blockedReason: 'The matched checkpoint has no file identity' };
+  const named = attachments.filter(original => original.name === file.name);
+  if (named.some(original => (file.sha256 && file.sha256 !== original.sha256)
+    || (Number.isSafeInteger(file.size) && Number.isSafeInteger(original.size) && file.size !== original.size))) {
+    plan.blockedReason = 'The checkpoint has the same name as a different original attachment';
+    return plan;
+  }
+  if (named.length) {
+    if (!file.sha256) {
+      plan.attachmentNotice = 'The checkpoint shares a starting file’s name. Bridge will attach it once if the bytes match and stop rollover if they differ.';
+    }
+    return plan;
+  }
+  plan.effectiveAttachments = [...attachments, file];
+  return plan;
+}
+
 export async function openLoopRollover(bridge, { launchToken, sourceClientId, sessionId, signal, onTabCreated }) {
   signal?.throwIfAborted();
   const source = bridge.health().clients?.find(client => client.id === sourceClientId && client.ready

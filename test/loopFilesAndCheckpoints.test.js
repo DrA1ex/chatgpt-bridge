@@ -219,6 +219,75 @@ test('rollover preview distinguishes a required file from optional fallback and 
   assert.equal(manager.sends.length, 0);
 });
 
+test('rollover verifies same-named checkpoints before deduplicating the opener attachments', async t => {
+  for (const sameBytes of [true, false]) {
+    await t.test(sameBytes ? 'same bytes' : 'different bytes', async () => {
+      const manager = new Manager();
+      const original = { id: 'initial-snapshot', name: 'snapshot.zip', size: 12, sha256: 'a'.repeat(64) };
+      const retained = { id: 'checkpoint-snapshot', name: original.name, size: original.size,
+        sha256: sameBytes ? original.sha256 : 'b'.repeat(64) };
+      let candidateSize = retained.size;
+      let openCount = 0;
+      const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5,
+        files: { capture: async () => [original], verify: async () => {} },
+        checkpoints: { select: async (_id, _rule, { preview }) => ({ state: 'matched',
+          file: preview ? { artifactId: 'snapshot', name: retained.name, size: candidateSize } : retained }) },
+        rollover: { open: async () => { openCount++; return { sourceClientId: 'replacement', browserTabId: 31 }; } },
+      });
+      const params = { threadId: 'target', sourceClientId: 'source', message: 'Keep this project going', attachments: [original.id], rules: {
+        contextLimitAction: 'rollover', checkpoint: { enabled: true }, rollover: { checkpoint: 'required' },
+      } };
+      const pending = await controller.preview(params);
+      assert.deepEqual(pending.effectiveAttachments.map(file => file.id), [original.id]);
+      assert.equal(pending.checkpoint.file.name, retained.name);
+      assert.match(pending.attachmentNotice, /shares a starting file’s name/);
+      assert.equal(pending.blockedReason, '');
+      candidateSize++;
+      const conflict = await controller.preview(params);
+      assert.match(conflict.blockedReason, /same name as a different original attachment/);
+      assert.deepEqual(conflict.effectiveAttachments.map(file => file.id), [original.id]);
+      candidateSize = retained.size;
+      await controller.start(params);
+      manager.finish(limit);
+      if (sameBytes) {
+        await until(() => manager.sends.length === 2);
+        const { input } = manager.sends[1];
+        assert.deepEqual(input.attachments, [original.id]);
+        assert.equal(openCount, 1);
+        manager.threads.get(input.threadId).sessionId = 'replacement-chat';
+        manager.finish({ status: 'completed', output: { answer: input.metadata.promptLoopMarker,
+          response: { session: { id: 'replacement-chat' }, sourceClientId: 'replacement' } } });
+        await until(() => controller.get('target').status === 'completed');
+      } else {
+        await until(() => controller.get('target').status === 'blocked');
+        assert.equal(openCount, 0);
+        assert.equal(manager.sends.length, 1);
+        assert.equal(controller.get('target').reason, conflict.blockedReason);
+      }
+    });
+  }
+});
+
+test('an optional missing checkpoint cannot turn a template into an empty rollover opener', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager,
+    checkpoints: { select: async () => ({ state: 'none', message: 'No eligible checkpoint' }) },
+    rollover: { open: () => assert.fail('An empty opener cannot open a replacement tab') },
+  });
+  const params = { threadId: 'target', sourceClientId: 'source', message: 'Work in the initial chat', rules: {
+    contextLimitAction: 'rollover', checkpoint: { enabled: true },
+    rollover: { checkpoint: 'optional', openerMode: 'template', template: '{{checkpointName}}' },
+  } };
+  const preview = await controller.preview(params);
+  assert.equal(preview.opener, '');
+  assert.match(preview.blockedReason, /opener is empty/);
+  await controller.start(params);
+  manager.finish(limit);
+  await until(() => controller.get('target').status === 'blocked');
+  assert.equal(controller.get('target').reason, preview.blockedReason);
+  assert.equal(manager.sends.length, 1);
+});
+
 test('a failed checkpoint download is journaled and rollover makes no second download or tab request', async t => {
   const { root, fileStore } = await makeStore(t);
   const manager = new Manager();

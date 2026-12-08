@@ -76,6 +76,7 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
   try {
     const preview = await rpc.call('loop/preview', { threadId: thread.id, scenarioId: scenario.id, message });
     assert.deepEqual(preview.attachments.map(file => file.id), [note.id]);
+    assert.deepEqual(preview.effectiveAttachments.map(file => file.id), [note.id]);
     startRequested = true;
     const result = await rpc.call('loop/start', { threadId: thread.id, scenarioId: scenario.id,
       sourceClientId: testClient.id, message, idempotencyKey: `e2e-loop-${saturation}-${openingLimit}-${context.runId}` });
