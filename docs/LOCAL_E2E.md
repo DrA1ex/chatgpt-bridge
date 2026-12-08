@@ -66,6 +66,15 @@ node scripts/e2e-real.js --mock-chatgpt --scenario reload-mid-request
 node scripts/e2e-real.js --mock-chatgpt --scenario workflow-remediation
 ```
 
+Run the Loop rollover case and a bounded two-read budget check on an isolated local Bridge:
+
+```bash
+BROWSER_READ_PER_SECOND=1 BROWSER_WRITE_PER_MINUTE=180 \
+  node scripts/e2e-real.js --mock-chatgpt --no-reload-extension --scenario loop-rollover
+```
+
+The test uses the one-read window to queue the second model-list operation and checks that the write count stays unchanged. The mock invocation uses a higher minute budget for the rapid two-case cleanup. A live `loop-rollover` run can exercise the same two-read check by setting `BROWSER_READ_PER_SECOND=1` on its isolated Bridge.
+
 Start only the visual fixture/state-machine server:
 
 ```bash

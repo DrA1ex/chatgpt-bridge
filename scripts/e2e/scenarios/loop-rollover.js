@@ -13,6 +13,14 @@ async function openRpc(options) {
   let sequence = 0;
   return {
     close: () => socket.close(),
+    notifications(method, callback) {
+      const receive = raw => {
+        const note = JSON.parse(String(raw));
+        if (note.method === method) callback(note.params);
+      };
+      socket.on('message', receive);
+      return () => socket.off('message', receive);
+    },
     call(method, params = {}) {
       const id = ++sequence;
       return new Promise((resolve, reject) => {
@@ -107,6 +115,29 @@ async function runCase(context, rpc, note, saturation) {
   }
 }
 
+async function checkReadBudget({ testClient, waitUntil, assert }, rpc) {
+  const configured = await rpc.call('browser/rateLimits');
+  if (configured.read.second.limit !== 1) return null;
+  const baseline = await waitUntil(async () => {
+    const status = await rpc.call('browser/rateLimits');
+    return status.read.second.count === 0 && status.write.second.count === 0 ? status : null;
+  }, { timeoutMs: 5_000, intervalMs: 150, message: 'isolated rate windows clear' });
+  const events = [];
+  const stop = rpc.notifications('browser.rate_limit', event => events.push(event));
+  try {
+    const params = { sourceClientId: testClient.id, allowPartial: true };
+    await Promise.all([rpc.call('models/list', params), rpc.call('models/list', params)]);
+    const after = await rpc.call('browser/rateLimits');
+    const queued = events.find(event => event.source === 'bridge' && event.category === 'read'
+      && event.operation === 'models.list' && event.outcome === 'queued');
+    assert.ok(queued, 'The second read must wait for the local one-second window');
+    assert.equal(queued.second.limit, 1);
+    assert.equal(queued.second.count, 1);
+    assert.equal(after.write.minute.count, baseline.write.minute.count);
+    return { operation: queued.operation, category: queued.category, secondLimit: 1, queued: true, writeBudgetUnchanged: true };
+  } finally { stop(); }
+}
+
 export async function runLoopRolloverScenario(context) {
   const rpc = await openRpc(context.options);
   try {
@@ -117,6 +148,7 @@ export async function runLoopRolloverScenario(context) {
     context.assert.equal(selected.sha256, file.sha256);
     const marker = await runCase(context, rpc, selected, false);
     const typedLimit = context.options.mockChatGpt ? await runCase(context, rpc, selected, true) : null;
-    return { marker, typedLimit };
+    const rateLimit = await checkReadBudget(context, rpc);
+    return { marker, typedLimit, rateLimit };
   } finally { rpc.close(); }
 }
