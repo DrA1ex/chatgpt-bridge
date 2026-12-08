@@ -20,13 +20,14 @@ test('prompt selection waits on the canonical release coordinator instead of Hub
   let waitCalls = 0;
   const hub = {
     serverInstanceId: 'server-test',
-    get clients() { return [clientSnapshot()]; },
+    get clients() {
+      return [clientSnapshot(), { id: 'other-tab', ready: true, session: { id: 'other-session' } }];
+    },
     get activeClient() { return clientSnapshot(); },
   };
   const releaseCoordinator = {
     isReleasePending(clientId) {
-      assert.equal(clientId, 'client-release');
-      return releasing;
+      return clientId === 'client-release' && releasing;
     },
     async waitForReleaseBarrier(clientId) {
       waitCalls += 1;

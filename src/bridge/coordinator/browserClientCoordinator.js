@@ -18,13 +18,14 @@ import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
  * request-visible decisions are emitted through the injected lifecycle.
  */
 export class BrowserClientCoordinator {
-  constructor({ hub, pending, lifecycle, runtimeOptions, sendCommand, releaseCoordinator = null }) {
+  constructor({ hub, pending, lifecycle, runtimeOptions, sendCommand, releaseCoordinator = null, recoverStaleLease = null }) {
     this.hub = hub;
     this.pending = pending;
     this.lifecycle = lifecycle;
     this.runtimeOptions = runtimeOptions;
     this.sendCommand = sendCommand;
     this.releaseCoordinator = releaseCoordinator;
+    this.recoverStaleLease = recoverStaleLease;
     this.tabs = new BrowserTabCoordinator({
       hub,
       runtimeOptions,
@@ -176,6 +177,28 @@ async autoOpenPromptClient(state, chatOptions = {}, options = {}, reason = 'no_p
   return target;
 }
 
+async #recoverPromptClient(state, client, sessionId, allowSessionSwitch) {
+  const active = client.activeRequest;
+  const result = await this.recoverStaleLease({
+    clientId: client.id,
+    requestId: active.requestId,
+    leaseId: active.leaseId,
+    ownerServerInstanceId: active.ownerServerInstanceId,
+    responseEpoch: active.responseEpoch,
+  });
+  if (result.status === 'rejected') return null;
+  if (result.status !== 'confirmed') {
+    throw new Error(`Browser tab ${client.id} did not confirm release of request ${active.requestId}.`);
+  }
+
+  const current = Array.from(this.hub.clients || []).find((candidate) => candidate.id === client.id);
+  const sessionSwitch = Boolean(sessionId && !clientMatchesSession(current || {}, sessionId));
+  if (current && sessionSwitch && !allowSessionSwitch) {
+    throw new Error(`Browser tab ${client.id} changed conversation while releasing request ${active.requestId}.`);
+  }
+  return this.#reservePromptTarget(state, { client: current, reason: 'stale_lease_released', sessionSwitch });
+}
+
 async resolvePromptClient(state, chatOptions = {}, options = {}) {
   const explicitClientId = String(options.sourceClientId || options.clientId || chatOptions.sourceClientId || chatOptions.clientId || '').trim();
   if (chatOptions.freshTab) {
@@ -203,25 +226,30 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
   const idleClients = clients.filter((client) => this.isPromptClientIdle(client, state.requestId));
   const desiredSessionId = !chatOptions.newSession ? normalizeConversationId(chatOptions.sessionId || '') : '';
   const autoOpenEnabled = this.autoOpenPromptEnabled(chatOptions, options);
+  const sessionClients = desiredSessionId ? clients.filter((client) => clientMatchesSession(client, desiredSessionId)) : [];
+  const explicitClient = explicitClientId ? clients.find((client) => client.id === explicitClientId) : null;
+  if (explicitClientId && !explicitClient) throw new Error(`Browser extension client not found or not ready: ${explicitClientId}`);
 
-  const releasePendingClients = clients.filter((client) => this.releaseCoordinator?.isReleasePending?.(client.id));
-  if (!idleClients.length && releasePendingClients.length === 1 && !options.releaseBarrierWaited) {
-    const client = releasePendingClients[0];
+  const releaseTargets = explicitClient ? [explicitClient] : desiredSessionId ? sessionClients : clients;
+  const releasePendingClients = releaseTargets.filter((client) => this.releaseCoordinator?.isReleasePending?.(client.id));
+  if (releasePendingClients.length === 1 && !releaseTargets.some((client) => idleClients.includes(client)) && !options.releaseBarrierWaited) {
+    const [client] = releasePendingClients;
     this.lifecycle.emitRequestEvent(state, makeEvent('client.release.wait_started', { requestId: state.requestId, clientId: client.id }));
     await this.releaseCoordinator.waitForReleaseBarrier(client.id, Number(options.releaseTimeoutMs) || 10_500);
     this.lifecycle.emitRequestEvent(state, makeEvent('client.release.wait_completed', { requestId: state.requestId, clientId: client.id }));
     return await this.resolvePromptClient(state, chatOptions, { ...options, releaseBarrierWaited: true });
   }
 
-  if (explicitClientId) {
-    const client = clients.find((candidate) => candidate.id === explicitClientId);
-    if (!client) throw new Error(`Browser extension client not found or not ready: ${explicitClientId}`);
-    if (this.releaseCoordinator?.isReleasePending?.(client.id) && !options.releaseBarrierWaited) {
-      this.lifecycle.emitRequestEvent(state, makeEvent('client.release.wait_started', { requestId: state.requestId, clientId: client.id }));
-      await this.releaseCoordinator.waitForReleaseBarrier(client.id, Number(options.releaseTimeoutMs) || 10_500);
-      this.lifecycle.emitRequestEvent(state, makeEvent('client.release.wait_completed', { requestId: state.requestId, clientId: client.id }));
-      return await this.resolvePromptClient(state, chatOptions, { ...options, releaseBarrierWaited: true });
-    }
+  const recoveryTarget = explicitClient || (sessionClients.length === 1 ? sessionClients[0] : null);
+  if (recoveryTarget?.activeRequest?.requestId && this.recoverStaleLease && !options.staleLeaseRecoveryAttempted) {
+    const allowSessionSwitch = Boolean(explicitClient && desiredSessionId && !sessionClients.includes(explicitClient));
+    const recovered = await this.#recoverPromptClient(state, recoveryTarget, desiredSessionId, allowSessionSwitch);
+    if (recovered) return recovered;
+    return await this.resolvePromptClient(state, chatOptions, { ...options, staleLeaseRecoveryAttempted: true });
+  }
+
+  if (explicitClient) {
+    const client = explicitClient;
     if (client.quarantined) {
       const error = new Error(`Browser tab ${client.id} is quarantined: ${client.quarantineReason || 'request release was not confirmed'}`);
       error.code = 'BROWSER_TAB_QUARANTINED';
@@ -232,7 +260,7 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
   }
 
   if (desiredSessionId) {
-    const exactIdle = this.rankPromptClients(idleClients.filter((client) => clientMatchesSession(client, desiredSessionId)));
+    const exactIdle = this.rankPromptClients(sessionClients.filter((client) => idleClients.includes(client)));
     if (exactIdle.length === 1) return this.#reservePromptTarget(state, { client: exactIdle[0], reason: 'session_match', sessionSwitch: false });
     if (exactIdle.length > 1) {
       const selected = exactIdle.find((client) => client.selected) || exactIdle.find((client) => client.focused) || null;
@@ -240,10 +268,9 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
       throw makeClientSelectionError(`Multiple idle ChatGPT tabs already have session ${desiredSessionId}. Use /tab <clientId>.`, exactIdle);
     }
 
-    const exactBusy = clients.filter((client) => clientMatchesSession(client, desiredSessionId) && !this.isPromptClientIdle(client, state.requestId));
-    if (autoOpenEnabled && exactBusy.length) {
-      const busy = exactBusy.map((client) => busyClientLabel(client, this.hub.serverInstanceId)).join(', ');
-      throw new Error(`Session ${desiredSessionId} is open, but its tab is busy (${busy}). Wait or /resume; auto-open will not duplicate an actively used conversation.`);
+    if (autoOpenEnabled && sessionClients.length) {
+      const busy = sessionClients.map((client) => busyClientLabel(client, this.hub.serverInstanceId)).join(', ');
+      throw new Error(`Session ${desiredSessionId} is open, but its tab is busy (${busy}). Wait for the active request or use /resume in the CLI, since auto-open will not duplicate an actively used conversation.`);
     }
     if (!clients.length && incompatibleClients.length) {
       const details = incompatibleClients.map((client) => `${client.id}: ${client.compatibility?.message || 'extension update required'}`).join('; ');
@@ -275,9 +302,9 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
     if (fallbackIdle.length > 1) {
       throw makeClientSelectionError(`No connected tab is currently on session ${desiredSessionId}, and multiple idle tabs are available. Use /tab list and /tab <clientId>.`, fallbackIdle);
     }
-    if (exactBusy.length) {
-      const busy = exactBusy.map((client) => busyClientLabel(client, this.hub.serverInstanceId)).join(', ');
-      throw new Error(`Session ${desiredSessionId} is open, but its tab is busy (${busy}). Wait, /resume, or select another idle tab to switch.`);
+    if (sessionClients.length) {
+      const busy = sessionClients.map((client) => busyClientLabel(client, this.hub.serverInstanceId)).join(', ');
+      throw new Error(`Session ${desiredSessionId} is open, but its tab is busy (${busy}). Wait for the active request, use /resume in the CLI, or select an idle tab.`);
     }
 
   }
