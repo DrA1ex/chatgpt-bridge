@@ -42,9 +42,10 @@ Work is committed incrementally on `codex/loop-rules`. The user owns the merge. 
 
 ## Verification on December 8, 2026
 
-- `npm ci`, `npm run check`, `npm run check:quality` and the focused test suites passed. Full `npm test` passed 1,568 tests with one existing skip for the unavailable external Node and Python cross-repository runtime. The quality check reported 12 existing file-length warnings.
+- `npm ci`, `npm run check`, `npm run check:quality` and the focused test suites passed. Full `npm test` passed 1,569 tests with one existing skip for the unavailable external Node and Python cross-repository runtime. The quality check reported 12 existing file-length warnings.
 - The isolated Chrome WebUI check used the repository preview launcher and simulated Bridge responses. The isolated Protocol 5 `loop-rollover` harness used a deterministic ChatGPT runtime. In run `45aac2d1198e` the marker case completed in two turns and the typed saturation case in three. The harness verified one owned replacement for each case, the two attachment identities and the ZIP digest, along with completed cleanup. The bounded read check queued one of two model-list operations.
 - The evidence-only harness run `e6446ff91e6a` repeated both rollover cases and the rate check. Its output directory contains only an allowlisted JSON result with outcomes, counts and cleanup status. The authenticated run will use this mode.
+- A separate signed-out Chrome profile ran extension `2.9.7` and content `4.9.7` against an isolated Bridge. The preflight confirmed the extension handshake, exact token-bound tab admission, and exact cleanup while the source tab remained connected. The preflight submitted zero prompts. The disposable sign-in window is staged for the authenticated run.
 - The captured authenticated Russian alert covers the real conversation-limit parser input. The integrated fixture and deterministic rollover verify its typed path. No new request was sent to the original reproduction chat. The authenticated marker, generated ZIP, reattachment and bounded-rate run on the epic branch remain pending. The shared connected tabs reported extension `2.9.4` and content `4.9.4`. Run the authenticated harness against an isolated Bridge and a signed-in disposable Chrome profile with extension `2.9.7` and content `4.9.7` or newer.
 
 ## Library access boundary
