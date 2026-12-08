@@ -8,8 +8,10 @@ import { FileStore } from '../src/fileStore.js';
 import { writeZip } from '../src/zipWriter.js';
 import { LoopCheckpoints } from '../src/turn/loopCheckpoints.js';
 import { LoopFiles } from '../src/turn/loopFiles.js';
+import { BridgeCommandRegistry } from '../src/bridge/coordinator/bridgeCommandRegistry.js';
 import { BridgeOperations } from '../src/bridge/coordinator/bridgeOperations.js';
 import { PromptLoopController } from '../src/turn/promptLoopController.js';
+import { PromptLoopStore } from '../src/turn/promptLoopStore.js';
 import { openLoopRollover } from '../src/turn/loopRollover.js';
 
 async function makeStore(t) {
@@ -29,8 +31,9 @@ test('checkpoint tests order by finished turn, fail closed on ties, and retain v
   const zipPath = path.join(root, 'sample.zip');
   await writeZip(zipPath, [{ name: 'project/hello.txt', data: 'hello\n' }]);
   const one = artifact('one', 'sample.zip', 'turn1');
-  const two = artifact('two', 'Sample [2].zip');
-  const turns = [turn('turn3', [artifact('not-final', 'ignore.zip', 'turn3')], 'running'), turn('turn2', [two]), turn('turn1', [one])];
+  const two = { ...artifact('two', 'Sample [2].zip'), kind: 'action', downloadActionPresent: true };
+  const generic = { ...two, id: 'generic', name: 'Download archive' };
+  const turns = [turn('turn3', [artifact('not-final', 'ignore.zip', 'turn3')], 'running'), turn('turn2', [two, generic]), turn('turn1', [one])];
   const stored = await fileStore.importArtifactPath({ artifactId: two.id, filePath: zipPath, name: 'Sample [2] (1).zip', mime: 'application/zip', metadata: two });
   const fetched = [];
   const operations = new BridgeOperations({ fileStore, artifacts: new Map(), sendCommand: () => assert.fail('cached verified ZIP should not touch Chrome') });
@@ -45,6 +48,16 @@ test('checkpoint tests order by finished turn, fail closed on ties, and retain v
   assert.equal((await checkpoints.select('target', { selector: 'exact', filename: 'Sample [2].zip' }, { preview: true })).file.artifactId, 'two');
   assert.equal((await checkpoints.select('target', { selector: 'glob', filename: '*.tar' }, { preview: true })).state, 'none');
   assert.deepEqual(fetched, []);
+  assert.equal((await checkpoints.select('target', { selector: 'sole' }, { preview: true })).file.artifactId, 'two');
+  turns[1].output.artifacts.push({ ...two });
+  assert.equal((await checkpoints.select('target', { selector: 'sole' }, { preview: true })).file.artifactId, 'two');
+  turns[1].output.artifacts.pop();
+  turns[1].output.artifacts.push({ ...two, name: 'same-id.zip' });
+  const conflicted = await checkpoints.select('target', { selector: 'exact', filename: two.name }, { retain: true });
+  assert.equal(conflicted.state, 'ambiguous');
+  assert.deepEqual(conflicted.candidates.map(file => file.name), [two.name, 'same-id.zip']);
+  assert.deepEqual(fetched, []);
+  turns[1].output.artifacts.pop();
   turns[1].output.artifacts.push(artifact('other', 'backup.zip'));
   assert.equal((await checkpoints.select('target', { selector: 'sole' }, { preview: true })).state, 'ambiguous');
   turns[1].output.artifacts.pop();
@@ -130,6 +143,23 @@ test('file library lists the composer project and pins selections to the listed 
   await assert.rejects(files.verify([retained.id], [{ ...retained, sha256: 'a'.repeat(64) }]), /hash/);
 });
 
+test('checkpoint actions cannot dispatch from the right tab in the wrong conversation', async () => {
+  const action = { ...artifact('button', 'checkpoint.zip'), kind: 'action', downloadActionPresent: true };
+  const clients = [{ id: 'source', ready: true, session: { id: 'different-conversation' } }];
+  const hub = { clients, sendToActive: () => assert.fail('A download reached the wrong conversation') };
+  const registry = new BridgeCommandRegistry({ hub });
+  const operations = new BridgeOperations({ artifacts: new Map([[action.id, action]]), sendCommand: (...args) => registry.send(...args) });
+  const completed = turn('turn2', [action]);
+  const checkpoints = new LoopCheckpoints({
+    metadataStore: { getThread: async () => thread }, turnManager: { getTurn: async () => completed },
+    bridge: { health: () => ({ clients }), fetchArtifact: (...args) => operations.fetchArtifact(...args) },
+  });
+  const result = await checkpoints.select(thread.id, { selector: 'exact', filename: action.name }, { turnId: completed.id });
+  assert.equal(result.state, 'invalid');
+  assert.equal(result.code, 'CHECKPOINT_SOURCE_CHANGED');
+  assert.equal(registry.size, 0);
+});
+
 class Manager extends EventEmitter {
   threads = new Map([['target', { ...thread }]]);
   turns = new Map();
@@ -186,6 +216,43 @@ test('rollover preview distinguishes a required file from optional fallback and 
   Object.assign(checkpoint, { state: 'ambiguous', message: 'Two files matched' });
   assert.equal((await controller.preview(params)).blockedReason, 'Two files matched');
   assert.equal(manager.sends.length, 0);
+});
+
+test('a failed checkpoint download is journaled and rollover makes no second download or tab request', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const manager = new Manager();
+  const store = new PromptLoopStore(root);
+  let fetchCount = 0;
+  const checkpoints = new LoopCheckpoints({
+    fileStore, metadataStore: manager, turnManager: manager, files: { threadHistory: async id => ({
+      thread: await manager.getThread(id), turns: await manager.listTurns({ threadId: id }), items: [],
+    }) }, bridge: { fetchArtifact: async () => {
+      fetchCount++;
+      throw Object.assign(new Error('The download receipt could not be confirmed'), { code: 'COMMAND_TIMEOUT' });
+    } },
+  });
+  let published;
+  const controller = new PromptLoopController({ turnManager: manager, store, checkpoints, notify: loop => { published = loop; },
+    rollover: { open: () => assert.fail('A required checkpoint could not be verified') },
+  });
+  const { loop, turn: initial } = await controller.start({ threadId: 'target', message: 'Save a checkpoint', sourceClientId: 'source', rules: {
+    checkpoint: { enabled: true, selector: 'exact', filename: 'snapshot.zip', every: 1 },
+    rollover: { checkpoint: 'required' },
+    signals: [{ name: 'New chat', instruction: 'Continue the work in a new chat.', action: 'rollover' }],
+  } });
+  const download = { ...artifact('checkpoint', 'snapshot.zip', initial.id), kind: 'action', downloadActionPresent: true };
+  const finished = turn(initial.id, [download]);
+  finished.output.answer = loop.signals.custom[0].marker;
+  manager.finish(finished);
+  await until(() => published?.status === 'blocked');
+  assert.equal(fetchCount, 1);
+  assert.equal(manager.sends.length, 1);
+  assert.equal(published.rollovers, 0);
+  const [recorded] = await store.loadRuns();
+  assert.equal(recorded.checkpointFailures.length, 1);
+  assert.equal(recorded.checkpointFailures[0].code, 'COMMAND_TIMEOUT');
+  assert.equal(recorded.checkpointFailures[0].file.name, 'snapshot.zip');
+  assert.match(recorded.reason, /receipt could not be confirmed/);
 });
 
 test('typed context limit rolls exactly once with the original attachments and the verified checkpoint', async () => {

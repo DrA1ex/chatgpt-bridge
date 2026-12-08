@@ -331,7 +331,17 @@ export function setupLoopUi({ rpc, getContext, addAttachment, uploadAttachments,
         listFiles(list, loop.attachments, '');
         card.append(list);
       }
-      if (loop.checkpointStatus) card.append(element('p', checkpointSummary(loop.checkpointStatus)));
+      if (loop.checkpointStatus && (loop.checkpointStatus.state !== 'invalid' || !loop.checkpointFailures?.length)) {
+        card.append(element('p', checkpointSummary(loop.checkpointStatus)));
+      }
+      if (loop.checkpointFailures?.length) {
+        card.append(element('h4', 'Checkpoint failures'));
+        const list = element('ul');
+        for (const result of loop.checkpointFailures) {
+          list.append(element('li', `Turn ${result.iteration} · ${checkpointSummary(result)}`));
+        }
+        card.append(list);
+      }
       if (loop.checkpoints?.length) {
         card.append(element('h4', 'Saved checkpoints'));
         const list = element('ul');

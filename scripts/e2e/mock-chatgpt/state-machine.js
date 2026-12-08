@@ -96,7 +96,8 @@ async function responseForPrompt(prompt, context = {}) {
     const signal = source.match(/BRIDGESIGNAL-[a-f0-9]+/)?.[0];
     return {
       answer: signal ? `[Checkpoint](sandbox:/mnt/data/bridge-loop-checkpoint.zip)\n\n${signal}` : 'Loop saturation sample saved.',
-      artifacts: [artifact(randomUUID(), 'bridge-loop-checkpoint.zip', 'application/zip', bytes)],
+      artifacts: [artifact(randomUUID(), 'bridge-loop-checkpoint.zip', 'application/zip', bytes,
+        signal ? { kind: 'action', actionLabel: 'Download bridge-loop-checkpoint.zip' } : {})],
     };
   }
   if (source.startsWith('Continue the original task') && context.previousAssistant === 'Loop saturation sample saved.') {

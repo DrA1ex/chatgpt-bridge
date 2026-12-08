@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 import { validateZipFile } from '../zipUtils.js';
 
@@ -37,8 +38,9 @@ function matchesName(policy) {
 }
 
 function eligible(artifact) {
-  return artifact?.id && ['file', 'archive'].includes(artifact.kind) && artifact.phase === 'READY'
-    && artifact.downloadable !== false && safeName(artifact.name);
+  if (!artifact?.id || artifact.phase !== 'READY' || artifact.downloadable === false || !safeName(artifact.name)) return false;
+  return ['file', 'archive'].includes(artifact.kind)
+    || (artifact.kind === 'action' && artifact.downloadActionPresent === true && /\.[a-z][a-z0-9]{0,11}$/i.test(artifact.name));
 }
 
 function localCandidates(thread, turn) {
@@ -47,11 +49,11 @@ function localCandidates(thread, turn) {
   const sessionId = response?.session?.id || response?.sessionId || turn.input?.sessionId;
   const sourceClientId = response?.sourceClientId;
   const sourceTurnKey = response?.turnKey || response?.sourceTurnKey;
-  if (!sessionId || sessionId !== thread.sessionId || !sourceClientId || !sourceTurnKey) return [];
+  if (!isConcreteChatSessionId(sessionId) || sessionId !== thread.sessionId || !sourceClientId || !sourceTurnKey) return [];
   return (turn.output.artifacts || []).filter(artifact => eligible(artifact) && artifact.requestId === turn.id
     && artifact.sourceClientId === sourceClientId && artifact.sourceTurnKey === sourceTurnKey
     && (!artifact.sessionId || artifact.sessionId === sessionId)).map(artifact => ({ artifact,
-    owner: { name: artifact.name, requestId: turn.id, sourceClientId, sourceTurnKey }, turnId: turn.id }));
+    owner: { name: artifact.name, requestId: turn.id, sourceClientId, sourceTurnKey }, turnId: turn.id, sessionId }));
 }
 
 function descriptor(candidate) {
@@ -60,37 +62,55 @@ function descriptor(candidate) {
     ...(Number.isSafeInteger(artifact.size) ? { size: artifact.size } : {}), mime: artifact.mime || '' };
 }
 
+function matchingCandidates(group, match) {
+  const ids = new Set(group.filter(({ artifact }) => match(artifact.name)).map(({ artifact }) => artifact.id));
+  const candidates = group.filter(({ artifact }) => ids.has(artifact.id));
+  return [...new Map(candidates.map(candidate => {
+    const identity = JSON.stringify([descriptor(candidate), candidate.owner, candidate.artifact.kind]);
+    return [identity, candidate];
+  })).values()];
+}
+
 export class LoopCheckpoints {
   constructor({ files, fileStore, metadataStore, turnManager, bridge }) {
     Object.assign(this, { files, fileStore, metadataStore, turnManager, bridge });
   }
 
-  async select(threadId, policy, { turnId, sourceClientId = '', signal, preview = false, retain = false } = {}) {
+  async select(threadId, policy, { turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [] } = {}) {
     const match = matchesName(policy);
     const candidateGroups = turnId
       ? [localCandidates(await this.metadataStore.getThread(threadId), await this.turnManager.getTurn(turnId))]
       : await this.#chatCandidates(threadId);
-    let group;
     for (const candidates of candidateGroups) {
-      const matches = candidates.filter(candidate => match(candidate.artifact.name));
-      if (matches.length) { group = matches; break; }
+      const matches = matchingCandidates(candidates, match);
+      if (matches.length) {
+        return this.#selectCandidate(threadId, matches, { sourceClientId, signal, preview, retain, previousFailures });
+      }
     }
-    if (!group) return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
-    const candidates = [...new Map(group.map(candidate => [candidate.artifact.id, candidate])).values()];
-    if (candidates.length > 1) return { state: 'ambiguous', message: 'Several files matched in the newest eligible turn', candidates: candidates.map(descriptor) };
+    return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
+  }
+
+  async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures }) {
+    if (candidates.length > 1) return { state: 'ambiguous', message: 'Several file identities matched in the newest eligible turn', candidates: candidates.map(descriptor) };
     const target = candidates[0];
     const selected = descriptor(target);
     if (preview) return { state: 'matched', message: 'Matched a completed-turn file. Bytes are verified before it is saved or attached.', file: selected };
+    const previousFailure = previousFailures.find(({ file }) => file?.artifactId === selected.artifactId && file.turnId === selected.turnId);
+    if (previousFailure) return previousFailure;
     try {
       signal?.throwIfAborted();
       const historySource = target.owner.historySource;
-      if (historySource) {
-        const tab = this.bridge.health().clients?.find(client => client.id === sourceClientId && client.ready
-          && client.compatible !== false && !client.quarantined && clientMatchesSession(client, historySource.sessionId));
-        if (!tab) throw new Error('The exact checkpoint conversation tab is unavailable');
-      }
+      const expectedClientId = historySource ? sourceClientId : target.owner.sourceClientId;
+      const validateDispatch = clientId => {
+        const client = this.bridge.health().clients?.find(candidate => candidate.id === expectedClientId && candidate.ready
+          && candidate.compatible !== false && !candidate.quarantined && clientMatchesSession(candidate, target.sessionId));
+        if (clientId !== expectedClientId || !client) {
+          throw Object.assign(new Error('The exact checkpoint conversation tab is unavailable'), { code: 'CHECKPOINT_SOURCE_CHANGED' });
+        }
+      };
+      if (historySource) validateDispatch(expectedClientId);
       const stored = await this.bridge.fetchArtifact(selected.artifactId, {
-        expectedArtifact: target.owner, historySourceClientId: sourceClientId, signal,
+        expectedArtifact: target.owner, historySourceClientId: sourceClientId, signal, validateDispatch,
       });
       signal?.throwIfAborted();
       const opened = await this.fileStore.openVerifiedReadable(stored.id, { size: selected.size, sha256: stored.sha256 });
@@ -120,6 +140,7 @@ export class LoopCheckpoints {
 
   async #chatCandidates(threadId) {
     const { thread, turns, items } = await this.files.threadHistory(threadId);
+    if (!isConcreteChatSessionId(thread.sessionId)) return [];
     if (!thread.metadata?.importedChat) return turns.map(turn => localCandidates(thread, turn));
     const sourceByTurn = new Map(turns.map(turn => [turn.id, turn]));
     const turnsInView = new Set();
@@ -139,7 +160,7 @@ export class LoopCheckpoints {
         const candidates = items.filter(candidate => candidate.type === 'artifact' && candidate.turnId === item.turnId
           && candidate.status === 'completed' && candidate.content?.imported && candidate.content?.sourceMessageId === messageId)
           .map(candidate => candidate.content.artifact).filter(eligible);
-        if (candidates.length) groups.push(candidates.map(artifact => ({ artifact, turnId: item.turnId,
+        if (candidates.length) groups.push(candidates.map(artifact => ({ artifact, turnId: item.turnId, sessionId: thread.sessionId,
           owner: { name: artifact.name, url: artifact.url, historySource: { sessionId: thread.sessionId, messageId } },
         })));
       }

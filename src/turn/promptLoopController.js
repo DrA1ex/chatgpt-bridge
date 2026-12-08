@@ -216,7 +216,7 @@ export class PromptLoopController {
         iteration: 0, maxIterations: policy.maxIterations, turnId: '', nextIterationAt: 0,
         startKey, scenario: scenario?.name || '', policy, signals: makeLoopSignals(policy),
         errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
-        checkpoints: [], checkpointDigests: [], chats: [{ threadId: thread.id, sessionId }],
+        checkpoints: [], checkpointDigests: [], checkpointFailures: [], chats: [{ threadId: thread.id, sessionId }],
         attachments, abort: new AbortController(),
         params: structuredClone(turnOptions(params, prompt, !this.files)),
       };
@@ -390,14 +390,7 @@ export class PromptLoopController {
   }
 
   async #checkProgress(loop, turn, save) {
-    loop.phase = 'verifying_checkpoint';
-    await this.#publish(loop);
-    loop.abort.signal.throwIfAborted();
-    const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
-      turnId: turn.id, sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: save,
-    });
-    loop.abort.signal.throwIfAborted();
-    loop.checkpointStatus = selected;
+    const selected = await this.#selectCheckpoint(loop, { turnId: turn.id, retain: save });
     if (selected.state !== 'matched') return;
     if (!loop.checkpointDigests.includes(selected.progressDigest)) {
       loop.checkpointDigests.push(selected.progressDigest);
@@ -407,17 +400,26 @@ export class PromptLoopController {
   }
 
   async #snapshot(loop, reason) {
-    loop.abort.signal.throwIfAborted();
     if (!this.checkpoints) throw new Error('Checkpoint storage is unavailable');
+    const selected = await this.#selectCheckpoint(loop, { retain: true });
+    if (selected.state === 'matched') this.#recordCheckpoint(loop, selected.file, reason);
+    return selected;
+  }
+
+  async #selectCheckpoint(loop, options) {
+    const { signal } = loop.abort;
+    signal.throwIfAborted();
     loop.phase = 'verifying_checkpoint';
     await this.#publish(loop);
-    loop.abort.signal.throwIfAborted();
+    signal.throwIfAborted();
     const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
-      sourceClientId: loop.sourceClientId, signal: loop.abort.signal, retain: true,
+      sourceClientId: loop.sourceClientId, signal, previousFailures: loop.checkpointFailures, ...options,
     });
-    loop.abort.signal.throwIfAborted();
+    signal.throwIfAborted();
     loop.checkpointStatus = selected;
-    if (selected.state === 'matched') this.#recordCheckpoint(loop, selected.file, reason);
+    if (selected.state === 'invalid' && selected.file && !loop.checkpointFailures.includes(selected)) {
+      loop.checkpointFailures.push({ ...selected, iteration: loop.iteration });
+    }
     return selected;
   }
 
