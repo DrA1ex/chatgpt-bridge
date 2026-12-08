@@ -573,7 +573,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     }
   }
 
-  async function open(loop) {
+  async function open(loop, initialView) {
     if (dialog.open) return;
     current = loop;
     history = [];
@@ -582,7 +582,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const { threadId, cwd } = getContext();
     const selected = activeArmed();
     selectStepTab('basics');
-    renderView(loop?.status === 'running' ? 'history' : 'config');
+    renderView(loop?.status === 'running' ? 'history' : (initialView || 'config'));
     dialog.showModal();
     setMessage('loopHistoryStatus', '');
     setMessage('loopManageStatus', '');

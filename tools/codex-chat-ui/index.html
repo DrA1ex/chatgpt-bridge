@@ -621,11 +621,35 @@
     #refreshHistoryBtn { margin-left:auto; flex:none; font-size:12px; padding:5px 9px; }
     #refreshHistoryBtn[hidden] { display:none; }
     #loopConfigBtn[aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:rgba(140,219,202,.1); }
-    #loopStatus { display:flex; flex-wrap:wrap; align-items:center; gap:7px; color:var(--muted); padding:3px 4px 0; font-size:12px; overflow-wrap:anywhere; }
-    #loopStatus:empty { display:none; }
-    #browserRateNotice { margin:3px 4px; color:var(--muted); font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
-    #browserRateNotice:empty { display:none; }
-    #loopStatus button { font-size:12px; padding:3px 7px; }
+    .composer-banners {
+      width:min(800px,100%); margin:0 auto 8px; display:flex; flex-direction:column; gap:6px;
+    }
+    .composer-banners:not(:has(> :not(:empty))) { display:none; }
+    .status-banner {
+      display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
+      padding:8px 12px; border-radius:11px; border:1px solid var(--border); background:var(--panel);
+      font-size:12px; color:var(--muted); line-height:1.4;
+    }
+    .status-banner:empty { display:none; }
+    .status-banner[data-tone="running"] { border-color:rgba(210,153,34,.42); background:rgba(210,153,34,.08); }
+    .status-banner[data-tone="warn"] { border-color:rgba(210,153,34,.42); background:rgba(210,153,34,.07); }
+    .status-banner[data-tone="completed"] { border-color:rgba(63,185,80,.4); background:rgba(63,185,80,.08); }
+    .status-banner[data-tone="failed"] { border-color:rgba(248,81,73,.42); background:rgba(248,81,73,.08); }
+    .status-banner-main { display:flex; flex-wrap:wrap; align-items:center; gap:7px; min-width:0; flex:1; }
+    .status-banner-text { color:var(--text); opacity:.88; overflow-wrap:anywhere; }
+    .status-banner-actions { display:flex; align-items:center; gap:6px; flex:none; }
+    .status-banner button { font-size:11.5px; padding:3px 9px; min-height:26px; border-radius:7px; }
+    .status-banner-dismiss {
+      width:24px; height:24px; min-height:24px !important; padding:0 !important;
+      border-color:transparent !important; background:transparent !important; color:var(--muted);
+      display:inline-flex; align-items:center; justify-content:center; font-size:14px !important; line-height:1;
+    }
+    .status-banner-dismiss:hover { color:var(--text); background:rgba(255,255,255,.07) !important; }
+    .status-banner-code {
+      font:11px ui-monospace,SFMono-Regular,Menlo,monospace; padding:1px 6px; border-radius:5px;
+      border:1px solid var(--border); background:rgba(0,0,0,.22); color:var(--text); white-space:nowrap;
+    }
+    .status-rate-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px; width:100%; }
     #loopDialog {
       width:min(840px,calc(100vw - 32px)); height:min(82dvh,700px); max-height:calc(100dvh - 32px);
       margin:min(5dvh,36px) auto auto; padding:0; overflow:hidden;
@@ -1166,11 +1190,19 @@
     .card-columns-3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
     .card-columns-4 { grid-template-columns:repeat(4,minmax(0,1fr)); }
     .card-grid-item { display:grid; align-content:start; gap:3px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
+    .card-grid-item:has(> .assistant-card) { align-content:stretch; padding:0; border:0; }
+    .markdown-body .card-grid-item > .assistant-card { margin:0; }
     .card-caption { color:var(--muted); }
     .card-title-large { font-size:clamp(1.25rem,3vw,1.65rem); line-height:1.2; }
     .card-tabular { font-variant-numeric:tabular-nums; }
     .card-success, .card-check { color:#56d39a; }
     .card-row { display:flex; align-items:baseline; gap:8px; font-size:.9em; }
+    .card-row-centered { align-items:center; }
+    .card-row > strong { flex:none; }
+    .card-spacer { flex:1 0 0; }
+    .card-text-medium { font-weight:500; }
+    .card-box-rounded { border-radius:999px; }
+    .card-box-clip { overflow:hidden; }
     .card-check { flex:none; }
     .markdown-body .assistant-card hr { margin:0; }
     @media (max-width:560px) { .card-grid { grid-template-columns:minmax(0,1fr); } }
@@ -1387,6 +1419,10 @@
 
       <div class="composer-wrap">
         <div id="turnActivity" class="turn-activity" role="status" hidden></div>
+        <div class="composer-banners">
+          <div id="loopStatus" class="status-banner" role="status"></div>
+          <div id="browserRateNotice" class="status-banner" data-tone="warn" role="status"></div>
+        </div>
         <div id="attachments" class="attachments"></div>
         <div class="composer">
           <textarea id="prompt" aria-label="Message ChatGPT" placeholder="Message ChatGPT…" rows="1"></textarea>
@@ -1401,8 +1437,6 @@
             <button id="interruptBtn" class="danger" disabled>Stop</button>
             <button id="sendBtn" class="primary" disabled>Send</button>
           </div>
-          <div id="loopStatus" role="status"></div>
-          <div id="browserRateNotice" role="status"></div>
           <div class="composer-hint">Enter to send · Shift+Enter for a new line</div>
         </div>
       </div>
@@ -2071,23 +2105,52 @@ import katex from './vendor/katex.mjs';
     progress.hidden = !text;
   }
 
+  let dismissedLoopKey = '';
   function showLoop(loop) {
     loopStatusRevision++;
     currentLoop = loopOwnsThread(loop, currentThreadId) ? loop : null;
     const notice = $('loopStatus');
     notice.replaceChildren();
-    if (currentLoop) {
-      const summary = document.createElement('span');
-      summary.textContent = loopSummary(currentLoop);
-      notice.append(summary);
+    delete notice.dataset.tone;
+    const loopKey = currentLoop ? `${currentLoop.id}:${currentLoop.status}:${currentLoop.iteration}` : '';
+    if (currentLoop && (currentLoop.status === 'running' || dismissedLoopKey !== loopKey)) {
+      const toneMap = { running: 'running', completed: 'completed', failed: 'failed', blocked: 'warn', limit: 'warn', stopped: 'neutral' };
+      const pillToneMap = { running: 'warn running-dot', completed: 'good', failed: 'bad', blocked: 'warn', limit: 'warn', stopped: '' };
+      const labelMap = { running: 'Running', completed: 'Completed', failed: 'Failed', blocked: 'Blocked', limit: 'Limit reached', stopped: 'Stopped' };
+      notice.dataset.tone = toneMap[currentLoop.status] || 'neutral';
+
+      const main = document.createElement('div');
+      main.className = 'status-banner-main';
+      const badge = document.createElement('span');
+      badge.className = `loop-pill${pillToneMap[currentLoop.status] ? ` ${pillToneMap[currentLoop.status]}` : ''}`;
+      badge.textContent = `Loop · ${labelMap[currentLoop.status] || currentLoop.status}`;
+      const turnPill = document.createElement('span');
+      turnPill.className = 'loop-pill';
+      turnPill.textContent = currentLoop.maxIterations > 0
+        ? `Turn ${currentLoop.iteration} / ${currentLoop.maxIterations}`
+        : `Turn ${currentLoop.iteration} · ∞`;
+      main.append(badge, turnPill);
+
+      const allParts = loopSummary(currentLoop).split(' · ').filter(Boolean);
+      const detailText = (currentLoop.status === 'running' ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2)).filter(Boolean).join(' · ');
+      if (detailText) {
+        const text = document.createElement('span');
+        text.className = 'status-banner-text';
+        text.textContent = detailText;
+        main.append(text);
+      }
+      notice.append(main);
+
+      const actions = document.createElement('div');
+      actions.className = 'status-banner-actions';
       const chat = currentLoop.chats?.find(binding => binding.threadId === currentLoop.currentThreadId);
       if (chat?.sessionId && chat.threadId !== currentThreadId) {
         const follow = document.createElement('button');
         follow.className = 'ghost';
         follow.type = 'button';
-        follow.textContent = 'Open current Loop chat';
+        follow.textContent = 'Open current chat';
         follow.addEventListener('click', () => void selectConversation(chat));
-        notice.append(follow);
+        actions.append(follow);
       }
       if (currentLoop.status !== 'running' && currentLoop.policy && ['blocked', 'limit'].includes(currentLoop.status)) {
         const rolloverBtn = document.createElement('button');
@@ -2095,8 +2158,25 @@ import katex from './vendor/katex.mjs';
         rolloverBtn.type = 'button';
         rolloverBtn.textContent = 'Continue in new chat →';
         rolloverBtn.addEventListener('click', () => void loopUi.resumeInNewChat(currentLoop));
-        notice.append(rolloverBtn);
+        actions.append(rolloverBtn);
       }
+      const detailsBtn = document.createElement('button');
+      detailsBtn.className = 'ghost';
+      detailsBtn.type = 'button';
+      detailsBtn.textContent = 'Details';
+      detailsBtn.addEventListener('click', () => void loopUi.open(currentLoop, 'history'));
+      actions.append(detailsBtn);
+      if (currentLoop.status !== 'running') {
+        const dismiss = document.createElement('button');
+        dismiss.className = 'ghost status-banner-dismiss';
+        dismiss.type = 'button';
+        dismiss.title = 'Dismiss banner';
+        dismiss.setAttribute('aria-label', 'Dismiss Loop status');
+        dismiss.textContent = '×';
+        dismiss.addEventListener('click', () => { dismissedLoopKey = loopKey; notice.replaceChildren(); delete notice.dataset.tone; });
+        actions.append(dismiss);
+      }
+      notice.append(actions);
     }
     loopUi.updateRun(currentLoop);
     updateInterruptButton();
@@ -2157,8 +2237,40 @@ import katex from './vendor/katex.mjs';
       else if ((limit.requestId && limit.requestId === currentTurnId)
         || (limit.sourceClientId && limit.sourceClientId === source && (!limit.requestId || !currentTurnId))) visible.push(limit);
     }
-    const text = visible.map(limit => browserRateNoticeText(limit)).join(' ');
-    if ($('browserRateNotice').textContent !== text) $('browserRateNotice').textContent = text;
+    const host = $('browserRateNotice');
+    const key = visible.map(limit => `${limit.source || ''}:${limit.category || ''}:${limit.operation || ''}:${limit.retryAt || ''}`).join('|');
+    if (host.dataset.rateKey !== key) {
+      host.dataset.rateKey = key;
+      host.replaceChildren();
+      for (const limit of visible) {
+        const fullText = browserRateNoticeText(limit);
+        const row = document.createElement('div');
+        row.className = 'status-rate-row';
+        row.title = fullText;
+        const badge = document.createElement('span');
+        badge.className = 'loop-pill warn';
+        badge.textContent = limit.source === 'chatgpt' ? 'ChatGPT rate limit' : 'Bridge rate limit';
+        const msg = document.createElement('span');
+        msg.className = 'status-banner-text';
+        const op = limit.operation ? ` (${limit.operation})` : '';
+        msg.textContent = limit.source === 'chatgpt'
+          ? `Browser ${limit.category || 'requests'} throttled${op}`
+          : `Local ${limit.category || 'request'} budget reached${op}`;
+        row.append(badge, msg);
+        if (Number.isSafeInteger(limit.retryAt)) {
+          const retry = document.createElement('span');
+          retry.className = 'status-banner-code';
+          retry.textContent = `Retry ${new Date(limit.retryAt).toLocaleTimeString()}`;
+          row.append(retry);
+        }
+        const tip = document.createElement('span');
+        tip.className = 'loop-tip-dot';
+        tip.textContent = '?';
+        tip.title = fullText;
+        row.append(tip);
+        host.append(row);
+      }
+    }
     if (browserRateLimits.size) {
       const retryAt = Math.min(...Array.from(browserRateLimits.values(), limit => limit.retryAt));
       browserRateTimer = setTimeout(renderBrowserRateNotice, Math.min(60_000, retryAt - now));
