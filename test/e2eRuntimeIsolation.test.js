@@ -260,3 +260,17 @@ test('Loop evidence excludes raw diagnostic and conversation data', async (t) =>
   assert.equal(evidence.markerRollover.checkpointSize, null);
   assert.equal(evidence.cleanup.failed, true);
 });
+
+test('Loop evidence preserves a known local rate limit and terminal failure state', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-evidence-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = await writeLoopEvidence(directory, {
+    status: 'failed', scenarios: [{ id: 'loop-rollover', status: 'failed', data: {
+      markerAttempt: { status: 'failed', phase: 'opening_tab', errorCode: 'BRIDGE_BROWSER_RATE_LIMIT',
+        iterations: 1, rollovers: 0, verifiedCheckpoints: 1 },
+    } }],
+  });
+  const evidence = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(evidence.markerAttempt.status, 'failed');
+  assert.equal(evidence.markerAttempt.errorCode, 'BRIDGE_BROWSER_RATE_LIMIT');
+});

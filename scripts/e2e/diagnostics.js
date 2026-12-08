@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { CHATGPT_RATE_LIMIT, LOCAL_BROWSER_RATE_LIMIT } from '../../src/bridge/browserOperationLimiter.js';
+import { CONVERSATION_LIMIT } from '../../src/turn/promptLoopRules.js';
 
-const markerStatuses = new Set(['running', 'completed', 'blocked', 'cancelled', 'interrupted']);
+const markerStatuses = new Set(['completed', 'blocked', 'failed', 'stopped', 'limit', 'interrupted']);
 const markerPhases = new Set(['preparing', 'submitting', 'turn', 'waiting', 'verifying_checkpoint', 'opening_tab']);
-const markerErrors = new Set(['CHATGPT_CONVERSATION_LIMIT', 'CHATGPT_RATE_LIMIT', 'BROWSER_RATE_LIMIT']);
+const markerErrors = new Set([CONVERSATION_LIMIT, CHATGPT_RATE_LIMIT, LOCAL_BROWSER_RATE_LIMIT]);
 
 export async function writeLoopEvidence(reportDir, report) {
   const scenario = report.scenarios.find(entry => entry.id === 'loop-rollover');
