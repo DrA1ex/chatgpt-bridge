@@ -620,13 +620,39 @@
     .conversation-meta { min-width:0; overflow-wrap:anywhere; }
     #refreshHistoryBtn { margin-left:auto; flex:none; font-size:12px; padding:5px 9px; }
     #refreshHistoryBtn[hidden] { display:none; }
-    .loop-control { display:inline-flex; align-items:center; gap:8px; min-height:32px; padding:3px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px; }
-    .loop-control label { display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
-    .loop-control input[type=checkbox] { margin:0; }
-    .loop-control input[type=number] { width:48px; min-width:0; border:1px solid var(--border); border-radius:5px; background:var(--input); color:var(--text); padding:2px 4px; }
-    #loopLimitLabel, #loopStatus { color:var(--muted); }
-    #loopLimitLabel[hidden], #loopStatus:empty { display:none; }
-    #loopStatus { padding:3px 4px 0; font-size:12px; overflow-wrap:anywhere; }
+    #loopConfigBtn[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+    #loopStatus { display:flex; flex-wrap:wrap; align-items:center; gap:7px; color:var(--muted); padding:3px 4px 0; font-size:12px; overflow-wrap:anywhere; }
+    #loopStatus:empty { display:none; }
+    #browserRateNotice { margin:3px 4px; color:var(--muted); font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
+    #browserRateNotice:empty { display:none; }
+    #loopStatus button { font-size:12px; padding:3px 7px; }
+    #loopDialog { width:min(760px,calc(100vw - 32px)); }
+    .loop-dialog-heading { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+    .loop-tabs, .loop-row-actions { display:flex; flex-wrap:wrap; gap:7px; margin-block:8px; }
+    .loop-tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+    #loopForm, #loopEditor { display:grid; gap:12px; }
+    .loop-section { min-width:0; margin:0; border:1px solid var(--border); border-radius:9px; padding:10px 12px 12px; }
+    .loop-section legend { color:var(--text); font-weight:650; padding-inline:5px; }
+    .loop-section p { margin:6px 0 0; }
+    .loop-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); gap:8px 12px; }
+    .loop-grid label, .loop-section label { display:block; }
+    .loop-grid input, .loop-grid select, .loop-grid textarea { width:100%; min-width:0; }
+    .loop-section input[type=checkbox] { width:auto; }
+    .loop-wide { grid-column:1 / -1; }
+    .loop-field { margin-top:8px; }
+    .loop-field input, .loop-field select, .loop-field textarea { width:100%; }
+    .loop-signal { margin-top:8px; padding-top:8px; border-top:1px solid var(--border); }
+    .loop-signal input, .loop-signal textarea { width:100%; }
+    #loopEditor { min-width:0; border:0; padding:0; margin:0; }
+    #loopDialog [hidden] { display:none; }
+    #loopPreviewOpener { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--input); padding:10px; border-radius:6px; max-height:220px; overflow:auto; }
+    #loopDialog ul { margin:6px 0; padding-left:22px; overflow-wrap:anywhere; }
+    #loopDialog h4 { margin:10px 0 3px; }
+    #loopRunList > details { margin-top:8px; border:1px solid var(--border); border-radius:8px; padding:10px; }
+    #loopRunList p { margin:5px 0; overflow-wrap:anywhere; }
+    #loopRunList li { margin-block:3px; }
+    #loopPreviewCheckpoint, #loopCheckpointResult { white-space:pre-line; }
+    #libraryFiles { min-height:170px; }
     .markdown-body { overflow-wrap:anywhere; white-space:normal; }
     .inline-media { display:block; max-width:100%; height:auto; margin:6px 0; border-radius:6px; background:#fff; }
     .markdown-body > :first-child { margin-top:0; }
@@ -827,7 +853,9 @@
                 <button id="refreshTurnBtn" disabled>Refresh</button>
                 <button id="clearTurnBtn" class="ghost">Clear view</button>
                 <button id="copyAnswerBtn" class="ghost" disabled>Copy answer</button>
+                <button id="browserRateBudgetsBtn" type="button" class="ghost">Browser rate budgets</button>
               </div>
+              <div id="browserRateBudgets" class="dialog-message" role="status" style="white-space:pre-line"></div>
             </section>
 
             <section class="panel section">
@@ -881,17 +909,16 @@
           <div class="composer-tools">
             <input id="fileInput" type="file" multiple hidden>
             <button id="attachFilesBtn" type="button" class="ghost">Attach</button>
+            <button id="libraryBtn" type="button" class="ghost" aria-haspopup="dialog">Library</button>
             <select id="model" aria-label="Model"><option value="">Current model</option></select>
             <select id="effort" aria-label="Reasoning effort"><option value="">Current effort</option></select>
             <span class="spacer"></span>
-            <div class="loop-control">
-              <label title="Continue the task in this chat until ChatGPT signals completion"><input id="loopEnabled" type="checkbox"> Loop</label>
-              <label id="loopLimitLabel" hidden>Max turns <input id="loopLimit" type="number" min="1" max="500" value="50"></label>
-            </div>
+            <button id="loopConfigBtn" type="button" class="ghost" aria-haspopup="dialog" aria-pressed="false">Loop</button>
             <button id="interruptBtn" class="danger" disabled>Stop</button>
             <button id="sendBtn" class="primary" disabled>Send</button>
           </div>
           <div id="loopStatus" role="status"></div>
+          <div id="browserRateNotice" role="status"></div>
           <div class="composer-hint">Enter to send · Shift+Enter for a new line</div>
         </div>
       </div>
@@ -911,6 +938,142 @@
   <div class="dialog-actions">
     <button id="cancelAttachBtn" class="ghost">Cancel</button>
     <button id="confirmAttachBtn" class="primary">Connect</button>
+  </div>
+</dialog>
+
+<dialog id="loopDialog" aria-labelledby="loopDialogTitle">
+  <div class="loop-dialog-heading">
+    <h3 id="loopDialogTitle">Loop</h3>
+    <button id="loopClose" type="button" class="ghost">Close</button>
+  </div>
+  <div class="loop-tabs" aria-label="Loop view">
+    <button id="loopConfigTab" type="button" class="ghost" aria-controls="loopConfigPane" aria-pressed="true">Configuration</button>
+    <button id="loopHistoryTab" type="button" class="ghost" aria-controls="loopHistoryPane" aria-pressed="false">Run history</button>
+  </div>
+  <div id="loopConfigPane">
+    <form id="loopForm">
+      <fieldset id="loopEditor">
+        <fieldset class="loop-section">
+          <legend>Scenario</legend>
+          <div class="loop-grid">
+            <label>Use a scenario<select id="loopScenario"><option value="">Quick setup</option></select></label>
+            <label>Save as<input id="loopScenarioName" maxlength="80" placeholder="Scenario name"></label>
+          </div>
+          <label class="loop-field"><input id="loopSaveFiles" type="checkbox"> Replace saved attachments with the files in the composer</label>
+          <div class="loop-row-actions">
+            <button id="loopSaveScenario" type="button" class="ghost">Save scenario</button>
+            <button id="loopDeleteScenario" type="button" class="ghost">Delete scenario</button>
+          </div>
+        </fieldset>
+        <fieldset class="loop-section">
+          <legend>Limits</legend>
+          <div class="loop-grid">
+            <label>Total turns<input id="loopMaxTurns" type="number" min="1" max="500" required></label>
+            <label>Consecutive errors<input id="loopMaxErrors" type="number" min="1" max="10" required></label>
+            <label>Turns without progress<input id="loopNoProgress" type="number" min="0" max="500" required></label>
+            <label>Run time in minutes<input id="loopMaxMinutes" type="number" min="0" max="1440" required></label>
+          </div>
+          <p>Zero disables the no-progress or time limit. A new verified checkpoint digest counts as progress. Without a checkpoint selector, every nonterminal completed turn consumes the no-progress budget.</p>
+        </fieldset>
+        <fieldset class="loop-section">
+          <legend>Rules</legend>
+          <p>ChatGPT's exact completion marker on the final standalone line ends the Loop successfully. For other signals, the first matching rule below wins. Limits can stop any further turn or rollover.</p>
+          <div id="loopSignals"></div>
+          <div class="loop-row-actions"><button id="loopAddSignal" type="button" class="ghost">Add signal rule</button></div>
+          <template id="loopSignalTemplate">
+            <div class="loop-signal">
+              <div class="loop-grid">
+                <label>Rule name<input data-name maxlength="60" required></label>
+                <label>Action<select data-action>
+                  <option value="blocked">Stop as blocked</option><option value="complete">Complete task</option>
+                  <option value="continue">Continue</option><option value="checkpoint">Save checkpoint and continue</option>
+                  <option value="rollover">Open a new chat</option>
+                </select></label>
+                <label class="loop-wide">When to signal<textarea data-instruction rows="2" maxlength="400" required placeholder="Tell ChatGPT when to emit this rule's standalone marker."></textarea></label>
+              </div>
+              <div class="loop-row-actions">
+                <button data-up type="button" class="ghost">Move up</button>
+                <button data-down type="button" class="ghost">Move down</button>
+                <button data-remove type="button" class="ghost">Remove rule</button>
+              </div>
+            </div>
+          </template>
+        </fieldset>
+        <fieldset class="loop-section">
+          <legend>Conversation rollover</legend>
+          <div class="loop-grid">
+            <label>When ChatGPT reaches its conversation limit<select id="loopContextLimit">
+              <option value="stop">Stop as blocked</option><option value="rollover">Continue in a new chat</option>
+            </select></label>
+            <label>Maximum new chats<input id="loopRolloverMax" type="number" min="0" max="5" required></label>
+            <label>Opening message<select id="loopOpenerMode">
+              <option value="original">Reuse initiating prompt</option><option value="template">Use a text template</option>
+            </select></label>
+            <label>Checkpoint attachment<select id="loopRolloverCheckpoint">
+              <option value="none">No checkpoint</option><option value="optional">Use latest match if available</option><option value="required">Require latest match</option>
+            </select></label>
+            <label id="loopOpenerTemplateField" class="loop-wide" hidden>Opening text
+              <textarea id="loopOpenerTemplate" rows="3" maxlength="20000"></textarea>
+              <span class="hint">Available variables <code>{{originalPrompt}}</code>, <code>{{previousSessionId}}</code>, <code>{{checkpointName}}</code></span>
+            </label>
+          </div>
+        </fieldset>
+        <fieldset class="loop-section">
+          <legend>Checkpoints</legend>
+          <label><input id="loopCheckpointEnabled" type="checkbox"> Select files from completed turns</label>
+          <div id="loopCheckpointOptions" hidden>
+            <div class="loop-grid loop-field">
+              <label>Match by<select id="loopCheckpointSelector">
+                <option value="sole">Sole eligible file</option><option value="exact">Exact filename</option><option value="glob">Filename glob</option>
+              </select></label>
+              <label id="loopCheckpointFilenameField" hidden>Filename or pattern<input id="loopCheckpointFilename" maxlength="180" placeholder="snapshot.zip"></label>
+              <label>Save every N completed turns<input id="loopCheckpointEvery" type="number" min="0" max="500" required></label>
+            </div>
+            <p>Set the interval to zero to skip periodic saves. A match can still be saved by a signal or used at rollover.</p>
+            <label class="loop-field">Chat to test<select id="loopCheckpointThread"><option value="">Select a chat</option></select></label>
+            <div class="loop-row-actions"><button id="loopTestCheckpoint" type="button" class="ghost">Test selector</button></div>
+            <div id="loopCheckpointResult" class="dialog-message" role="status"></div>
+          </div>
+        </fieldset>
+        <fieldset class="loop-section">
+          <legend>Opening prompt and files</legend>
+          <p>The initiating message comes from the composer. These files are selected for the initial turn and carried to a new chat on rollover.</p>
+          <ul id="loopAttachmentList"></ul>
+          <p id="loopProjectAttachment" hidden>The current project package will be resolved when the first turn starts.</p>
+          <div class="loop-row-actions">
+            <button id="loopLibrary" type="button" class="ghost" aria-haspopup="dialog">Choose from Library</button>
+            <button id="loopPreviewButton" type="button" class="ghost">Preview rollover</button>
+          </div>
+          <section id="loopPreview" hidden>
+            <h4>Opening message</h4>
+            <pre id="loopPreviewOpener"></pre>
+            <h4>Effective attachments</h4>
+            <ul id="loopEffectiveAttachments"></ul>
+            <div id="loopPreviewCheckpoint" class="dialog-message"></div>
+          </section>
+        </fieldset>
+        <div id="loopConfigStatus" class="dialog-message" role="status"></div>
+        <div class="dialog-actions">
+          <button id="loopDisarm" type="button" class="ghost" hidden>Switch to ordinary send</button>
+          <button type="submit" class="primary">Use for next message</button>
+        </div>
+      </fieldset>
+    </form>
+  </div>
+  <section id="loopHistoryPane" aria-label="Loop run history" hidden>
+    <div id="loopHistoryStatus" class="dialog-message" role="status"></div>
+    <div id="loopRunList"></div>
+  </section>
+</dialog>
+
+<dialog id="libraryDialog" aria-labelledby="libraryTitle" aria-describedby="libraryScope">
+  <h3 id="libraryTitle">Choose an attachment</h3>
+  <p id="libraryScope"></p>
+  <div class="attach-options"><select id="libraryFiles" size="8" aria-label="Available attachments"></select></div>
+  <div id="libraryStatus" class="dialog-message" role="status"></div>
+  <div class="dialog-actions">
+    <form method="dialog"><button class="ghost">Cancel</button></form>
+    <button id="libraryAttach" type="button" class="primary" disabled>Attach selected file</button>
   </div>
 </dialog>
 
@@ -958,10 +1121,13 @@ import {
   isUiActionText,
   keepManualBrowserTab,
   mergeItemsById,
-  diagnosticPreview
+  diagnosticPreview,
+  browserRateNoticeText,
+  browserRateBudgetText
 } from './ui-core.js';
 import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
+import { loopOwnsThread, loopSummary, setupLoopUi } from './loop-ui.js';
 import katex from './vendor/katex.mjs';
 
 (() => {
@@ -987,7 +1153,7 @@ import katex from './vendor/katex.mjs';
   let previewRequest = null;
   let pendingSubmission = null;
 
-  function loopIsRunning() { return currentLoop?.threadId === currentThreadId && currentLoop?.status === 'running'; }
+  function loopIsRunning() { return currentLoop?.status === 'running' && loopOwnsThread(currentLoop, currentThreadId); }
 
   function currentTurnIsActive() {
     return Boolean(currentTurn && ['running', 'queued'].includes(currentTurn.status) && currentTurn.active !== false);
@@ -1006,13 +1172,24 @@ import katex from './vendor/katex.mjs';
 
   function showLoop(loop) {
     loopStatusRevision++;
-    currentLoop = loop?.threadId === currentThreadId ? loop : null;
-    const state = currentLoop?.nextIterationAt ? 'Waiting to continue'
-      : currentLoop?.status === 'running' ? 'Running' : currentLoop?.reason;
-    $('loopStatus').textContent = currentLoop
-      ? `Loop · Turn ${currentLoop.iteration} of ${currentLoop.maxIterations} · ${state || currentLoop.status}` : '';
-    $('loopEnabled').disabled = loopIsRunning();
-    $('loopLimit').disabled = loopIsRunning();
+    currentLoop = loopOwnsThread(loop, currentThreadId) ? loop : null;
+    const notice = $('loopStatus');
+    notice.replaceChildren();
+    if (currentLoop) {
+      const summary = document.createElement('span');
+      summary.textContent = loopSummary(currentLoop);
+      notice.append(summary);
+      const chat = currentLoop.chats?.find(binding => binding.threadId === currentLoop.currentThreadId);
+      if (chat?.sessionId && chat.threadId !== currentThreadId) {
+        const follow = document.createElement('button');
+        follow.className = 'ghost';
+        follow.type = 'button';
+        follow.textContent = 'Open current Loop chat';
+        follow.addEventListener('click', () => void selectConversation(chat));
+        notice.append(follow);
+      }
+    }
+    loopUi.updateRun(currentLoop);
     updateInterruptButton();
   }
 
@@ -1025,7 +1202,8 @@ import katex from './vendor/katex.mjs';
       const result = await rpc('loop/get', { threadId });
       if (currentThreadId !== threadId || revision !== loopStatusRevision) return;
       showLoop(result.loop);
-      if (followTurn && result.loop?.turnId && result.loop.turnId !== currentTurnId) {
+      if (followTurn && (result.loop?.currentThreadId || result.loop?.threadId) === threadId
+        && result.loop?.turnId && result.loop.turnId !== currentTurnId) {
         await loadThreadConversation({ id: threadId }, { quiet: true });
       }
     } catch (error) { logLine('!', `loop/get: ${error.message}`, 'log-err'); }
@@ -1046,6 +1224,42 @@ import katex from './vendor/katex.mjs';
 
   function branchChangeBusy() {
     return Boolean(branchChange) || branchSubmissions.has(currentThreadId);
+  }
+
+  const browserRateLimits = new Map();
+  let browserRateTimer;
+
+  function rememberBrowserRateLimit(limit) {
+    if (!limit?.sourceClientId && !limit?.requestId) return;
+    if (!Number.isSafeInteger(limit.retryAt) || limit.retryAt <= Date.now() || limit.retryAt > 8.64e15) return;
+    const key = `${limit.sourceClientId || ''}:${limit.requestId || ''}:${limit.category || ''}`;
+    browserRateLimits.set(key, limit);
+    if (browserRateLimits.size > 50) browserRateLimits.delete(browserRateLimits.keys().next().value);
+    renderBrowserRateNotice();
+  }
+
+  function renderBrowserRateNotice() {
+    clearTimeout(browserRateTimer);
+    const now = Date.now();
+    const source = $('browserClientSelect').value;
+    const visible = [];
+    for (const [key, limit] of browserRateLimits) {
+      if (limit.retryAt <= now) browserRateLimits.delete(key);
+      else if ((limit.requestId && limit.requestId === currentTurnId)
+        || (limit.sourceClientId && limit.sourceClientId === source && (!limit.requestId || !currentTurnId))) visible.push(limit);
+    }
+    const text = visible.map(limit => browserRateNoticeText(limit)).join(' ');
+    if ($('browserRateNotice').textContent !== text) $('browserRateNotice').textContent = text;
+    if (browserRateLimits.size) {
+      const retryAt = Math.min(...Array.from(browserRateLimits.values(), limit => limit.retryAt));
+      browserRateTimer = setTimeout(renderBrowserRateNotice, Math.min(60_000, retryAt - now));
+    }
+  }
+
+  async function loadBrowserRateBudgets() {
+    const host = $('browserRateBudgets');
+    try { host.textContent = browserRateBudgetText(await rpc('browser/rateLimits', {})); }
+    catch (error) { host.textContent = error.message; }
   }
 
   function rememberHistoryRateLimit(limit) {
@@ -1302,11 +1516,16 @@ import katex from './vendor/katex.mjs';
   function handleNotification(msg) {
     const method = String(msg?.method || '');
     const params = msg?.params || {};
+    if (method === 'browser.rate_limit') {
+      rememberBrowserRateLimit(params);
+      return;
+    }
     if (method === 'loop/updated') {
       const loop = params.loop;
-      if (loop?.threadId === currentThreadId) {
+      if (loopOwnsThread(loop, currentThreadId)) {
         showLoop(loop);
-        if (!submittingTurn && loop.turnId && loop.turnId !== currentTurnId) {
+        if (!submittingTurn && (loop.currentThreadId || loop.threadId) === currentThreadId
+          && loop.turnId && loop.turnId !== currentTurnId) {
           void loadThreadConversation({ id: currentThreadId }, { quiet: true });
         }
       }
@@ -1582,6 +1801,7 @@ import katex from './vendor/katex.mjs';
     }
     if (previousBranchChangeSource !== branchChangeSource()) renderItems();
     renderHistoryRateLimit();
+    renderBrowserRateNotice();
   }
 
   async function loadBrowserClients({ quiet = false } = {}) {
@@ -1907,30 +2127,36 @@ import katex from './vendor/katex.mjs';
       row.textContent = thread.title || thread.name || 'Untitled';
       row.title = row.textContent;
       if (active) row.setAttribute('aria-current', 'true');
-      row.addEventListener('click', async () => {
-        if (submittingTurn) return;
-        currentThreadId = thread.id || '';
-        showLoop(null);
-        $('conversationTitle').textContent = thread.title || thread.name || 'Chat';
-        $('threadId').value = currentThreadId;
-        $('currentThread').textContent = currentThreadId || '—';
-        $('sessionId').value = thread.sessionId || '';
-        sessionExplicitlyEdited = false;
-        browserClientSelectionManual = false;
-        renderThreads(threads);
-        loadBrowserClients({ quiet: true });
-        threadItems = [];
-        threadTurns = [];
-        setCurrentTurnId('');
-        historicalStepsByTurn.clear();
-        currentTurn = null;
-        currentItems = [];
-        renderItems();
-        closeSidebar();
-        await loadThreadConversation(thread);
-      });
+      row.addEventListener('click', () => void selectConversation(thread, threads));
       host.appendChild(row);
     }
+  }
+
+  async function selectConversation(thread, threads = null) {
+    if (submittingTurn || (!thread.id && !thread.threadId)) return;
+    const threadId = thread.id || thread.threadId;
+    if (threadId !== currentThreadId) loopUi.disarm();
+    stopPolling();
+    currentThreadId = threadId;
+    showLoop(null);
+    $('conversationTitle').textContent = thread.title || thread.name || 'Chat';
+    $('threadId').value = threadId;
+    $('currentThread').textContent = threadId;
+    $('sessionId').value = thread.sessionId || '';
+    sessionExplicitlyEdited = false;
+    browserClientSelectionManual = false;
+    if (threads) renderThreads(threads);
+    else debounceLoadThreads();
+    void loadBrowserClients({ quiet: true });
+    threadItems = [];
+    threadTurns = [];
+    setCurrentTurnId('');
+    historicalStepsByTurn.clear();
+    currentTurn = null;
+    currentItems = [];
+    renderItems();
+    closeSidebar();
+    await loadThreadConversation({ ...thread, id: threadId });
   }
 
   let existingChatSource = '';
@@ -2001,6 +2227,7 @@ import katex from './vendor/katex.mjs';
       const thread = result.thread;
       if (!thread?.id) throw new Error('No attached thread returned');
       $('attachThreadDialog').close();
+      loopUi.disarm();
       currentThreadId = thread.id;
       showLoop(null);
       $('threadId').value = thread.id;
@@ -2089,6 +2316,7 @@ import katex from './vendor/katex.mjs';
     if (!thread?.id) throw new Error('thread/create returned no thread id');
     stopPolling();
     threadLoadGeneration++;
+    loopUi.disarm();
     currentThreadId = thread.id;
     threadItems = [];
     threadTurns = [];
@@ -2168,6 +2396,7 @@ import katex from './vendor/katex.mjs';
         uploadedFiles = uploadedFiles.filter(item => item !== file);
         selectedFiles = selectedFiles.filter(item => item !== file);
         renderAttachments();
+        loopUi.renderAttachments();
       });
       chip.append(text, remove);
       host.appendChild(chip);
@@ -2187,12 +2416,8 @@ import katex from './vendor/katex.mjs';
     submittingTurn = true;
     updateInterruptButton();
     renderAttachments();
-    const loop = $('loopEnabled').checked;
-    const maxIterations = Number($('loopLimit').value);
+    const loop = loopUi.activeArmed();
     try {
-      if (loop && (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 500)) {
-        throw new Error('Max turns must be between 1 and 500');
-      }
       const selectedThreadId = $('threadId').value.trim();
       const threadLookup = selectedThreadId && !sessionExplicitlyEdited
         ? rpc('thread/get', { threadId: selectedThreadId, includeTurns: false, includeItems: false }) : null;
@@ -2252,7 +2477,10 @@ import katex from './vendor/katex.mjs';
 
       if ($('captureDom').checked) params.metadata.captureDomTimeline = true;
 
-      if (loop) params.maxIterations = maxIterations;
+      if (loop) {
+        params.rules = loop.rules;
+        if (loop.scenarioId) params.scenarioId = loop.scenarioId;
+      }
       const method = loop ? 'loop/start' : 'turn/start';
       const signature = JSON.stringify([method, params]);
       if (pendingSubmission?.signature !== signature) {
@@ -2272,7 +2500,10 @@ import katex from './vendor/katex.mjs';
       uploadedFiles = [];
       renderAttachments();
       currentThreadId = turn.threadId || params.threadId || currentThreadId;
-      if (loop) showLoop(result.loop);
+      if (loop) {
+        loopUi.disarm();
+        showLoop(result.loop);
+      }
       if (currentThreadId) $('threadId').value = currentThreadId;
       currentTurn = turn;
       $('currentTurn').textContent = currentTurnId;
@@ -2395,6 +2626,7 @@ import katex from './vendor/katex.mjs';
 
     const err = currentTurn?.error;
     $('turnError').textContent = err ? `${err.code || 'error'}: ${err.message || JSON.stringify(err)}` : '';
+    if (err?.extra?.rateLimit) rememberBrowserRateLimit(err.extra.rateLimit);
   }
 
   function cleanReasoningText(value) {
@@ -3625,12 +3857,18 @@ import katex from './vendor/katex.mjs';
     const branchBusy = branchChangeBusy();
     const canSteer = active && !looping && currentTurn?.status === 'running' && currentTurn.activity?.submitted !== false;
     const pickerBusy = Boolean(intelligenceTab?.applying);
-    $('sendBtn').textContent = canSteer ? 'Steer' : 'Send';
+    const armed = Boolean(loopUi.activeArmed());
+    $('sendBtn').textContent = canSteer ? 'Steer' : armed ? 'Start Loop' : 'Send';
+    $('loopConfigBtn').setAttribute('aria-pressed', String(armed || looping));
+    $('loopConfigBtn').disabled = !isOpen() || submittingTurn || (active && !looping);
     $('sendBtn').disabled = !isOpen() || submittingTurn || steeringTurn || looping || branchBusy || pickerBusy || (active && !canSteer);
     const settingsDisabled = !isOpen() || !intelligenceTab?.state || intelligenceTab.reading || pickerBusy || active || submittingTurn || looping || branchBusy;
     $('model').disabled = Boolean(settingsDisabled || $('model').options.length < 2);
     $('effort').disabled = Boolean(settingsDisabled || $('effort').options.length < 2);
     $('attachFilesBtn').disabled = !isOpen() || active || submittingTurn || looping || branchBusy;
+    $('libraryBtn').disabled = $('attachFilesBtn').disabled;
+    $('browserRateBudgetsBtn').disabled = !isOpen();
+    renderBrowserRateNotice();
     $('interruptBtn').disabled = !isOpen() || (!looping && !active);
     const historyBusy = looping || active;
     $('refreshHistoryBtn').disabled = !isOpen() || historyRefreshInFlight || historyBusy;
@@ -3678,6 +3916,7 @@ import katex from './vendor/katex.mjs';
     $('interruptBtn').disabled = true;
     renderTurnActivity();
     if (clearThread) {
+      loopUi.disarm();
       currentThreadId = '';
       $('threadId').value = '';
       $('currentThread').textContent = '—';
@@ -3706,10 +3945,35 @@ import katex from './vendor/katex.mjs';
     }
   }
 
+  const loopUi = setupLoopUi({
+    rpc,
+    getContext: () => ({
+      threadId: currentThreadId,
+      sourceClientId: $('browserClientSelect').value,
+      message: $('prompt').value,
+      uploaded: uploadedFiles,
+      pending: selectedFiles,
+      project: $('projectPackage').checked,
+    }),
+    addAttachment: (file) => {
+      if (!uploadedFiles.some(item => item.id === file.id)) uploadedFiles.push(file);
+      renderAttachments();
+    },
+    uploadAttachments: async () => {
+      try { await uploadSelectedFiles(); }
+      finally { renderAttachments(); }
+    },
+    onArmedChange: updateInterruptButton,
+    navigate: (chat) => void selectConversation(chat),
+    stop: () => void interruptTurn(),
+  });
+
   $('connectBtn').addEventListener('click', connect);
   $('disconnectBtn').addEventListener('click', disconnect);
   $('sendBtn').addEventListener('click', startTurn);
-  $('loopEnabled').addEventListener('change', () => { $('loopLimitLabel').hidden = !$('loopEnabled').checked; });
+  $('loopConfigBtn').addEventListener('click', () => void loopUi.open(currentLoop));
+  $('browserRateBudgetsBtn').addEventListener('click', () => void loadBrowserRateBudgets());
+  $('libraryBtn').addEventListener('click', () => void loopUi.openLibrary());
   $('interruptBtn').addEventListener('click', interruptTurn);
   $('refreshTurnBtn').addEventListener('click', () => refreshCurrentTurn());
   $('clearTurnBtn').addEventListener('click', () => clearTurnView(false));
@@ -3772,6 +4036,7 @@ import katex from './vendor/katex.mjs';
   $('browserClientSelect').addEventListener('change', () => {
     browserClientSelectionManual = Boolean($('browserClientSelect').value);
     renderHistoryRateLimit();
+    renderBrowserRateNotice();
     renderItems();
     syncIntelligence();
     const selected = browserClients.find(client => client.id === $('browserClientSelect').value);

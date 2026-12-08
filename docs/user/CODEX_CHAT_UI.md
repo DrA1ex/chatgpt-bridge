@@ -64,17 +64,27 @@ Use **View versions** below the original prompt to compare earlier edits or rege
 ## Continue a task with Loop
 
 1. Open a chat in Codex WebUI or use **Connect chat** to continue an existing ChatGPT conversation.
-2. Enable **Loop** next to the composer. Set **Max turns** to a value from 1 to 500. The default is 50 and includes the initial turn.
-3. Send a task with a clear finish condition. For example, “Write a three-section getting-started guide for a fictional weather app. Draft one section per turn. Finish after all three sections have examples.”
+2. Open **Loop** next to the composer and configure a run. Save named scenarios to reuse rules and, optionally, selected attachments.
+3. Give ChatGPT a task with a clear finish condition. For example, “Write a three-section getting-started guide for a fictional weather app. Draft one section per turn. Finish after all three sections have examples.” Start the Loop from the composer.
 
-Bridge sends the original task on the first turn and automatically sends a continuation prompt after each successful turn. Each continuation uses the same ChatGPT conversation and can build on its prior answers. Bridge uploads local files and packages project context on the first turn.
+The 50-turn default includes the first turn. New configurations allow one consecutive error, five completed turns without verified progress, and 60 minutes. The turn ceiling can be set from 1 to 500. Set either progress or time to zero to disable that limit. A continuation uses the same verified conversation until a configured rollover.
 
-Bridge adds a unique completion marker to the instructions. The loop ends successfully when ChatGPT puts that exact marker on the final standalone line of its answer, outside a fenced code block. This records ChatGPT's report of completion. Review the answer or files to verify the result.
+Bridge appends an exact completion marker and optional custom markers to the model instructions. The built-in marker must appear as the final standalone line in a completed answer. Custom markers must appear on standalone unformatted lines outside fenced code. When multiple custom rules match, the first configured rule wins. Actions can continue, mark the task complete, report a blocker, save a checkpoint, or request a fresh chat. Bridge records the decision and the affected chat in **History**.
 
-The loop also stops at the turn limit, when a turn fails or is interrupted, when Bridge cannot verify the conversation for the next turn, or when you click **Stop**. **Stop** cancels the active turn or prevents the next continuation if the loop is between turns. Closing or reloading the WebUI leaves the loop running on the Bridge server. Restarting Bridge ends it, and it does not resume automatically.
+Configure a checkpoint to measure progress through a deliverable. A verified file with a previously unseen fingerprint resets the no-progress counter. ZIP fingerprints ignore packaging changes such as timestamps, entry order and compression. With no checkpoint selected, an enabled counter counts completed turns without measurable evidence. ChatGPT's completion marker reports the model's assessment of the task.
+
+### Rollover and checkpoints
+
+Choose **Start a new chat** for the conversation length limit to let a Loop continue in one newly admitted tab. Choose the initiating prompt or provide an opener template. Templates can insert `{{originalPrompt}}`, `{{previousSessionId}}` and `{{checkpointName}}`. Preview the opener and files before the run. Bridge retains the original attachment identities and can add a verified checkpoint. The old conversation stays available in Loop history.
+
+Choose a literal filename, a glob using `*` and `?`, or the sole eligible file in the newest completed turn with a match. Preview this choice against the selected chat. Bridge verifies bytes on capture and checks ZIP structure with size and entry limits. A checkpoint can be saved on a signal, every N completed turns, or during rollover. Required checkpoints stop rollover if no file can be selected. An optional checkpoint can proceed when no file matches. Ambiguous or invalid matches stop rollover. Checkpoint history shows the saved name, byte count and digest.
+
+Use the attachment picker for uploaded Bridge files, recorded project packages and eligible earlier uploads from the selected chat. For an earlier upload, keep its conversation connected in the selected tab. Bridge verifies its source before saving a reusable local copy. Personal ChatGPT Library and remote Project Files listing are unavailable in Bridge.
+
+**Stop** cancels the active turn or prevents a pending continuation. Closing WebUI leaves the run active. Restarting Bridge records an interrupted run with its last known state for inspection. When delivery or tab creation is uncertain, Bridge stops the run and retains the available diagnostic.
 
 ### Recover a message
 
-For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery was uncertain, verify the conversation before confirming the retry. Retrying a failed Loop iteration runs that iteration once. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
+For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery of an ordinary prompt was uncertain, verify the conversation before confirming the retry. A Loop turn can be retried only when Bridge can prove that its send did not start. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
 
 See [troubleshooting](TROUBLESHOOTING.md) for connection and artifact problems, or the [JSON-RPC reference](../developer/APP_SERVER.md) if you are integrating a client.

@@ -345,3 +345,27 @@ export function diagnosticPreview(value) {
   const projected = project(value, 0);
   return typeof projected === 'string' ? projected : JSON.stringify(projected);
 }
+
+function observedBrowserCounts({ second, minute }) {
+  if (!second || !minute) return '';
+  return `${second.count}/${second.limit} in 1s, ${minute.count}/${minute.limit} in 60s`;
+}
+
+export function browserRateNoticeText(limit, formatTime = time => new Date(time).toLocaleTimeString()) {
+  const category = limit.category === 'write' ? 'writes' : 'reads';
+  const counts = observedBrowserCounts(limit);
+  const when = formatTime(limit.retryAt);
+  const operation = limit.operation ? ` (${limit.operation})` : '';
+  const summary = limit.source === 'chatgpt' ? `ChatGPT throttled browser ${category}${operation}.`
+    : limit.outcome === 'queued' ? `Bridge queued a browser operation${operation} under its ${category} budget.`
+      : `Bridge reached its browser ${category} budget${operation}.`;
+  return [summary, counts ? `Observed ${counts}.` : '', `Retry after ${when}.`, limit.recommendation].filter(Boolean).join(' ');
+}
+
+export function browserRateBudgetText(snapshot, formatTime = time => new Date(time).toLocaleTimeString()) {
+  const lane = (label, budget) => [label, observedBrowserCounts(budget), `${budget.queued} queued`,
+    budget.retryAt ? `retry after ${formatTime(budget.retryAt)}` : ''].filter(Boolean).join(' · ');
+  const lines = [lane('Reads', snapshot.read), lane('Writes', snapshot.write), `Maximum queue wait ${snapshot.maxWaitMs / 1000}s`];
+  for (const limit of snapshot.upstream || []) lines.push(`ChatGPT throttled ${limit.operation} · retry after ${formatTime(limit.retryAt)}`);
+  return lines.join('\n');
+}

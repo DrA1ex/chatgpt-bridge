@@ -9,6 +9,8 @@ import WebSocket, { WebSocketServer } from 'ws';
 import {
   artifactIdentity,
   artifactsFromItem,
+  browserRateBudgetText,
+  browserRateNoticeText,
   artifactDownloadLinks,
   diagnosticPreview,
   historicalReasoningSteps,
@@ -20,6 +22,7 @@ import {
 } from '../tools/codex-chat-ui/ui-core.js';
 import { readApiToken, startCodexChatUi } from '../tools/codex-chat-ui/server.js';
 import { sendWebSocketFrame } from '../src/runtime/wsSend.js';
+import { checkpointSummary, loopOwnsThread, loopSummary } from '../tools/codex-chat-ui/loop-ui.js';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -179,6 +182,10 @@ test('Node launcher keeps API_TOKEN server-side while proxying Codex RPC and art
   const bootstrap = await fetch(`${runtime.url}bootstrap`, { headers: { cookie } }).then((response) => response.json());
   assert.equal(bootstrap.tokenLoaded, true);
   assert.doesNotMatch(JSON.stringify(bootstrap), new RegExp(apiToken));
+
+  const loopModule = await fetch(`${runtime.url}loop-ui.js`);
+  assert.equal(loopModule.status, 200);
+  assert.match(loopModule.headers.get('content-type'), /javascript/);
 
   const mathModule = await fetch(`${runtime.url}vendor/katex.mjs`);
   assert.equal(mathModule.status, 200);
@@ -402,4 +409,33 @@ test('CSV previews handle quoted fields and cap the amount displayed', async () 
   const preview = await readPreview(new Response('x'.repeat(70_000)));
   assert.equal(preview.text.length, 64 * 1024);
   assert.equal(preview.truncated, true);
+});
+
+
+test('Loop status labels preserve separate task outcomes and ownership across chats', () => {
+  const loop = { threadId: 'original', currentThreadId: 'new', chats: [{ threadId: 'intermediate' }], iteration: 2, maxIterations: 8 };
+  assert.equal(loopOwnsThread(loop, 'original'), true);
+  assert.equal(loopOwnsThread(loop, 'new'), true);
+  assert.equal(loopOwnsThread(loop, 'intermediate'), true);
+  assert.equal(loopOwnsThread(loop, 'unrelated'), false);
+  assert.match(loopSummary({ ...loop, status: 'completed' }), /^Task completed · Turn 2 of 8/);
+  assert.match(loopSummary({ ...loop, status: 'blocked', decision: { rule: 'Missing file' } }), /^Unable to continue .*Missing file/);
+  assert.match(loopSummary({ ...loop, status: 'running', phase: 'opening_tab' }), /^Opening a new ChatGPT tab/);
+});
+
+test('checkpoint feedback exposes absence, ambiguity, integrity and the selected filename', () => {
+  assert.match(checkpointSummary({ state: 'none', message: 'No eligible file' }), /^No match\nNo eligible file$/);
+  assert.match(checkpointSummary({ state: 'ambiguous', candidates: [{ name: 'one.zip' }, { name: 'two.zip' }] }), /Ambiguous · one.zip, two.zip/);
+  assert.match(checkpointSummary({ state: 'matched', file: { name: 'snapshot.zip', size: 12, sha256: 'digest' } }), /snapshot.zip · 12 bytes · SHA-256 digest/);
+  assert.match(checkpointSummary({ state: 'invalid' }), /^Verification failed$/);
+});
+
+test('rate budget messages distinguish Bridge counters from ChatGPT throttle hints', () => {
+  const lane = { second: { count: 2, limit: 3 }, minute: { count: 11, limit: 20 }, queued: 1, retryAt: 123 };
+  const clock = value => String(value);
+  assert.match(browserRateNoticeText({ ...lane, category: 'write', source: 'bridge', operation: 'prompt.send',
+    outcome: 'queued', recommendation: 'Stagger prompts.' }, clock), /Bridge queued .*writes.*2\/3 in 1s, 11\/20 in 60s.*123.*Stagger prompts/);
+  assert.match(browserRateNoticeText({ ...lane, category: 'read', source: 'chatgpt', operation: 'history.read' }, clock), /ChatGPT throttled browser reads .*123/);
+  assert.match(browserRateBudgetText({ read: lane, write: lane, maxWaitMs: 2000,
+    upstream: [{ operation: 'history.read', retryAt: 999 }] }, clock), /Reads .*1 queued · retry after 123\nWrites .*\nMaximum queue wait 2s\nChatGPT throttled history.read · retry after 999/);
 });
