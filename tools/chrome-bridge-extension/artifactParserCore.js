@@ -478,6 +478,12 @@
     return extractFileLikeNames(value)[0] || '';
   }
 
+  function namedGeneratedFileOpen(label = '') {
+    const match = /^(?:open|открыть)\s+([^/\\]+)$/iu.exec(String(label || '').trim());
+    const name = match?.[1];
+    return name && extractFileLikeName(name) === name ? name : '';
+  }
+
   function classifyArtifactPhase(signals = {}) {
     const state = normalizeComparable(`${signals.state || ''} ${signals.text || ''}`);
     if (signals.failed || /(?:^|\b)(?:failed|error|rejected|could not|не удалось|ошибк|отклон)/i.test(state)) return 'FAILED';
@@ -537,6 +543,7 @@
     selectArtifactActionCandidate,
     extractFileLikeName,
     extractFileLikeNames,
+    namedGeneratedFileOpen,
     classifyArtifactPhase,
     isArtifactLifecycleStateDescriptor,
     artifactBlocksCompletion,

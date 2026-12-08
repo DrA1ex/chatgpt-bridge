@@ -337,9 +337,12 @@
         const ariaLabel = action.getAttribute?.('aria-label')?.trim();
         const namedDownload = action.matches?.('button, [role="link"]')
           && (ariaLabel === `Download ${fileName}` || ariaLabel === `Скачать ${fileName}`);
+        const openName = action.matches?.('[role="link"]') && DOM_PARSER.namedGeneratedFileOpen?.(ariaLabel);
+        const readOnlyOpen = artifact.generatedFileOpen === true || Boolean(openName);
         const legacyDownload = action.matches?.('button:not([aria-label])')
           && /^(?:Download|Скачать)$/i.test(resolvedAction.descriptor?.actionLabel?.trim());
-        if (fileName && resolvedAction.selection?.exactName && !artifact.nativeResourceRow && (namedDownload || legacyDownload)) {
+        if (fileName && resolvedAction.selection?.exactName && !artifact.nativeResourceRow
+          && (namedDownload || legacyDownload || openName === fileName)) {
           const currentRoot = artifactSourceRoot(artifact);
           const message = currentRoot ? getFinalAssistantNode?.(currentRoot) : null;
           const messageId = message?.contains?.(action)
@@ -355,6 +358,12 @@
             return { ...data, captureSource: 'chatgpt-interpreter-file' };
           }
           if (materializationControl.cancelled) throw new Error('Artifact command cancelled');
+        }
+
+        if (readOnlyOpen) {
+          throw Object.assign(new Error('The assistant message did not verify this generated file'), {
+            code: 'ARTIFACT_GENERATED_REFERENCE_UNVERIFIED',
+          });
         }
 
         // Resolve the exact action first. Capture channels are armed only after
@@ -585,6 +594,7 @@
           }
           browserCaptureReleased = Boolean(release?.cancelled || release?.missing);
         }
+        if (['ARTIFACT_GENERATED_REFERENCE_UNVERIFIED', 'CHATGPT_RATE_LIMIT'].includes(err?.code)) throw err;
         const messages = Array.isArray(err?.errors)
           ? err.errors.map((item) => item?.message || String(item))
           : [err?.message || String(err)];

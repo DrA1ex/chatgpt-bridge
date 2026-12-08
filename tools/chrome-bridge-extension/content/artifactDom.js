@@ -223,7 +223,8 @@ function isExcludedArtifactAction(element) {
   const label = element.getAttribute?.('aria-label') || '';
   if (role === 'link' && element.tagName?.toLowerCase() !== 'a') {
     const fileLabel = label.replace(FILE_DOWNLOAD_LABEL, '');
-    if (fileLabel === label || !DOM_PARSER.extractFileLikeName(fileLabel)) return true;
+    const namedOpen = element.closest?.('[data-response-body]') && DOM_PARSER.namedGeneratedFileOpen?.(label);
+    if (!namedOpen && (fileLabel === label || !DOM_PARSER.extractFileLikeName(fileLabel))) return true;
   }
   // Input-file reference pills in assistant text open a tooltip and have
   // only the file label. They cannot provide an output download.
@@ -615,6 +616,8 @@ function collectArtifactsFromNode(node, meta = {}) {
     // download evidence required by the anchor scan above.
     if (actionTag === 'a' && !fileAnchors.has(action)) continue;
     const fileName = artifactFileName(action, node, isCurrentPageNavigationUrl(actionHref) ? '' : actionHref);
+    const generatedFileOpen = Boolean(action.getAttribute?.('role') === 'link' && action.closest?.('[data-response-body]')
+      && DOM_PARSER.namedGeneratedFileOpen?.(action.getAttribute('aria-label')));
     const strictIntent = hasStrictArtifactIntent(label);
     if (!strictIntent && !fileName) continue;
     if (!fileName && looksLikeThinkingProgressText(label)) continue;
@@ -628,6 +631,7 @@ function collectArtifactsFromNode(node, meta = {}) {
       phase: stateInfo.phase,
       downloadable: stateInfo.phase === 'READY' && isUsableButton(action),
       downloadActionPresent: true,
+      ...(generatedFileOpen ? { generatedFileOpen } : {}),
       ...(nativeResourceRow ? { nativeResourceRow } : {}),
       stateInfo,
       element: action,

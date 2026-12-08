@@ -47,7 +47,7 @@ async function loadArtifactTransfer(overrides = {}) {
   return { ...context.ChatGptArtifactTransfer, ...context.ChatGptArtifactDom };
 }
 
-async function assertExactBrowserDownload({ roleLink = false, resourceRow = false, previewOnly = false, buttonOnly = false, generatedCard = false, namedGeneratedLink = false } = {}) {
+async function assertExactBrowserDownload({ roleLink = false, resourceRow = false, previewOnly = false, buttonOnly = false, generatedCard = false, namedGeneratedLink = false, openGeneratedLink = false, verifiedReference = true } = {}) {
   const generated = generatedCard || namedGeneratedLink;
   const parserCore = await loadArtifactParserCore();
   let fileName = 'workflow-fixed.zip';
@@ -63,7 +63,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     ChatGptConversationReconciliation: {
       async readGeneratedFile(messageId, name) {
         fileLookups.push({ messageId, name });
-        return { status: 'available', fileReferenced: true, url: generatedUrl };
+        return verifiedReference ? { status: 'available', fileReferenced: true, url: generatedUrl } : { status: 'not_referenced' };
       },
     },
     fetch: async url => {
@@ -82,7 +82,8 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
   }
   if (namedGeneratedLink) {
     fileName = generatedName;
-    root = parseCapturedHtml(`<section><div data-response-body="message-test"><p><span role="link" aria-label="Download ${fileName}">${fileName}</span></p></div></section>`);
+    const verb = openGeneratedLink ? 'Open' : 'Download';
+    root = parseCapturedHtml(`<section><div data-response-body="message-test"><p><span role="link" aria-label="${verb} ${fileName}">${fileName}</span></p></div><span role="link" aria-label="Open unrelated.zip">unrelated.zip</span></section>`);
   }
   if (generatedCard) {
     fileName = generatedName;
@@ -154,7 +155,10 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
   const isVisible = (element) => element !== nativeDownload || resourceFocused;
   const artifactDom = factory.createArtifactDom({
     DOM_PARSER: parserCore,
+    actionSelectorHint: () => '',
+    guessMime: () => 'application/zip',
     guessNameFromUrl: () => '',
+    simpleHash: (value) => value,
     normalizeText: (value) => String(value).trim(),
     visibleText: (element) => element?.textContent || '',
     isUsableButton: isVisible,
@@ -163,6 +167,11 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
   if (buttonOnly || generated) {
     assert.equal(artifactDom.artifactFileName(action, root), fileName);
     locator = artifactDom.artifactLocatorMeta(action, root);
+  }
+  if (openGeneratedLink) {
+    const discovered = artifactDom.collectArtifactsFromNode(root, { turnKey: 'assistant-turn' });
+    assert.deepEqual(Array.from(discovered, row => row.name), [fileName]);
+    assert.equal(discovered[0].generatedFileOpen, true);
   }
   let turnRootReads = 0;
   const transfer = factory.createArtifactTransfer({
@@ -218,7 +227,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     guessNameFromUrl() { return fileName; },
     isBrowserOnlyArtifactUrl() { return true; },
     isCurrentPageNavigationUrl(candidate) { return candidate === 'https://chatgpt.com/c/session-test'; },
-    isExcludedArtifactAction() { return false; },
+    isExcludedArtifactAction(element) { return generated && artifactDom.isExcludedArtifactAction(element); },
     isUsableButton: isVisible,
     isVisible,
     materializeArtifactPreview() { return new Promise(() => {}); },
@@ -244,6 +253,7 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
       name: fileName,
       sourceTurnKey: 'assistant-turn',
       ...locator,
+      ...(openGeneratedLink ? { generatedFileOpen: true } : {}),
       actionLabel,
     },
   });
@@ -253,6 +263,10 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
     assert.deepEqual(requests, []);
     assert.equal(clicks, 0);
     const error = sent.find(entry => entry.type === 'command.error');
+    if (!verifiedReference) {
+      assert.equal(error?.code, 'ARTIFACT_GENERATED_REFERENCE_UNVERIFIED');
+      return;
+    }
     assert.equal(error, undefined, error?.message);
     const done = sent.find(entry => entry.type === 'artifact.data.done');
     const encoded = sent.filter(entry => entry.type === 'artifact.data.chunk').map(entry => entry.contentBase64).join('');
@@ -291,6 +305,12 @@ test('a late-mounted generated Download card retrieves CSV bytes using its final
 
 test('an exact named ChatGPT Download link retrieves its file through the owned assistant message',
   () => assertExactBrowserDownload({ namedGeneratedLink: true }));
+
+test('an Open filename link is scoped to the assistant message and verifies archive bytes before any click',
+  () => assertExactBrowserDownload({ namedGeneratedLink: true, openGeneratedLink: true }));
+
+test('an Open filename link is never clicked if the assistant record cannot verify its file',
+  () => assertExactBrowserDownload({ namedGeneratedLink: true, openGeneratedLink: true, verifiedReference: false }));
 
 test('artifact transfer resolves a generic ChatGPT ZIP action label without an exposed filename', async () => {
   const factory = await loadArtifactTransfer();
