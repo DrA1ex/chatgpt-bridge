@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createAssistantFixtureParser } from './helpers/offlineChatDom.js';
 import { replayRequestTrace } from '../src/bridge/replay/requestTrace.js';
+import { renderMarkdown } from '../tools/codex-chat-ui/markdown.js';
 
 const ROOT = path.resolve('test/fixtures/chat-dom/captured');
 
@@ -30,6 +31,34 @@ function responseBlockProjection(block = {}) {
 function codeBlockProjection(block = {}) {
   return { language: String(block.language || ''), code: String(block.code || '') };
 }
+
+test('native layout keeps full and fractional bars from assistant DOM through WebUI rendering', async () => {
+  const html = await fs.readFile(path.join(ROOT, 'progress-bar-layout/01-final.html'), 'utf8');
+  const parser = await createAssistantFixtureParser();
+  const parsed = parser.parse(html, { captureSourceHtml: true });
+  assert.deepEqual(Array.from(parsed.responseBlocks, block => block.type), ['paragraph', 'rich_widget', 'paragraph']);
+  assert.deepEqual(Array.from(parsed.parserAudit.warnings), []);
+  const rendered = renderMarkdown(parsed.answer);
+  assert.match(rendered, /^<p>Comparison before the next batch\.<\/p>\n/);
+  assert.match(rendered, /class="card-text card-text-medium">Sample build times</);
+  assert.match(rendered, /Baseline &lt; 2 &amp; control<.*card-tabular">90\+<\/strong>/);
+  assert.match(rendered, /height:16px;width:100%;background:#ce9651/);
+  assert.match(rendered, /height:16px;width:24\.4444%;background:#41966c/);
+  assert.equal((rendered.match(/background:var\(--border\)/g) || []).length, 2);
+  assert.match(rendered, /card-caption">Seconds per build\./);
+  assert.match(rendered, /<p>End of comparison\.<\/p>$/);
+  assert.equal(parser.parse(parsed.parserAudit.sourceHtml).answer, parsed.answer);
+});
+
+test('unsupported chart dimensions fall back to visible text', async () => {
+  const html = await fs.readFile(path.join(ROOT, 'progress-bar-layout/01-final.html'), 'utf8');
+  const parser = await createAssistantFixtureParser();
+  const parsed = parser.parse(html.replace('width: 24.4444%', 'width: 150%'));
+  assert.ok(parsed.responseBlocks.every(block => block.type !== 'rich_widget'));
+  for (const text of ['Sample build times', 'Cached', '90+', '22', 'Seconds per build.']) {
+    assert.ok(parsed.answer.includes(text), `Missing visible text: ${text}`);
+  }
+});
 
 test('captured ChatGPT DOM fixtures reproduce parser semantics without a live browser', async (t) => {
   const fixtureFiles = await walk(ROOT, '.fixture.json');

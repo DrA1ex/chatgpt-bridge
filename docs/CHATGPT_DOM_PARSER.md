@@ -228,6 +228,8 @@ Known block types include:
 
 Block indices follow document order across the complete final-message root. A missing adapter may reduce semantic precision, but it cannot remove visible text because the `unknown` fallback remains part of the ordered block stream.
 
+Native horizontal bar charts built from layout boxes are `rich_widget` blocks. A complete chart becomes a WebUI layout with its labels, values, caption, validated heights, percentage widths, and colors. Captured fixtures keep only the relevant component markers and validated geometry and color. Unexpected chart markup falls back to the ordinary response traversal.
+
 Inline code uses a backtick delimiter longer than any backtick run inside its content. Fenced code similarly uses a fence longer than any backtick run inside the code body. Whitespace inside code is read from `textContent` and is not normalized through `innerText`.
 
 ## 11. Code widgets and language discovery

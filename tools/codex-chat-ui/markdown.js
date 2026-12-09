@@ -208,7 +208,7 @@ function renderLayoutTree(source, renderInline) {
     }
     if (!Object.hasOwn(layoutTags, tag)) return null;
     if (between && (!inlineLayoutText.has(parent?.tag) || between.includes('<'))) return null;
-    if (between) result += renderInline(between);
+    if (between) result += parent.plain ? escape(between).replace(/&amp;(amp|lt|gt);/g, '&$1;') : renderInline(between);
     if (closing) {
       if (parent?.tag !== tag || rawProps || selfClosing) return null;
       result += '</' + stack.pop().element + '>';
@@ -233,7 +233,7 @@ function renderLayoutTree(source, renderInline) {
     const element = ({ card: 'section', caption: 'small', title: 'strong', text: 'span' })[tag] || 'div';
     result += '<' + element + ' class="' + layoutClasses(tag, props).join(' ') + '"' + layoutStyle(tag, props) + '>';
     if (selfClosing) result += '</' + element + '>';
-    else stack.push({ tag, element });
+    else stack.push({ tag, element, plain: props.plain === 'true' });
   }
   return null;
 }

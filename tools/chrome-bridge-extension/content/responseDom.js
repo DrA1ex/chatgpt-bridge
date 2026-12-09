@@ -146,6 +146,14 @@ function safeOuterHtml(element, maxLength = 6000, options = {}) {
     for (const node of [clone, ...Array.from(clone.querySelectorAll?.('*') || [])]) {
       for (const attr of Array.from(node.attributes || [])) {
         const name = String(attr.name || '');
+        if (captureFixture && /^(?:data-d-component|data-d-direction)$/.test(name)
+          && /^(?:box|col|row|spacer|text|caption)$/.test(attr.value)) continue;
+        if (captureFixture && name === 'style' && isColumnBox(node)) {
+          const { height, width, background } = chartBoxStyle(node);
+          const style = [height && `height:${height * 4}px`, width && `width:${width}`,
+            background && `background-color:${background === 'surface-tertiary' ? 'var(--color-surface-tertiary)' : background}`].filter(Boolean).join(';');
+          if (style) { node.setAttribute('style', style); continue; }
+        }
         if (!(captureFixture ? fixtureAttribute : diagnosticAttribute).test(name)) {
           node.removeAttribute(name);
           continue;
@@ -553,13 +561,87 @@ function fallbackUnknownOwner(leaf, root, knownElements) {
   return owner;
 }
 
+function layoutComponent(element) {
+  return element?.getAttribute('data-d-component');
+}
+
+function isColumnBox(element) {
+  return layoutComponent(element) === 'box' && element.getAttribute('data-d-direction') === 'col';
+}
+
+function chartBoxStyle(element) {
+  const { height = '', width = '', backgroundColor = '' } = element.style;
+  const pixels = /^\d{1,3}px$/.test(height) ? Number.parseInt(height, 10) : 0;
+  const rgb = backgroundColor.match(/^rgb\(\s*(\d{1,3}),\s*(\d{1,3}),\s*(\d{1,3})\s*\)$/i)?.slice(1).map(Number);
+  let background = '';
+  if (backgroundColor === 'var(--color-surface-tertiary)') background = 'surface-tertiary';
+  else if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(backgroundColor)) background = backgroundColor;
+  else if (rgb?.every(channel => channel <= 255)) background = '#' + rgb.map(channel => channel.toString(16).padStart(2, '0')).join('');
+  return {
+    height: pixels > 0 && pixels % 4 === 0 ? pixels / 4 : 0,
+    width: /^\d{1,3}(?:\.\d{1,4})?%$/.test(width) && Number.parseFloat(width) <= 100 ? width : '',
+    background,
+  };
+}
+
+function progressChart(element, isExcluded, pass) {
+  // The graph is drawn by empty boxes. Own the complete widget only after
+  // proving its row structure and preserving every visible text leaf.
+  if (!isColumnBox(element)) return null;
+  const shown = node => !isExcluded(node) && parserElementVisible(node, pass);
+  const [title, ...rows] = Array.from(element.children);
+  const caption = layoutComponent(rows.at(-1)) === 'caption' ? rows.pop() : null;
+  if (layoutComponent(title) !== 'text' || !rows.length || rows.length > 50) return null;
+
+  const ownedText = [];
+  const text = node => {
+    if (!shown(node) || Array.from(node.querySelectorAll('*')).some(child => child.tagName !== 'SPAN' || isExcluded(child))) return '';
+    const value = visibleText(node).replace(/\s+/gu, ' ');
+    if (value) ownedText.push(node);
+    return value;
+  };
+  const literal = value => value.replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character]);
+  const heading = text(title);
+  const note = caption ? text(caption) : '';
+  if (!heading || (caption && !note)) return null;
+  const lines = ['<box gap={3}>', `<text plain weight="medium">${literal(heading)}</text>`];
+  const plainText = [heading];
+  for (const group of rows) {
+    const [row, track, ...extras] = Array.from(group.children);
+    if (!isColumnBox(group) || layoutComponent(row) !== 'row' || !isColumnBox(track) || extras.length
+      || !shown(group) || !shown(row) || !shown(track)) return null;
+    const [label, spacer, value] = Array.from(row.children);
+    const [fill] = Array.from(track.children);
+    if (row.children.length !== 3 || layoutComponent(label) !== 'text' || layoutComponent(spacer) !== 'spacer'
+      || spacer.children.length || layoutComponent(value) !== 'text' || track.children.length !== 1
+      || !isColumnBox(fill) || fill.children.length || isExcluded(fill)) return null;
+    const trackStyle = chartBoxStyle(track);
+    const fillStyle = chartBoxStyle(fill);
+    const name = text(label);
+    const count = text(value);
+    if (!name || !count || !trackStyle.height || trackStyle.height !== fillStyle.height || !trackStyle.background
+      || !fillStyle.width || !fillStyle.background || (Number.parseFloat(fillStyle.width) > 0 && !shown(fill))) return null;
+    lines.push(`<box gap={1}><row align="center"><text plain>${literal(name)}</text><spacer/><title plain tabularNums>${literal(count)}</title></row>`
+      + `<box height={${trackStyle.height}} radius="md" clip background="${trackStyle.background}">`
+      + `<box height={${fillStyle.height}} radius="md" width="${fillStyle.width}" background="${fillStyle.background}"/>`
+      + '</box></box>');
+    plainText.push(`${name} ${count}`);
+  }
+  if (visibleTextLeafNodes(element, pass).some(leaf => !isExcluded(leaf.parentElement)
+    && !ownedText.some(node => node.contains(leaf)))) return null;
+  if (note) { lines.push(`<caption plain>${literal(note)}</caption>`); plainText.push(note); }
+  const markdown = [...lines, '</box>'].join('\n');
+  return markdown.length <= 31_000 ? { markdown, text: plainText.join('\n') } : null;
+}
+
 function responseBlockElements(root, isExcluded, pass, codeWidgetOwners) {
   const known = [];
   const visit = (element) => {
     if (!element || isExcluded(element) || !parserElementVisible(element, pass)) return;
-    const type = codeWidgetOwners.has(element) ? 'code_block' : semanticResponseBlockType(element, pass);
+    const chart = progressChart(element, isExcluded, pass);
+    const type = chart ? 'rich_widget' : codeWidgetOwners.has(element) ? 'code_block' : semanticResponseBlockType(element, pass);
     if (type) {
-      known.push({ element, type, ownedLeaves: null, orderNode: element });
+      known.push({ element, type, chart, ownedLeaves: null, orderNode: element });
       return;
     }
     const children = Array.from(element.children || []).filter((child) => !isExcluded(child) && parserElementVisible(child, pass));
@@ -626,6 +708,7 @@ function extractResponseBlocks(root, isExcluded, pass = null) {
     const tag = element?.tagName?.toLowerCase?.() || '';
     const type = entry.type || semanticResponseBlockType(element, pass) || 'unknown';
     const base = { index, type, tag, _element: element, _ownedLeaves: entry.ownedLeaves || null };
+    if (entry.chart) return { ...base, ...entry.chart, inlineCode: [] };
     if (type === 'code_block') {
       const inspection = codeWidgetInspection(element, pass);
       const code = codeTextFromPre(element, inspection);
