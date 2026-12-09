@@ -20,7 +20,7 @@ import { handleCommand } from '../src/interactive/commandHandler.js';
 import { reconcileVisibleProgressSnapshot, renderEvent, visibleProgressLines } from '../src/interactive/progress.js';
 import { TerlioInteractiveRuntime } from '../src/interactiveTerlio.js';
 import { BRACKETED_PASTE_DISABLE, BRACKETED_PASTE_ENABLE, TerlioInputDecoder, applyTerlioEditorKey, isLikelyRawPaste, normalizeTerlioKey } from '../src/interactive/terlioInput.js';
-import { buildTranscriptLines, prepareInteractiveView, renderHeader, renderInteractiveView } from '../src/interactive/terlioView.js';
+import { buildTranscriptLines, prepareInteractiveView, renderHeader, renderInteractiveView, suggestionRows } from '../src/interactive/terlioView.js';
 import { createTranscriptScrollState, resolveTranscriptScroll, scrollTranscript } from '../src/interactive/terlioScroll.js';
 import { resolveInteractiveLayout } from '../src/interactive/terlioLayout.js';
 import { makeDefaultState } from '../src/interactive/state.js';
@@ -526,6 +526,15 @@ test('medium Terlio view shows the left panel and lets chat fill the remaining w
   assert.ok(rendered.split('\n').every((line) => visibleLength(line) === 120), 'header, main, input, and footer must all occupy the terminal width');
 });
 
+test('Terlio command suggestions fit their descriptions to the available terminal width', () => {
+  const model = { editor: new InputEditor('/'), completionActive: true };
+  const [normal] = suggestionRows(model, 78);
+  const [narrow] = suggestionRows(model, 40);
+  assert.match(normal.text, /List, show, select, or create a ChatGPT session$/);
+  assert.match(narrow.text, /^› \/session\s+<action>\s+List, show, select.*…$/);
+  assert.ok(visibleLength(narrow.text) <= 40);
+});
+
 test('narrow Terlio view shows only chat until the details panel is opened', () => {
   const state = makeDefaultState();
   state.projectRoot = '/tmp/project';
@@ -587,6 +596,28 @@ test('Terlio runtime status does not show idle while a request is tracked or res
     { active: true, color: 'cyan', label: 'tracking · post_stop_settle', requestId: 'req-1', phase: 'post_stop_settle' },
   );
   assert.equal(deriveInteractiveRuntimeStatus({ ok: true, pendingRequests: 0 }, false, 'idle').label, 'idle');
+});
+
+test('Terlio header scopes request activity to the explicitly selected browser tab', () => {
+  const idleTab = { id: 'tab-idle' };
+  const busyTab = { id: 'tab-busy', activeRequest: { requestId: 'running' } };
+  const health = {
+    ok: true,
+    activeClient: idleTab,
+    selectedClientId: idleTab.id,
+    clients: [idleTab, busyTab],
+  };
+  assert.equal(deriveInteractiveRuntimeStatus(health).label, 'idle');
+  assert.equal(deriveInteractiveRuntimeStatus({
+    ...health,
+    pendingRequests: 1,
+    activeRequests: [{ clientId: busyTab.id, requestId: 'running' }],
+  }).label, 'idle');
+  assert.match(deriveInteractiveRuntimeStatus({
+    ...health,
+    activeClient: busyTab,
+    selectedClientId: busyTab.id,
+  }).label, /^resume available/);
 });
 
 

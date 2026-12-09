@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { abortError } from '../src/bridge/requestState.js';
 import { TerlioInteractiveRuntime } from '../src/interactiveTerlio.js';
 import { makeDefaultState } from '../src/interactive/state.js';
 
@@ -52,9 +53,13 @@ test('removed slash commands are rejected without sending a prompt', async () =>
 
 test('/stop interrupts the console request and keeps its attachment queue', async () => {
   const runtime = createConsole({
-    sendRequest(_input, _callbacks, { signal }) {
+    sendRequest(_input, callbacks, { signal }) {
       return new Promise((resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new Error(String(signal.reason))), { once: true });
+        signal.addEventListener('abort', () => {
+          const error = abortError(String(signal.reason));
+          callbacks.onEvent({ type: 'request.error', name: error.name, message: error.message, finishReason: 'cancelled' });
+          reject(error);
+        }, { once: true });
       });
     },
     cancelActive() { assert.fail('Must not cancel other clients’ requests'); },
@@ -66,9 +71,29 @@ test('/stop interrupts the console request and keeps its attachment queue', asyn
   await pending;
   assert.equal(runtime.busy, false);
   assert.deepEqual(runtime.state.pendingAttachments.map((file) => file.id), ['draft']);
+  assert.equal(runtime.entries.at(-1).title, 'Request cancelled');
+  assert.equal(runtime.entries.at(-1).kind, 'system');
   assert.match(runtime.entries.at(-1).body, /Cancelled by \/stop/);
+  assert.ok(runtime.entries.every((entry) => entry.title !== 'Error'));
   await runtime.submitLine('/stop');
   assert.match(runtime.entries.at(-1).body, /No active console request/);
+});
+
+test('artifact discovery snapshots stay in diagnostics while the chat shows the generated file', async () => {
+  const artifacts = [{ id: 'output', name: 'output.txt' }];
+  const runtime = createConsole({
+    async sendRequest(_input, callbacks) {
+      callbacks.onArtifactUpdate(artifacts);
+      callbacks.onEvent({ type: 'artifact.snapshot', artifacts });
+      return { answer: 'Here is your file.', artifacts };
+    },
+  });
+
+  await runtime.submitLine('Make a file');
+
+  assert.ok(runtime.eventLines.some((line) => line === '[artifact] discovered 1'));
+  assert.ok(runtime.entries.every((entry) => !entry.body?.includes('[artifact] discovered')));
+  assert.deepEqual(runtime.entries.slice(-2).map((entry) => entry.title), ['Assistant', 'Artifacts (1)']);
 });
 
 test('/session new releases the previous conversation for the next prompt', async () => {

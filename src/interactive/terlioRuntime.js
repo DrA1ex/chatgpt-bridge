@@ -629,7 +629,11 @@ export class TerlioInteractiveRuntime {
     } catch (err) {
       this.failAssistantStream('Assistant · interrupted');
       this.flushActivitySummary();
-      this.pushEntry({ kind: 'error', title: resuming ? 'Resume failed' : 'Request failed', body: err.message });
+      if (controller.signal.aborted && err.name === 'AbortError') {
+        this.pushEntry({ kind: 'system', title: resuming ? 'Stopped following request' : 'Request cancelled', body: err.message });
+      } else {
+        this.pushEntry({ kind: 'error', title: resuming ? 'Resume failed' : 'Request failed', body: err.message });
+      }
       if (!resuming && pendingAttachments.length) {
         this.pushEventLine('Queued attachments were kept for retry. Use /file clear to clear them.');
       }
@@ -642,7 +646,8 @@ export class TerlioInteractiveRuntime {
   }
 
   onChatEvent(event) {
-    this.phase = nextPhaseFromEvent(event, this.phase);
+    const localCancellation = event?.type === 'request.error' && event.name === 'AbortError' && this.abortController?.signal.aborted;
+    if (!localCancellation) this.phase = nextPhaseFromEvent(event, this.phase);
     if (event?.type === 'assistant.progress.snapshot') {
       const reconciled = reconcileVisibleProgressSnapshot(event, this.chatProgressState);
       this.chatProgressState = reconciled.state;
@@ -656,7 +661,7 @@ export class TerlioInteractiveRuntime {
     const line = renderEvent(event, this.state.eventLevel);
     if (line) {
       this.pushEventLine(line);
-      this.pushActivityLine(line);
+      if (!localCancellation) this.pushActivityLine(line);
     }
     this.invalidate();
   }
@@ -767,6 +772,7 @@ export class TerlioInteractiveRuntime {
     }
     const now = Date.now();
     for (const item of items) {
+      if (item.startsWith('[artifact] discovered ')) continue;
       if (this.lastActivityPrint.line === item && now - this.lastActivityPrint.at < 1_500) continue;
       this.lastActivityPrint = { line: item, at: now };
       const entry = activityEntryForLine(item);

@@ -159,20 +159,21 @@ export function renderInput({ model, suggestions = [], suggestionCapacity = 5, w
 
 export function suggestionRows(model, width = 100, visibleCount = 5) {
   if (!model.completionActive || visibleCount <= 0) return [];
-  const suggestions = commandSuggestions(model.editor?.value || '', suggestionContext(model));
+  const suggestions = commandSuggestions(model.editor?.value || '', suggestionContext(model)).map((item) => {
+    const label = String(item.label || item.usage || item.cmd || item.value || '');
+    return { ...item, left: item.detail ? `${label}  ${item.detail}` : label };
+  });
   if (!suggestions.length) return [];
   const safeIndex = Math.max(0, Math.min(model.suggestionIndex || 0, suggestions.length - 1));
   const count = Math.max(1, Number(visibleCount) || 1);
   const offset = Math.max(0, Math.min(Math.max(0, suggestions.length - count), safeIndex - 1));
+  const leftWidth = Math.min(52, Math.floor(width * 0.46), Math.max(...suggestions.map((item) => visibleLength(item.left))));
+  const descriptionWidth = Math.max(0, width - leftWidth - 3);
   return suggestions.slice(offset, offset + count).map((item, row) => {
     const selected = offset + row === safeIndex;
-    const label = String(item.label || item.usage || item.cmd || item.value || '');
-    const detail = String(item.detail || '');
-    const left = detail ? `${label}  ${detail}` : label;
-    const leftWidth = Math.min(52, Math.max(18, Math.floor(width * 0.46)));
     return {
       selected,
-      text: `${selected ? '› ' : '  '}${fitInline(left, leftWidth)} ${item.description || ''}`,
+      text: `${selected ? '› ' : '  '}${fitInline(item.left, leftWidth)} ${truncateVisible(item.description || '', descriptionWidth)}`,
       command: item.cmd,
       insert: item.insert,
       previewTheme: item.previewTheme || '',

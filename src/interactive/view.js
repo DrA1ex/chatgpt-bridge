@@ -5,16 +5,20 @@ export function shouldNavigateCommandSuggestions(input = '', completionActive = 
 
 
 export function deriveInteractiveRuntimeStatus(health = {}, busy = false, phase = '') {
-  const tracked = Array.isArray(health.activeRequests) ? health.activeRequests.find((item) => item && !item.done) : null;
-  const browserActive = health.activeClient?.activeRequest || (Array.isArray(health.clients)
-    ? health.clients.find((client) => client?.activeRequest?.requestId)?.activeRequest
-    : null);
+  const selectedClientId = health.selectedClientId;
+  const tracked = Array.isArray(health.activeRequests)
+    ? health.activeRequests.find((item) => item && !item.done && (!selectedClientId || item.clientId === selectedClientId))
+    : null;
+  const clients = Array.isArray(health.clients) ? health.clients : [];
+  const browserActive = selectedClientId
+    ? clients.find((client) => client?.id === selectedClientId)?.activeRequest
+    : health.activeClient?.activeRequest ?? clients.find((client) => client?.activeRequest?.requestId)?.activeRequest;
   const localPhase = String(phase || '').trim() === 'idle' ? '' : String(phase || '').trim();
   const trackedPhase = String(tracked?.phase || browserActive?.phase || localPhase || '').trim();
   const requestId = String(tracked?.requestId || browserActive?.requestId || '');
 
   if (busy) return { active: true, color: 'yellow', label: localPhase || trackedPhase || 'working', requestId, phase: trackedPhase || localPhase || 'working' };
-  if (tracked || Number(health.pendingRequests) > 0) {
+  if (tracked || (!selectedClientId && Number(health.pendingRequests) > 0)) {
     const sourceAlive = tracked?.watchdog?.sourceAlive;
     const reconnecting = !health.ok || sourceAlive === false;
     return {
