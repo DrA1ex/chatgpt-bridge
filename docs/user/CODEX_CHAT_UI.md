@@ -70,8 +70,10 @@ Use **View versions** below the original prompt to compare earlier edits or rege
 ## Continue a task with Loop
 
 1. Open a chat in Codex WebUI or use **Connect chat** to continue an existing ChatGPT conversation.
-2. Open **Loop** next to the composer and configure a run. Save named scenarios to reuse rules and, optionally, selected attachments.
-3. Give ChatGPT a task with a clear finish condition. For example, “Write a three-section getting-started guide for a fictional weather app. Draft one section per turn. Finish after all three sections have examples.” Start the Loop from the composer.
+2. Open **Loop** next to the composer. Add reusable attachments under **Workflow files**, then use **Save workflow** to keep them with the rules and optional prompt template.
+3. Choose **Use Loop** and enter a task with a clear finish condition. Add any run-specific files through **Attach** or **Library** in the composer. The **Loop ready** banner appears above the composer. Choose **Start Loop** to run it or **Turn off Loop** to return to regular sending.
+
+Workflow files and composer files are both sent on the first turn and carried across rollover chats in the same run. Composer files clear after the run starts and are never saved with the workflow.
 
 The 50-turn default includes the first turn. New configurations allow one consecutive error, five completed turns without verified progress, and 60 minutes. The turn ceiling can be set from 1 to 500. Set either progress or time to zero to disable that limit. A continuation uses the same verified conversation until a configured rollover.
 
@@ -81,13 +83,15 @@ Configure a checkpoint to measure progress through a deliverable. A verified fil
 
 ### Rollover and checkpoints
 
-Under **Rollover**, choose **Continue automatically in a new chat** to recover from ChatGPT's conversation length limit. Set **Maximum completed turns per chat** to open a fresh chat after that many completed Loop turns while work remains. The count resets in each replacement chat. Set it to zero to disable this trigger. The total turn and new-chat limits still apply.
+At the top of **Rollover**, set **Maximum new chats** to **Off**, **Limit**, or **Unlimited**. This setting applies to every rollover trigger, including custom signals. Below it, choose **Continue automatically in a new chat** to recover from ChatGPT's conversation length limit, or set **Completed turns per chat** to open a fresh chat after that many completed Loop turns while work remains. The turn count resets in each replacement chat. **Unlimited** under **Completed turns per chat** leaves rollover to the other triggers.
 
 ![Loop rollover settings showing 20 completed turns per chat and unlimited total turns and rollovers](../assets/codex-webui-rollover.png)
 
 Bridge makes the replacement tab active in its Chrome window. Choose the initiating prompt or provide an opener template. Templates can insert `{{originalPrompt}}`, `{{previousSessionId}}` and `{{checkpointName}}`. Preview the opener and files before the run. Bridge retains the original attachment identities and can add a verified checkpoint. The old conversation stays available in Loop history.
 
-Choose a literal filename, a glob using `*` and `?`, or the sole eligible file in the newest completed turn with a match. **Preview rollover** shows the opener, expected files, and whether the current selection would stop rollover. **Test file matching** checks the selected chat's history for matching filenames without downloading files. A checkpoint can be saved on a signal, every N completed turns, or during rollover. Required checkpoints stop rollover if no file can be selected. An optional checkpoint can proceed when no file matches. Ambiguous or invalid matches stop rollover. Checkpoint history shows the saved name, byte count and digest.
+Choose a literal filename, a glob using `*` and `?`, or the sole eligible file in the newest completed turn with a match. Under **Checkpoint in the new chat**, select **Attach latest checkpoint (stop if missing)** to require the matching file as an attachment in the new chat. Rollover stops before opening the chat if Bridge cannot verify that file. **Attach latest checkpoint (continue if missing)** allows rollover when there is no match. Ambiguous or invalid matches stop rollover in either mode.
+
+**Preview rollover** shows the opener, expected files, and whether the current selection would stop rollover. **Test file matching** checks the selected chat's history without downloading files. A checkpoint can be saved on a signal, every N completed turns, or during rollover. Checkpoint history shows the saved name, byte count and digest.
 
 Bridge reads the file and checks ZIP metadata when it tracks progress or saves a checkpoint. Turn on **Enforce ZIP limits for checkpoints** to apply the server's `ZIP_MAX_ENTRIES` and `ZIP_MAX_UNCOMPRESSED_SIZE` settings, which default to 5,000 entries and 500 MiB. This option is off by default. Checkpoints have a separate 100 MiB limit on the file as stored. Workflows that extract or apply ZIPs use their own validation limits.
 
@@ -95,7 +99,11 @@ If a checkpoint shares a starting file’s name, Bridge uses the starting file o
 
 To verify a file from imported history, keep the selected chat open in a connected Chrome tab. If several connected tabs show that chat, select the intended tab in WebUI before verifying.
 
-Use the attachment picker for uploaded Bridge files, recorded packages for the composer's project and eligible earlier uploads from the selected chat. You can choose a project package before creating a chat. For an earlier upload, keep its conversation connected in the selected tab. If the file is absent from the picker, refresh the chat with extension `2.9.9` or newer so Bridge can identify the original upload. Bridge checks the identity before saving a reusable local copy. Personal ChatGPT Library and remote Project Files listing are unavailable in Bridge.
+The attachment picker opens on **Cached files**. Search by file or chat name to reuse Bridge uploads, packages for the current project, and attachments Bridge already saved from other conversations. Selecting a cached file does not require the original chat to be open.
+
+Select **Current chat** for eligible earlier uploads in the connected ChatGPT tab. A fresh composer can list these uploads without importing the conversation. Keep the source conversation open while selecting an uncached file so Bridge can verify and save it.
+
+Select **ChatGPT Library** to open the account's Library or Space in a separate tab. Find and download a file there, then choose **Import downloaded files** to attach it to the Loop. The imported file is also available in **Cached files** for reuse.
 
 Open **Details**, then choose **Edit run** in the **Run history** header to change the total turn limit, completed turns per chat, or maximum new chats for a running Loop. You can add an instruction for the next new turn or all remaining turns, including a rollover opener. Each saved edit records the earliest turn it can affect. Bridge applies the new limits before another turn, keeps the accumulated counts, and resends an identical message when a technical retry is required. The current turn can still finish the task.
 

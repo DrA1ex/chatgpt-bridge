@@ -1,4 +1,6 @@
 import { browserRateNoticeText } from './ui-core.js';
+import { setupNumberMode } from './number-mode.js';
+import { setupAttachmentLibrary } from './attachment-library.js';
 import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies,
   continuationChatTitle, describeLoopEdit, loopPauseAction, setupLoopRunEdit } from './loop-policy.js';
 
@@ -17,7 +19,6 @@ const actions = {
   continue: 'Continue', complete: 'Complete task', blocked: 'Stop as blocked',
   checkpoint: 'Save checkpoint and continue', rollover: 'Open a new chat', retry: 'Retry verified unsent turn',
 };
-const sources = { bridge: 'Bridge upload', project: 'Project', history: 'Earlier message' };
 
 const SIGNAL_TEMPLATES = {
   no_progress: { name: 'No progress', action: 'blocked', instruction: 'Emit this marker if you have not made meaningful progress toward the goal after 3 consecutive turns.' },
@@ -125,19 +126,23 @@ function listFiles(host, files, noFilesText) {
   host.replaceChildren(...(files.length ? files.map(file => element('li', fileDescription(file))) : [element('li', noFilesText, 'loop-file-empty')]));
 }
 
-export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachments, onArmedChange, navigate, createNewChat, retryLoop, notify, stop, togglePause }) {
+export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachment, onArmedChange, navigate, createNewChat, retryLoop, notify, stop, togglePause }) {
   const $ = id => globalThis.document.getElementById(id);
   const dialog = $('loopDialog');
   const form = $('loopForm');
-  const library = $('libraryDialog');
   const signals = $('loopSignals');
   const scenarioSelect = $('loopScenario');
   const stepTabs = Array.from(dialog.querySelectorAll('[data-loop-tab]'));
   const stepPanels = Array.from(dialog.querySelectorAll('[data-loop-panel]'));
   const presetCards = Array.from(dialog.querySelectorAll('[data-loop-preset]'));
-  const runEditor = setupLoopRunEdit({ $, rpc, getContext, selectStepTab });
+  const perChatLimit = setupNumberMode($('loopMaxTurnsPerChat'), onLimitChange);
+  const rolloverLimit = setupNumberMode($('loopRolloverMax'), onLimitChange);
+  const runEditor = setupLoopRunEdit({ $, rpc, getContext, selectStepTab, readLimits: readDraftPolicy });
+  const openLibrary = setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uploadAttachment,
+    onAttachmentsChanged: renderAttachments, formatBytes });
 
   let scenarios = [];
+  let workflowFiles = [];
   let detectedChatFiles = [];
   const armedByThread = new Map();
   let current = null;
@@ -145,7 +150,6 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   let activeTab = 'basics';
   let scope = 0;
   let busy = false;
-  let libraryRequest = null;
   let tipTimer = 0;
 
   function setMessage(id, text, error = false) {
@@ -184,6 +188,10 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopPreview').hidden = true;
     $('loopCheckpointResult').textContent = '';
   }
+
+  function onLimitChange() { updateFields(); invalidatePreview(); }
+  const workflowKey = (threadId = getContext().threadId) => `bridge.codex.loopWorkflow:${threadId}`;
+  const rememberWorkflow = (threadId, scenarioId = scenarioSelect.value) => globalThis.sessionStorage.setItem(workflowKey(threadId), scenarioId);
 
   function activeArmed() {
     return armedByThread.get(getContext().threadId) || null;
@@ -224,20 +232,23 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   function readDraftPolicy() {
     const signalList = readSignalsDraft();
     const contextLimitAction = $('loopContextLimit').value;
-    const maxTurnsPerChat = $('loopMaxTurnsPerChat').valueAsNumber;
+    const maxTurnsPerChat = perChatLimit.value;
     const rolloverOn = activeView === 'edit' || isRolloverActive({ contextLimitAction, signals: signalList, rollover: { maxTurnsPerChat } });
     const openerMode = $('loopOpenerMode').value;
     const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
-    const rolloverMax = Number.isFinite($('loopRolloverMax').valueAsNumber) ? $('loopRolloverMax').valueAsNumber : 1;
+    const rolloverMax = rolloverLimit.mode === 'off' ? 0 : ($('loopRolloverMax').valueAsNumber || 1);
     return {
       maxIterations: turnsUnlimited ? 0 : $('loopMaxTurns').valueAsNumber,
       maxErrors: $('loopMaxErrors').valueAsNumber,
       maxNoProgress: $('loopNoProgressOff').checked ? 0 : $('loopNoProgress').valueAsNumber,
       maxMinutes: $('loopMaxMinutesUnlimited').checked ? 0 : $('loopMaxMinutes').valueAsNumber,
       contextLimitAction,
-      rollover: rolloverOn
-        ? { maxTurnsPerChat, max: rolloverMax, unlimited: $('loopRolloverUnlimited').checked, openerMode, template: openerMode === 'template' ? $('loopOpenerTemplate').value : '', checkpoint: $('loopRolloverCheckpoint').value }
-        : { maxTurnsPerChat, max: rolloverMax, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
+      rollover: {
+        maxTurnsPerChat, max: rolloverMax, unlimited: rolloverLimit.mode === 'unlimited',
+        openerMode: rolloverOn ? openerMode : 'original',
+        template: rolloverOn && openerMode === 'template' ? $('loopOpenerTemplate').value : '',
+        checkpoint: rolloverOn ? $('loopRolloverCheckpoint').value : 'none',
+      },
       checkpoint: readCheckpoint(),
       signals: signalList,
     };
@@ -282,13 +293,12 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const minutesUnlimited = $('loopMaxMinutesUnlimited').checked;
     const noProgressOff = $('loopNoProgressOff').checked;
     const cpEveryOff = $('loopCheckpointEveryOff').checked;
-    const rolloverUnlimited = $('loopRolloverUnlimited').checked;
+    const rolloverUnlimited = rolloverLimit.mode === 'unlimited';
 
     syncNumMode({ inputId: 'loopMaxTurns', wrapId: 'loopMaxTurnsWrap', badgeId: 'loopMaxTurnsUnlimitedBadge', onBtnId: 'loopMaxTurnsBoundedBtn', offBtnId: 'loopMaxTurnsUnlimitedBtn', quickId: 'loopMaxTurnsQuick', off: turnsUnlimited });
     syncNumMode({ inputId: 'loopMaxMinutes', wrapId: 'loopMaxMinutesWrap', badgeId: 'loopMaxMinutesUnlimitedBadge', onBtnId: 'loopMaxMinutesBoundedBtn', offBtnId: 'loopMaxMinutesUnlimitedBtn', quickId: 'loopMaxMinutesQuick', off: minutesUnlimited });
     syncNumMode({ inputId: 'loopNoProgress', wrapId: 'loopNoProgressWrap', badgeId: 'loopNoProgressOffBadge', onBtnId: 'loopNoProgressLimitBtn', offBtnId: 'loopNoProgressOffBtn', off: noProgressOff });
     syncNumMode({ inputId: 'loopCheckpointEvery', wrapId: 'loopCheckpointEveryWrap', badgeId: 'loopCheckpointEveryOffBadge', onBtnId: 'loopCheckpointEveryLimitBtn', offBtnId: 'loopCheckpointEveryOffBtn', off: cpEveryOff, parentDisabled: !cpEnabled });
-    syncNumMode({ inputId: 'loopRolloverMax', wrapId: 'loopRolloverMaxWrap', badgeId: 'loopRolloverUnlimitedBadge', onBtnId: 'loopRolloverBoundedBtn', offBtnId: 'loopRolloverUnlimitedBtn', off: rolloverUnlimited, parentDisabled: !rolloverOn });
 
     // Checkpoints panel visibility
     $('loopCheckpointOffNote').hidden = cpEnabled;
@@ -300,13 +310,16 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     // Rollover panel visibility
     $('loopRolloverOffNote').hidden = rolloverOn;
     $('loopRolloverOptions').hidden = !rolloverOn;
-    $('loopRolloverMaxHelp').textContent = rolloverUnlimited
-      ? 'Unlimited new chats; Bridge rate budgets still apply.' : 'Upper limit on rollover tabs for this run (0–5).';
     const templateVisible = rolloverOn && $('loopOpenerMode').value === 'template';
     $('loopOpenerTemplateField').hidden = !templateVisible;
     $('loopOpenerTemplate').required = templateVisible;
     $('loopOpenerTemplate').disabled = !templateVisible;
     $('loopRolloverCheckpointWarn').hidden = !(rolloverOn && $('loopRolloverCheckpoint').value !== 'none' && !cpEnabled);
+    $('loopRolloverCheckpointHelp').textContent = {
+      none: 'Carry the starting files into the new chat.',
+      optional: 'Attach the latest file matching your Checkpoints settings. Continue with the starting files if no checkpoint matches.',
+      required: 'Attach the latest file matching your Checkpoints settings. If it cannot be verified, stop before opening a new chat.',
+    }[$('loopRolloverCheckpoint').value];
     $('loopSeedOpenerFromChat').hidden = !getContext().firstUserMessage;
 
     // Model-judged "No progress" sync (Gap D)
@@ -353,17 +366,17 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     } else {
       metaBadge.hidden = true;
     }
-    $('loopScenarioPromptBar').hidden = !selectedScenario?.promptTemplate;
+    $('loopApplyScenarioPrompt').hidden = !selectedScenario?.promptTemplate;
     $('loopDeleteScenario').disabled = !scenarioSelect.value;
     $('loopDisarm').hidden = !activeArmed();
 
     // Tab badges
     updatePill('loopBadgeCheckpoints', cpEnabled ? 'On' : 'Off', cpEnabled ? 'active' : '');
-    const maxRollovers = $('loopRolloverMax').valueAsNumber;
+    const maxRollovers = rolloverLimit.value;
     if (!rolloverOn) updatePill('loopBadgeRollover', 'Off');
     else if (rolloverUnlimited) updatePill('loopBadgeRollover', '∞', 'active');
     else if (Number.isFinite(maxRollovers) && maxRollovers > 0) updatePill('loopBadgeRollover', `≤${maxRollovers}`, 'active');
-    else updatePill('loopBadgeRollover', '0 max', 'warn');
+    else updatePill('loopBadgeRollover', 'Off', 'warn');
     updatePill('loopBadgeSignals', String(signalRows.length), signalRows.length ? 'active' : '');
 
     // Preset highlight & live summary
@@ -382,7 +395,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       { label: 'Turn 1', tone: 'active' },
       { label: turnsUnlimited ? '∞ Turns' : `≤${draft.maxIterations || 0} turns`, tone: turnsUnlimited ? 'warn' : 'active' },
       cpEnabled ? { label: `Track ${draft.checkpoint.selector === 'sole' ? 'sole file' : (draft.checkpoint.filename?.trim() || draft.checkpoint.selector)}`, tone: 'active' } : null,
-      rolloverOn ? { label: rolloverUnlimited ? 'Rollover ∞' : `Rollover ≤${draft.rollover.max}`, tone: rolloverUnlimited ? 'warn' : 'active' } : { label: 'Single chat', tone: '' },
+      rolloverOn && (rolloverUnlimited || maxRollovers > 0)
+        ? { label: rolloverUnlimited ? 'Rollover ∞' : `Rollover ≤${maxRollovers}`, tone: rolloverUnlimited ? 'warn' : 'active' }
+        : { label: 'Single chat', tone: '' },
       hasModelNoProgress ? { label: 'Model stall stop', tone: 'active' } : null,
       { label: 'Done marker', tone: 'active' },
     ].filter(Boolean);
@@ -421,9 +436,10 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopNoProgressOff').checked = noProgressOff;
     $('loopNoProgress').value = noProgressOff ? 5 : source.maxNoProgress;
     $('loopContextLimit').value = source.contextLimitAction ?? 'stop';
-    $('loopMaxTurnsPerChat').value = source.rollover?.maxTurnsPerChat ?? 0;
-    $('loopRolloverUnlimited').checked = source.rollover?.unlimited === true;
-    $('loopRolloverMax').value = source.rollover?.max ?? 1;
+    const perChat = source.rollover?.maxTurnsPerChat || 0;
+    const maxRollovers = source.rollover?.max ?? 1;
+    perChatLimit.set(perChat ? 'limit' : 'unlimited', perChat || 25);
+    rolloverLimit.set(source.rollover?.unlimited ? 'unlimited' : maxRollovers ? 'limit' : 'off', maxRollovers || 1);
     $('loopOpenerMode').value = source.rollover?.openerMode ?? 'original';
     $('loopOpenerTemplate').value = source.rollover?.template ?? '';
     $('loopRolloverCheckpoint').value = source.rollover?.checkpoint ?? 'none';
@@ -442,12 +458,24 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
 
   function renderAttachments() {
     if (!dialog.open) return;
-    const saved = scenarios.find(scenario => scenario.id === scenarioSelect.value)?.attachments || [];
     const { uploaded, pending, project } = getContext();
-    const files = [...new Map([...saved, ...uploaded].map(file => [file.id, file])).values(), ...pending];
-    listFiles($('loopAttachmentList'), files, 'No starting files selected');
+    for (const id of ['loopAttachmentList', 'loopManageAttachmentList']) {
+      const host = $(id);
+      listFiles(host, workflowFiles.map(({ name, size }) => ({ name, size })), 'No workflow files');
+      workflowFiles.forEach((file, index) => {
+        const remove = button('×', () => {
+          workflowFiles = workflowFiles.filter(item => item.id !== file.id);
+          renderAttachments();
+          (host.children[index]?.querySelector('button') || host.querySelector('button')
+            || $(id === 'loopAttachmentList' ? 'loopLibrary' : 'loopManageFiles')).focus();
+        });
+        remove.setAttribute('aria-label', `Remove ${file.name} from workflow`);
+        host.children[index].append(remove);
+      });
+    }
+    listFiles($('loopRunAttachmentList'), [...uploaded, ...pending], 'No files for this run');
     $('loopProjectAttachment').hidden = !project;
-    const attachedIds = new Set(files.map(file => file.id).filter(Boolean));
+    const attachedIds = new Set(workflowFiles.map(file => file.id));
     const unattached = detectedChatFiles.filter(file => !attachedIds.has(file.id));
     $('loopDetectedFilesBar').hidden = unattached.length === 0;
     if (unattached.length > 0) {
@@ -456,19 +484,22 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     invalidatePreview();
   }
 
-  function applyScenarioSelection(id) {
-    scenarioSelect.value = scenarios.some(scenario => scenario.id === id) ? id : '';
-    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
-    $('loopScenarioName').value = selected?.name || '';
-    $('loopScenarioPrompt').value = selected?.promptTemplate || '';
-    $('loopSaveFiles').checked = false;
-    fillPolicy(selected?.rules || LOOP_PRESETS.simple);
+  function openWorkflowLibrary() {
+    openLibrary({ title: 'Choose workflow files', getFiles: () => workflowFiles, addFile: file => {
+      if (!workflowFiles.some(item => item.id === file.id)) workflowFiles = [...workflowFiles, file];
+    } });
+  }
+
+  function applyScenarioSelection(id, fallback = LOOP_PRESETS.simple) {
+    const selected = loadScenarioOptions(id);
+    workflowFiles = selected?.attachments || [];
+    rememberWorkflow();
+    fillPolicy(selected?.rules || fallback);
     renderAttachments();
     if (selected?.promptTemplate && !getContext().message.trim() && setPrompt) {
       setPrompt(selected.promptTemplate);
       setMessage('loopConfigStatus', `Loaded prompt template from "${selected.name}" into the composer.`);
     }
-    renderScenarioList();
   }
 
   function renderScenarioList() {
@@ -495,9 +526,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
     $('loopScenarioName').value = selected?.name || '';
     $('loopScenarioPrompt').value = selected?.promptTemplate || '';
-    $('loopSaveFiles').checked = false;
     updateFields();
     renderScenarioList();
+    return selected;
   }
 
   async function perform(task) {
@@ -528,25 +559,38 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const opened = ++scope;
     const { threadId, cwd } = getContext();
     const selected = activeArmed();
+    const id = globalThis.sessionStorage.getItem(workflowKey()) ?? selected?.scenarioId ?? '';
+    const armedRules = selected?.scenarioId === id ? selected.rules : null;
+    const restoring = Boolean(id && !armedRules);
     selectStepTab('basics');
     renderView(loop?.status === 'running' ? 'history' : (initialView || 'config'));
     dialog.showModal();
     setMessage('loopHistoryStatus', '');
     setMessage('loopManageStatus', '');
-    loadScenarioOptions(selected?.scenarioId);
+    const saved = loadScenarioOptions(id);
+    workflowFiles = (armedRules && selected.workflowFiles) || saved?.attachments || [];
     updateRun(loop);
-    $('loopScenario').disabled = true;
+    $('loopScenario').disabled = $('loopToggleSaveDrawer').disabled = true;
+    form.inert = restoring;
     setMessage('loopConfigStatus', '');
-    fillPolicy(selected?.rules || LOOP_PRESETS.simple);
+    fillPolicy(armedRules || saved?.rules);
     renderAttachments();
     await Promise.all([
       rpc('loop/scenarios/list', {}).then(result => {
         if (opened !== scope) return;
         scenarios = result.scenarios || [];
-        loadScenarioOptions(selected?.scenarioId);
+        const fresh = loadScenarioOptions(id);
+        if (restoring) {
+          workflowFiles = fresh?.attachments || [];
+          if (activeView !== 'edit') fillPolicy(fresh?.rules);
+        }
         renderAttachments();
       }).catch(error => { if (opened === scope) setMessage('loopConfigStatus', error.message, true); })
-        .finally(() => { if (opened === scope) $('loopScenario').disabled = false; }),
+        .finally(() => {
+          if (opened !== scope) return;
+          $('loopScenario').disabled = $('loopToggleSaveDrawer').disabled = false;
+          form.inert = false;
+        }),
       threadId ? loadHistory(threadId, opened) : Promise.resolve(),
       loadCheckpointThreads(threadId, opened),
       threadId ? rpc('file/library/list', { threadId, cwd }).then(result => {
@@ -701,9 +745,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
           actionsRow.append(btn);
         }
         actionsRow.append(button('Reuse settings', () => {
-          scenarioSelect.value = ''; $('loopScenarioName').value = ''; $('loopScenarioPrompt').value = '';
-          fillPolicy(loop.policy); renderAttachments(); selectStepTab('basics'); renderView('config');
-          setMessage('loopConfigStatus', 'Loaded settings from previous run. Adjust if needed and click "Use for next message" to resume.');
+          applyScenarioSelection('', loop.policy); selectStepTab('basics'); renderView('config');
+          setMessage('loopConfigStatus', 'Loaded settings from the previous run. Review them and click “Use Loop”.');
         }));
       }
       if (actionsRow.children.length) topbar.append(actionsRow);
@@ -784,137 +827,6 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     renderHistory(loop ? [loop, ...history.filter(record => record.id !== loop.id)] : history);
   }
 
-  function setLibraryLoader(text = '') { $('libraryLoader').hidden = !text; $('libraryLoaderText').textContent = text; }
-
-  function setLibraryDisabled(disabled) {
-    for (const row of $('libraryList').children) {
-      row.classList.toggle('is-disabled', disabled);
-      const box = row.querySelector('input[type="checkbox"]');
-      if (box) box.disabled = disabled;
-    }
-    $('librarySelectAll').disabled = disabled;
-    $('libraryClearAll').disabled = disabled;
-  }
-
-  function updateLibrarySelection() {
-    const req = libraryRequest;
-    const count = req ? req.selected.size : 0;
-    const total = req ? req.files.size : 0;
-    $('librarySelectionCount').textContent = `${count} of ${total} selected`;
-    $('libraryAttach').textContent = count > 1 ? `Attach selected (${count})` : (count === 1 ? 'Attach 1 file' : 'Attach selected');
-    $('libraryAttach').disabled = !req || req.selecting || count === 0;
-    $('libraryClearAll').disabled = !req || req.selecting || count === 0;
-    $('librarySelectAll').disabled = !req || req.selecting || total === 0 || count === total;
-  }
-
-  function libraryIsCurrent(request) {
-    if (request !== libraryRequest || !library.open) return false;
-    const ctx = getContext();
-    if (request.threadId === ctx.threadId && request.sourceClientId === ctx.sourceClientId && request.cwd === ctx.cwd) return true;
-    setLibraryLoader('');
-    setMessage('libraryStatus', 'The selected chat, tab or project changed. Reopen the Library for the current composer.', true);
-    setLibraryDisabled(true);
-    $('libraryAttach').disabled = true;
-    return false;
-  }
-
-  async function openLibrary() {
-    if (library.open) return;
-    const { threadId, sourceClientId, cwd, uploaded } = getContext();
-    const attachedIds = new Set((uploaded || []).map(file => file.id).filter(Boolean));
-    const request = { threadId, sourceClientId, cwd, files: new Map(), selected: new Set(), selecting: false };
-    libraryRequest = request;
-    $('libraryList').replaceChildren();
-    $('libraryToolbar').hidden = true;
-    $('libraryEmpty').hidden = true;
-    $('libraryAttach').disabled = true;
-    $('libraryAttach').textContent = 'Attach selected';
-    $('libraryScope').textContent = '';
-    setMessage('libraryStatus', '');
-    setLibraryLoader('Loading available files…');
-    library.showModal();
-    try {
-      const result = await rpc('file/library/list', { threadId, cwd });
-      if (!libraryIsCurrent(request)) return;
-      setLibraryLoader('');
-      $('libraryScope').textContent = result.remoteAvailable
-        ? 'Select one or more files to attach to this composer.'
-        : 'Bridge uploads, project files, and attachments from this chat.';
-      for (const file of result.files || []) {
-        if (!file?.id || !file.name || !file.selectionIdentity) continue;
-        request.files.set(file.id, file);
-        const row = element('label', '', 'library-item');
-        row.dataset.fileId = file.id;
-        const box = element('input');
-        box.type = 'checkbox';
-        box.addEventListener('change', () => {
-          if (box.checked) request.selected.add(file.id);
-          else request.selected.delete(file.id);
-          row.classList.toggle('selected', box.checked);
-          updateLibrarySelection();
-        });
-        const info = element('div', '', 'library-item-info');
-        const name = element('div', file.name, 'library-item-name');
-        name.title = file.name;
-        const meta = element('div', '', 'library-item-meta');
-        meta.append(element('span', sources[file.source] || 'Library', 'loop-pill'));
-        if (file.size != null) meta.append(element('span', formatBytes(file.size)));
-        if (file.cached) meta.append(element('span', 'Cached', 'loop-pill good'));
-        if (attachedIds.has(file.id)) meta.append(element('span', 'Attached', 'loop-pill active'));
-        info.append(name, meta);
-        row.append(box, info);
-        $('libraryList').append(row);
-      }
-      $('libraryToolbar').hidden = request.files.size === 0;
-      $('libraryEmpty').hidden = request.files.size > 0;
-      updateLibrarySelection();
-    } catch (error) {
-      if (libraryIsCurrent(request)) { setLibraryLoader(''); setMessage('libraryStatus', error.message, true); }
-    }
-  }
-
-  async function selectLibraryFiles() {
-    const request = libraryRequest;
-    const ids = request ? [...request.selected].filter(id => request.files.has(id)) : [];
-    if (!request || !libraryIsCurrent(request) || !ids.length || request.selecting) return;
-    request.selecting = true;
-    $('libraryAttach').disabled = true;
-    setLibraryDisabled(true);
-    setMessage('libraryStatus', '');
-    const errors = [];
-    let attachedCount = 0;
-    try {
-      for (const [index, id] of ids.entries()) {
-        if (!libraryIsCurrent(request)) return;
-        const entry = request.files.get(id);
-        setLibraryLoader(`Attaching ${index + 1} of ${ids.length}${entry.cached ? ' (cached)' : ''}: ${entry.name}…`);
-        try {
-          const { file } = await rpc('file/library/select', {
-            threadId: request.threadId, sourceClientId: request.sourceClientId, cwd: request.cwd, id,
-            selectionIdentity: entry.selectionIdentity,
-          });
-          if (!libraryIsCurrent(request)) return;
-          if (!file?.id || !file.name) throw new Error('Bridge did not return a verified attachment');
-          addAttachment(file);
-          attachedCount++;
-          request.selected.delete(id);
-          const row = Array.from($('libraryList').children).find(node => node.dataset.fileId === id);
-          if (row) { row.querySelector('input').checked = false; row.classList.remove('selected'); }
-        } catch (error) {
-          errors.push(`${entry.name}: ${error.message}`);
-        }
-      }
-      if (!libraryIsCurrent(request)) return;
-      renderAttachments();
-      if (!errors.length) library.close();
-      else setMessage('libraryStatus', `${attachedCount ? `Attached ${attachedCount} of ${ids.length}. ` : ''}${errors.join(' · ')}`, true);
-    } finally {
-      request.selecting = false;
-      setLibraryLoader('');
-      if (libraryIsCurrent(request)) { setLibraryDisabled(false); updateLibrarySelection(); }
-    }
-  }
-
   // Tab switching + arrow-key navigation
   for (const tab of stepTabs) {
     tab.addEventListener('click', () => selectStepTab(tab.dataset.loopTab));
@@ -934,12 +846,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       hideTooltip();
       const preset = LOOP_PRESETS[card.dataset.loopPreset];
       if (!preset) return;
-      scenarioSelect.value = '';
-      $('loopScenarioName').value = '';
-      $('loopScenarioPrompt').value = '';
-      fillPolicy(preset);
-      renderAttachments();
-      renderScenarioList();
+      applyScenarioSelection('', preset);
       setMessage('loopConfigStatus', '');
     });
   }
@@ -973,7 +880,6 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     ['loopMaxMinutesBoundedBtn', 'loopMaxMinutesUnlimitedBtn', 'loopMaxMinutesUnlimited', 'loopMaxMinutes'],
     ['loopNoProgressLimitBtn', 'loopNoProgressOffBtn', 'loopNoProgressOff', 'loopNoProgress'],
     ['loopCheckpointEveryLimitBtn', 'loopCheckpointEveryOffBtn', 'loopCheckpointEveryOff', 'loopCheckpointEvery'],
-    ['loopRolloverBoundedBtn', 'loopRolloverUnlimitedBtn', 'loopRolloverUnlimited', 'loopRolloverMax'],
   ]) {
     $(onId).addEventListener('click', () => setToggleMode(boxId, false, inputId));
     $(offId).addEventListener('click', () => setToggleMode(boxId, true));
@@ -1021,7 +927,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopScenarioPrompt').focus();
     setMessage('loopManageStatus', 'Copied composer prompt into the workflow template. Click "Save workflow" to persist.');
   });
-  $('loopOpenDetectedLibrary').addEventListener('click', openLibrary);
+  $('loopOpenDetectedLibrary').addEventListener('click', openWorkflowLibrary);
   $('loopSeedOpenerFromChat').addEventListener('click', () => {
     const first = getContext().firstUserMessage;
     if (!first) return;
@@ -1069,7 +975,10 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       setMessage('loopConfigStatus', dependencyError.message, true);
       return;
     }
-    arm({ threadId: getContext().threadId, scenarioId: scenarioSelect.value, rules });
+    const template = scenarios.find(scenario => scenario.id === scenarioSelect.value)?.promptTemplate;
+    if (template && !getContext().message.trim()) setPrompt?.(template);
+    arm({ threadId: getContext().threadId, scenarioId: scenarioSelect.value, rules, workflowFiles });
+    rememberWorkflow();
     dialog.close();
   });
   dialog.addEventListener('close', () => { scope++; hideTooltip(); });
@@ -1095,7 +1004,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   $('loopHistoryClose').addEventListener('click', () => dialog.close());
   $('loopAddSignal').addEventListener('click', () => addSignal().querySelector('[data-name]').focus());
   $('loopDisarm').addEventListener('click', () => { arm(null); dialog.close(); });
-  $('loopLibrary').addEventListener('click', openLibrary);
+  $('loopLibrary').addEventListener('click', openWorkflowLibrary);
+  $('loopManageFiles').addEventListener('click', openWorkflowLibrary);
   scenarioSelect.addEventListener('change', () => applyScenarioSelection(scenarioSelect.value));
   function deleteScenarioById(id) {
     if (!id) return;
@@ -1105,8 +1015,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       scenarios = scenarios.filter(scenario => scenario.id !== id);
       if (activeArmed()?.scenarioId === id) arm(null);
       const wasSelected = scenarioSelect.value === id;
-      loadScenarioOptions(wasSelected ? '' : scenarioSelect.value);
-      if (wasSelected) fillPolicy(LOOP_PRESETS.simple);
+      if (wasSelected) applyScenarioSelection('');
+      else loadScenarioOptions(scenarioSelect.value);
       renderAttachments();
       setMessage('loopManageStatus', 'Workflow deleted.');
     });
@@ -1119,16 +1029,16 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const name = $('loopScenarioName').value.trim();
     if (!name) { $('loopScenarioName').focus(); throw new Error('Enter a workflow name.'); }
     const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
-    const params = { name, rules, promptTemplate: $('loopScenarioPrompt').value, ...(selected?.name === name ? { id: selected.id } : {}) };
-    if ($('loopSaveFiles').checked) {
-      await uploadAttachments();
-      if (!stillOpen()) return;
-      params.attachments = [...new Set(getContext().uploaded.map(file => file.id))];
-    }
+    const params = { name, rules, promptTemplate: $('loopScenarioPrompt').value, attachments: workflowFiles.map(file => file.id),
+      ...(selected?.name.toLowerCase() === name.toLowerCase() ? { id: selected.id } : {}) };
     const { scenario } = await rpc('loop/scenarios/save', params);
     if (!stillOpen()) return;
     scenarios = [...scenarios.filter(item => item.id !== scenario.id), scenario];
+    workflowFiles = scenario.attachments || [];
     loadScenarioOptions(scenario.id);
+    rememberWorkflow();
+    const armed = activeArmed();
+    if (armed?.scenarioId === scenario.id) arm({ ...armed, rules: scenario.rules, workflowFiles });
     renderAttachments();
     setMessage('loopManageStatus', `Saved workflow "${scenario.name}".`);
     setMessage('loopConfigStatus', `Saved workflow "${scenario.name}".`);
@@ -1144,7 +1054,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     }
     const { threadId, message, uploaded, pending, project } = getContext();
     const { opener, attachments, effectiveAttachments, checkpoint, blockedReason, attachmentNotice } = await rpc('loop/preview', {
-      threadId, message, rules, scenarioId: scenarioSelect.value, attachments: uploaded.map(file => file.id),
+      threadId, message, rules, scenarioId: scenarioSelect.value, workflowAttachments: workflowFiles.map(file => file.id),
+      attachments: uploaded.map(file => file.id),
     });
     if (!stillOpen()) return;
     $('loopPreviewOpener').textContent = opener || 'Enter the initiating prompt in the composer.';
@@ -1163,22 +1074,5 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const { checkpoint } = await rpc('loop/checkpoint/preview', { threadId, checkpoint: readCheckpoint() });
     if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint));
   }));
-  function setAllLibrarySelected(checked) {
-    const request = libraryRequest;
-    if (!request || request.selecting) return;
-    request.selected.clear();
-    for (const row of $('libraryList').children) {
-      const box = row.querySelector('input[type="checkbox"]');
-      if (box) box.checked = checked;
-      row.classList.toggle('selected', checked);
-      if (checked && row.dataset.fileId) request.selected.add(row.dataset.fileId);
-    }
-    updateLibrarySelection();
-  }
-  $('librarySelectAll').addEventListener('click', () => setAllLibrarySelected(true));
-  $('libraryClearAll').addEventListener('click', () => setAllLibrarySelected(false));
-  $('libraryAttach').addEventListener('click', selectLibraryFiles);
-  library.addEventListener('close', () => { libraryRequest = null; setLibraryLoader(''); });
-
-  return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments, resumeInNewChat };
+  return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments, resumeInNewChat, rememberWorkflow };
 }

@@ -520,6 +520,32 @@ test('typed context limit rolls exactly once with the original attachments and t
   assert.equal(manager.sends.length, 2);
 });
 
+test('a workflow and its one-run files stay separate across saves and Loop starts', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const manager = new Manager();
+  const { methods, loops } = createPromptLoopRpc({ turnManager: manager, fileStore, metadataStore: { rootDir: root } });
+  const fixed = await fileStore.putUpload({ name: 'reference.txt', content: 'Reusable reference' });
+  const input = await fileStore.putUpload({ name: 'input.txt', content: 'One run only' });
+  const { scenario } = await methods.get('loop/scenarios/save')({ name: 'Reusable task', attachments: [fixed.id] });
+  const params = { threadId: 'target', scenarioId: scenario.id, message: 'Task' };
+
+  const first = await loops.start({ ...params, workflowAttachments: [fixed.id], attachments: [input.id] });
+  assert.deepEqual(first.loop.attachments.map(file => file.id), [fixed.id, input.id]);
+  assert.deepEqual(manager.sends[0].input.attachments, [fixed.id, input.id]);
+  manager.finish({ status: 'completed', output: { answer: manager.sends[0].input.metadata.promptLoopMarker } });
+  await until(() => loops.get('target').status === 'completed');
+
+  await methods.get('loop/scenarios/save')({ id: scenario.id, name: scenario.name, attachments: [fixed.id] });
+  const next = await loops.start(params);
+  assert.deepEqual(next.loop.attachments.map(file => file.id), [fixed.id]);
+  await loops.stop('target');
+
+  const draft = await loops.preview({ ...params, workflowAttachments: [], attachments: [input.id] });
+  assert.deepEqual(draft.attachments.map(file => file.id), [input.id]);
+  const saved = await loops.preview(params);
+  assert.deepEqual(saved.attachments.map(file => file.id), [fixed.id]);
+});
+
 test('the original rollover opener and its files survive scenario edits after run admission', async t => {
   const { root, fileStore } = await makeStore(t);
   const store = new PromptLoopStore(root);
@@ -824,4 +850,84 @@ test('library reuses locally cached historical attachments without re-fetching f
   assert.equal(fetchCalls, 1, 'second select must reuse local verified cache without calling Chrome');
   assert.equal(second.id, first.id);
   assert.equal(second.sha256, first.sha256);
+});
+
+test('a new Loop composer can list and select uncached uploads from the chosen ChatGPT tab', async t => {
+  const { fileStore } = await makeStore(t);
+  const registered = new Map();
+  const uploadIdentity = 'e'.repeat(64);
+  let session = 'open-chat';
+  let reads = 0;
+  const bridge = {
+    health: () => ({ clients: [{ id: 'tab', ready: true, session: { id: session } }] }),
+    async readConversationHistory(sessionId, options) {
+      assert.equal(sessionId, session);
+      assert.deepEqual(options, { sourceClientId: 'tab', background: true });
+      reads++;
+      return { status: 'available', messages: [{ id: 'message', role: 'user', text: 'My sources', historyAttachments: [
+        { name: 'live.txt', size: 3, attachmentIndex: 0, uploadIdentity },
+      ] }] };
+    },
+    registerObservedArtifacts(artifacts) {
+      for (const artifact of artifacts) registered.set(artifact.id, artifact);
+    },
+    async fetchArtifact(id, options) {
+      options.validateDispatch(options.historySourceClientId);
+      const { name, historySource } = registered.get(id);
+      assert.deepEqual(historySource, { sessionId: 'open-chat', messageId: 'message', attachmentIndex: 0, uploadIdentity });
+      assert.deepEqual(options.expectedArtifact, { name, size: 3, historySource });
+      return fileStore.putArtifact({ artifactId: id, name, content: 'abc' });
+    },
+  };
+  const files = new LoopFiles({ fileStore, bridge });
+  assert.deepEqual((await files.list()).files, []);
+  const [listed] = (await files.list('', '', 'tab')).files;
+  assert.equal(listed.name, 'live.txt');
+  assert.equal(listed.cached, false);
+  assert.equal(Object.hasOwn(listed, 'owner'), false);
+  const selection = { id: listed.id, selectionIdentity: listed.selectionIdentity, sourceClientId: 'tab' };
+  session = 'other-chat';
+  await assert.rejects(files.select(selection), /Library view/);
+  session = 'open-chat';
+  const retained = await files.select(selection);
+  assert.equal(retained.name, 'live.txt');
+  assert.equal((await files.list('', '', 'tab')).files[0].cached, true);
+  assert.equal(reads, 4);
+});
+
+test('the cached picker searches and reuses a verified attachment from a different chat without Chrome', async t => {
+  const { fileStore } = await makeStore(t);
+  const original = await fileStore.putArtifact({ artifactId: 'original-attachment', name: 'budget.csv', content: 'amount\n42' });
+  const expected = await fileStore.retainVerifiedFile(original.id, { expected: original, source: {
+    type: 'history_attachment', artifactId: original.id, sessionId: 'old-chat', messageId: 'message',
+    attachmentIndex: 0, uploadIdentity: 'a'.repeat(64),
+  } });
+  await fileStore.putUpload({ name: 'other.txt', content: 'other' });
+  const metadataStore = {
+    getThread: async id => id === 'target' ? thread : null,
+    listThreads: async () => [{ sessionId: 'old-chat', title: 'Quarterly planning' }],
+  };
+  const files = new LoopFiles({ fileStore, metadataStore, bridge: { health: () => assert.fail('cached files must not consult Chrome') } });
+  const result = await files.list('target', '', 'other-tab', { view: 'cached', query: 'PLANNING' });
+  assert.equal(result.total, 1);
+  assert.equal(result.files[0].chatTitle, 'Quarterly planning');
+  const { id, selectionIdentity } = result.files[0];
+  assert.equal(id, expected.id);
+  await assert.rejects(files.select({ threadId: 'target', id, view: 'cached', selectionIdentity: 'stale' }), /changed/);
+  assert.deepEqual(await files.select({ threadId: 'target', id, view: 'cached', selectionIdentity }), {
+    id: expected.id, name: expected.name, size: expected.size, sha256: expected.sha256, mime: expected.mime,
+  });
+  assert.equal((await files.list('', '', '', { view: 'cached', query: 'other' })).files[0].name, 'other.txt');
+
+  const downloaded = await fileStore.putArtifact({ artifactId: 'old-download', name: 'brief.txt', content: 'brief', metadata: {
+    id: 'old-download', historySource: { sessionId: 'old-chat', messageId: 'message', attachmentIndex: 1, uploadIdentity: 'b'.repeat(64) },
+  } });
+  const [unretained] = (await files.list('target', '', '', { view: 'cached', query: 'brief' })).files;
+  assert.equal(unretained.id, downloaded.id);
+  const request = { threadId: 'target', id: unretained.id, view: 'cached', selectionIdentity: unretained.selectionIdentity };
+  const reuse = await files.select(request);
+  assert.notEqual(reuse.id, downloaded.id);
+  assert.equal(reuse.sha256, downloaded.sha256);
+  assert.equal((await files.select(request)).id, reuse.id);
+  assert.equal((await files.list('target', '', '', { view: 'cached', query: 'brief' })).total, 1);
 });

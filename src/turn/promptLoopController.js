@@ -164,10 +164,13 @@ export class PromptLoopController {
   async #attachments(params, scenario, options) {
     if (!this.files) return [];
     const saved = scenario?.attachments || [];
-    await this.files.verify(saved.map(file => file.id), saved);
+    const workflow = params.workflowAttachments === undefined
+      ? saved : await this.files.capture(params.workflowAttachments, options);
+    const workflowIds = new Set(workflow.map(file => file.id));
+    await this.files.verify(saved.filter(file => workflowIds.has(file.id)).map(file => file.id), saved);
     const current = await this.files.capture(params.attachments || params.fileIds, options);
-    const attachments = [...new Map([...saved, ...current].map(file => [file.id, file])).values()];
-    if (attachments.length > 32) throw new Error('Choose up to 32 attachments including saved scenario files');
+    const attachments = [...new Map([...workflow, ...current].map(file => [file.id, file])).values()];
+    if (attachments.length > 32) throw new Error('Choose up to 32 attachments including workflow files');
     return attachments;
   }
 

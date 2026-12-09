@@ -49,7 +49,7 @@ export function describeLoopPolicy(policy) {
       parts.push('Unlimited rollovers');
     } else {
       const max = Number(policy.rollover?.max ?? 0);
-      parts.push(max > 0 ? `Rollover up to ${max} ${max === 1 ? 'chat' : 'chats'}` : 'Rollover (0 chats allowed)');
+      parts.push(max > 0 ? `Rollover up to ${max} ${max === 1 ? 'chat' : 'chats'}` : 'Rollover off');
     }
   } else {
     parts.push('Single chat');
@@ -90,7 +90,8 @@ export function describeLoopEdit({ changes }) {
   const parts = [];
   if ('maxIterations' in changes) parts.push(changes.maxIterations ? `${changes.maxIterations} total turns` : 'unlimited total turns');
   if ('maxTurnsPerChat' in changes) parts.push(changes.maxTurnsPerChat ? `${changes.maxTurnsPerChat} turns per chat` : 'per-chat turn limit off');
-  if ('maxRollovers' in changes) parts.push(changes.maxRollovers === 'unlimited' ? 'unlimited new chats' : `up to ${changes.maxRollovers} new chats`);
+  if ('maxRollovers' in changes) parts.push(changes.maxRollovers === 'unlimited' ? 'unlimited new chats'
+    : changes.maxRollovers === 0 ? 'rollover off' : `up to ${changes.maxRollovers} new chats`);
   if (changes.instruction) parts.push({
     next: 'instruction for the next new turn', remaining: 'instruction for all remaining turns', cleared: 'continuation instruction cleared',
   }[changes.instruction]);
@@ -103,7 +104,7 @@ export function loopPauseAction(loop) {
   return loop.pauseRequested ? 'Keep Loop running' : 'Pause Loop';
 }
 
-export function setupLoopRunEdit({ $, rpc, getContext, selectStepTab }) {
+export function setupLoopRunEdit({ $, rpc, getContext, selectStepTab, readLimits }) {
   const dialog = $('loopDialog');
   const text = $('loopContinuationText');
   const scope = $('loopContinuationScope');
@@ -119,7 +120,7 @@ export function setupLoopRunEdit({ $, rpc, getContext, selectStepTab }) {
     dialog.toggleAttribute('data-run-edit', editing);
     for (const fieldset of dialog.querySelectorAll('fieldset[data-run-fixed]')) fieldset.disabled = editing;
     $('loopClose').textContent = editing ? 'Cancel' : 'Close';
-    $('loopSaveRun').textContent = editing ? 'Save changes' : 'Use for next message';
+    $('loopSaveRun').textContent = editing ? 'Save changes' : 'Use Loop';
   }
 
   async function save() {
@@ -134,13 +135,12 @@ export function setupLoopRunEdit({ $, rpc, getContext, selectStepTab }) {
     const instruction = text.value.trim();
     const before = editingLoop.instruction;
     const edited = instruction !== (before?.text || '') || (instruction && scope.value !== before?.scope);
+    const { maxIterations, rollover } = readLimits();
     return rpc('loop/update', {
       threadId: getContext().threadId, loopId: editingLoop.id, expectedRevision: editingLoop.settingsRevision,
       limits: {
-        maxIterations: $('loopMaxTurnsUnlimited').checked ? 0 : $('loopMaxTurns').valueAsNumber,
-        maxTurnsPerChat: $('loopMaxTurnsPerChat').valueAsNumber,
-        maxRollovers: $('loopRolloverMax').valueAsNumber,
-        unlimitedRollovers: $('loopRolloverUnlimited').checked,
+        maxIterations, maxTurnsPerChat: rollover.maxTurnsPerChat,
+        maxRollovers: rollover.max, unlimitedRollovers: rollover.unlimited,
       },
       ...(edited ? { instruction: instruction ? { text: instruction, scope: scope.value } : null } : {}),
     });

@@ -101,6 +101,12 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
   });
 }
 
+export function libraryUploadItems(sessionId, messages, bridge) {
+  const thread = { id: sessionId, sessionId, metadata: { importedChat: true, importedMessages: messages } };
+  const uploads = importedHistoryItems(thread).filter(item => item.type === 'user_message' && item.content.historyAttachments?.length);
+  return addHistoryFiles(thread, uploads, bridge, true);
+}
+
 // After local turns exist, prepend only history proven to precede the
 // original prefix. Never reimport locally executed responses.
 export function extendImportedPrefix(previous, next) {

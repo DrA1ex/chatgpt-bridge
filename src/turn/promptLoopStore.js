@@ -47,7 +47,7 @@ export class PromptLoopStore {
         template = promptTemplate.trim();
         if (template.length > 20_000) throw new Error('Scenario prompt template must contain at most 20,000 characters');
       }
-      const scenario = { id: id || randomUUID(), name: title, rules: normalizeLoopRules(rules ?? {}),
+      const scenario = { id: id || randomUUID(), name: title, rules: normalizeLoopRules(rules ?? previous?.rules ?? {}),
         attachments: savedAttachments ?? previous?.attachments ?? [],
         ...(template ? { promptTemplate: template } : {}) };
       await this.#replaceScenarios([...this.#scenarios.filter(item => item.id !== scenario.id), scenario]);

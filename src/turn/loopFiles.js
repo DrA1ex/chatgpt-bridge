@@ -1,12 +1,22 @@
 import { createHash } from 'node:crypto';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
-import { clientMatchesSession } from '../bridge/clientSelection.js';
+import { clientMatchesSession, sessionIdFromClient } from '../bridge/clientSelection.js';
+import { libraryUploadItems } from './existingChatConnector.js';
 
 const MAX_FILES = 32;
 const localReference = ({ id, name, size, mime, sha256 }) => ({ id, name, size, mime, sha256 });
 
 function selectionIdentity(file, threadId, cwd) {
   return createHash('sha256').update(JSON.stringify([threadId || '', cwd || '', file])).digest('hex');
+}
+
+function cachedHistoryOwner(record) {
+  if (record.source?.type === 'history_attachment') return record.source;
+  const owner = record.metadata?.historySource;
+  if (record.kind === 'artifact' && record.metadata.id === record.id && isConcreteChatSessionId(owner?.sessionId)
+    && owner.messageId && Number.isInteger(owner.attachmentIndex) && owner.attachmentIndex >= 0
+    && /^[a-f0-9]{64}$/.test(owner.uploadIdentity || '')) return { artifactId: record.id, ...owner };
+  return null;
 }
 
 export class LoopFiles {
@@ -63,29 +73,53 @@ export class LoopFiles {
     return { thread, turns, items: view.items };
   }
 
-  async library(threadId, cwd) {
+  #connectedClient(sourceClientId) {
+    return sourceClientId && this.bridge?.health().clients?.find(client => client.id === sourceClientId && client.ready
+      && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined);
+  }
+
+  async #browserUploads(thread, sourceClientId) {
+    const client = this.#connectedClient(sourceClientId);
+    if (!client || client.activeRequest?.requestId || client.releasePending || !this.bridge.readConversationHistory) return [];
+    const sessionId = sessionIdFromClient(client);
+    if (!isConcreteChatSessionId(sessionId) || (isConcreteChatSessionId(thread?.sessionId) && sessionId !== thread.sessionId)) return [];
+    try {
+      const history = await this.bridge.readConversationHistory(sessionId, { sourceClientId, background: true });
+      const latest = this.#connectedClient(sourceClientId);
+      if (history.status === 'available' && latest && clientMatchesSession(latest, sessionId)) {
+        return libraryUploadItems(sessionId, history.messages, this.bridge).map(item => ({ ...item, sessionId }));
+      }
+    } catch {
+      // Local and saved history files remain selectable when ChatGPT history is temporarily unavailable.
+    }
+    return [];
+  }
+
+  async library(threadId, cwd, sourceClientId) {
     const files = new Map();
     const { thread, items } = threadId ? await this.threadHistory(threadId) : { thread: null, items: [] };
+    const browserUploads = await this.#browserUploads(thread, sourceClientId);
     for (const ref of await this.projectService?.listSnapshotFiles(cwd || thread?.cwd) || []) {
       const record = await this.fileStore.get(ref.id);
       if (record?.kind === 'upload' && record.sha256 === ref.sha256) files.set(ref.id, { ...localReference(record), source: 'project' });
     }
     const historical = new Map();
     const ambiguous = new Set();
-    for (const item of items) {
+    for (const item of [...items, ...browserUploads]) {
       if (item.type !== 'user_message' || item.status !== 'completed') continue;
       for (const id of item.content?.attachments || []) {
         if (files.has(id)) continue;
         const record = await this.fileStore.get(id);
         if (record?.kind === 'upload') files.set(id, { ...localReference(record), source: 'bridge' });
       }
-      if (!isConcreteChatSessionId(thread?.sessionId) || !item.content?.sourceMessageId
+      const sessionId = item.sessionId || thread?.sessionId;
+      if (!isConcreteChatSessionId(sessionId) || !item.content?.sourceMessageId
         || (!item.content.imported && !item.content.historyCanonical)) continue;
       for (const file of item.content?.historyAttachments || []) {
         if (!file.artifactId || !/^[a-f0-9]{64}$/.test(file.uploadIdentity || '')
           || !Number.isInteger(file.attachmentIndex) || file.attachmentIndex < 0 || ambiguous.has(file.artifactId)) continue;
         const entry = { id: file.artifactId, name: file.name, size: file.size, source: 'history',
-          owner: { sessionId: thread.sessionId, messageId: item.content.sourceMessageId, attachmentIndex: file.attachmentIndex,
+          owner: { sessionId, messageId: item.content.sourceMessageId, attachmentIndex: file.attachmentIndex,
             uploadIdentity: file.uploadIdentity } };
         const previous = historical.get(entry.id);
         if (previous && (previous.owner.messageId !== entry.owner.messageId
@@ -104,7 +138,7 @@ export class LoopFiles {
         files.set(file.id, { ...localReference(file), source: 'bridge' });
       }
     }
-    return [...files.values()].slice(0, 250);
+    return [...files.values()];
   }
 
   async #findCachedHistory(selected) {
@@ -124,8 +158,36 @@ export class LoopFiles {
     return null;
   }
 
-  async list(threadId, cwd) {
-    const raw = await this.library(threadId, cwd);
+  async #cachedEntries(cwd, threadId, selectedId) {
+    const thread = threadId && await this.metadataStore?.getThread(threadId);
+    if (threadId && (!thread || thread.archived)) throw new Error('Choose an active Bridge chat');
+    const [records, artifacts, snapshots, knownChats] = await Promise.all([
+      this.fileStore.listFiles(), this.fileStore.listArtifacts(), this.projectService?.listSnapshotFiles(cwd || thread?.cwd) || [],
+      !selectedId && this.metadataStore?.listThreads?.({ limit: 250, includeArchived: true }) || [],
+    ]);
+    const projectIds = new Map(snapshots.map(ref => [ref.id, ref.sha256]));
+    const titles = new Map(knownChats.filter(chat => chat.sessionId).map(chat => [chat.sessionId, chat.title]));
+    const cached = new Map();
+    for (const record of [...records.reverse(), ...artifacts.reverse()]) {
+      const owner = cachedHistoryOwner(record);
+      const project = projectIds.has(record.id) && projectIds.get(record.id) === record.sha256;
+      if (!owner && (record.kind !== 'upload' || (!project && !['api', 'webui-library'].includes(record.source)))) continue;
+      const key = owner?.artifactId || record.id;
+      const entry = { ...localReference(record), source: project ? 'project' : owner ? 'cached_chat' : 'bridge' };
+      if (!cached.has(key) || record.id === selectedId) cached.set(key, { entry, owner, chatTitle: owner && titles.get(owner.sessionId) });
+    }
+    return [...cached.values()];
+  }
+
+  async list(threadId, cwd, sourceClientId, { view, query } = {}) {
+    if (view === 'cached') {
+      const search = String(query || '').trim().toLowerCase().slice(0, 256);
+      const entries = await this.#cachedEntries(cwd, threadId);
+      const matches = entries.filter(({ entry, chatTitle }) => `${entry.name} ${chatTitle || ''}`.toLowerCase().includes(search));
+      return { files: matches.slice(0, 250).map(({ entry, chatTitle }) => ({ ...entry, ...(chatTitle ? { chatTitle } : {}),
+        cached: true, selectionIdentity: selectionIdentity(entry, threadId, cwd) })), total: matches.length };
+    }
+    const raw = await this.library(threadId, cwd, sourceClientId);
     const cachedRecords = await this.fileStore.listFiles();
     const cachedKeys = new Set();
     for (const record of cachedRecords) {
@@ -134,7 +196,7 @@ export class LoopFiles {
         cachedKeys.add(`${src.artifactId}|${src.sessionId}|${src.messageId}|${src.attachmentIndex}|${src.uploadIdentity}`);
       }
     }
-    const files = raw.map(entry => {
+    const files = (view === 'chat' ? raw.filter(file => file.source === 'history') : raw).slice(0, 250).map(entry => {
       const { owner, ...file } = entry;
       const cached = owner ? cachedKeys.has(`${entry.id}|${owner.sessionId}|${owner.messageId}|${owner.attachmentIndex}|${owner.uploadIdentity}`) : true;
       return { ...file, cached, selectionIdentity: selectionIdentity(entry, threadId, cwd) };
@@ -142,19 +204,29 @@ export class LoopFiles {
     return { files, remoteAvailable: false };
   }
 
-  async select({ threadId, cwd, id, sourceClientId, selectionIdentity: identity }) {
+  async select({ threadId, cwd, id, sourceClientId, view, selectionIdentity: identity }) {
+    if (view === 'cached') {
+      const selected = (await this.#cachedEntries(cwd, threadId, id)).find(({ entry }) => entry.id === id);
+      if (!selected) throw new Error('Choose a file available in the cache');
+      const { entry: file, owner } = selected;
+      if (identity !== selectionIdentity(file, threadId, cwd)) throw new Error('The cached file changed. Choose it again');
+      if (owner?.artifactId === file.id) {
+        return localReference(await this.fileStore.retainVerifiedFile(file.id, { expected: file,
+          source: { type: 'history_attachment', ...owner } }));
+      }
+      return this.#verifyRecord(file);
+    }
     const files = await this.library(threadId, cwd);
-    const selected = files.find(file => file.id === id);
+    const selected = files.find(file => file.id === id)
+      || (sourceClientId && (await this.library(threadId, cwd, sourceClientId)).find(file => file.id === id));
     if (!selected) throw new Error('Choose a file available in this Library view');
     if (identity !== selectionIdentity(selected, threadId, cwd)) throw new Error('The Library selection changed. Reopen the Library and choose the file again');
     if (selected.source !== 'history') return this.#verifyRecord(selected);
     const cached = await this.#findCachedHistory(selected);
     if (cached) return cached;
     const validateDispatch = clientId => {
-      const source = clientId && clientId === sourceClientId && this.bridge.health().clients?.find(client => client.id === clientId && client.ready
-        && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined
-        && clientMatchesSession(client, selected.owner.sessionId));
-      if (!source) throw Object.assign(new Error('Connect this chat in the selected tab to reuse the historical attachment'),
+      const source = clientId === sourceClientId && this.#connectedClient(clientId);
+      if (!source || !clientMatchesSession(source, selected.owner.sessionId)) throw Object.assign(new Error('Connect this chat in the selected tab to reuse the historical attachment'),
         { code: 'LIBRARY_SOURCE_CHANGED' });
     };
     validateDispatch(sourceClientId);

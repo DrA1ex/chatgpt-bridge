@@ -157,7 +157,7 @@ export async function startCodexChatUi(options = {}) {
         'content-security-policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
       });
     }
-    if (['/ui-core.js', '/markdown.js', '/file-preview.js', '/loop-ui.js', '/loop-policy.js'].includes(url.pathname)) {
+    if (['/ui-core.js', '/markdown.js', '/file-preview.js', '/loop-ui.js', '/loop-policy.js', '/number-mode.js', '/attachment-library.js'].includes(url.pathname)) {
       return send(res, 200, 'text/javascript; charset=utf-8', fs.readFileSync(path.join(ROOT, url.pathname.slice(1))));
     }
     if (url.pathname === '/vendor/katex.mjs') return send(res, 200, 'text/javascript; charset=utf-8', mathRenderer);

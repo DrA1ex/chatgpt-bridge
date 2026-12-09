@@ -546,6 +546,7 @@
       box-shadow: var(--shadow);
       display: none;
       z-index: 5;
+      pointer-events: none;
     }
 
     .toast.show { display: block; }
@@ -618,6 +619,7 @@
     .dialog-message { margin-top:10px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
     .dialog-message.error { color:#ff7b72; }
     .dialog-message:empty { display:none; }
+    #deleteThreadName { color:var(--text); overflow-wrap:anywhere; }
     #filePreviewDialog { width:min(780px,calc(100vw - 32px)); }
     #filePreviewBody { max-height:60dvh; overflow:auto; }
     #editMessageText { display:block; min-height:110px; width:100%; resize:vertical; }
@@ -626,7 +628,7 @@
     #versionMessages .item-text { padding:9px 13px; background:var(--input); border-radius:12px; }
     .version-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; }
     .version-controls form { margin-left:auto; }
-    button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+    button:focus-visible, summary:focus-visible, #confirmThreadDelete:focus { outline:2px solid var(--accent); outline-offset:2px; }
     .conversation-meta { min-width:0; overflow-wrap:anywhere; }
     #refreshHistoryBtn { margin-left:auto; flex:none; font-size:12px; padding:5px 9px; }
     #refreshHistoryBtn[hidden] { display:none; }
@@ -634,7 +636,7 @@
     .composer-banners {
       width:min(800px,100%); margin:0 auto 8px; display:flex; flex-direction:column; gap:6px;
     }
-    .composer-banners:not(:has(> :not(:empty))) { display:none; }
+    .composer-banners:not(:has(> :not([hidden]):not(:empty))) { display:none; }
     .status-banner {
       display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
       padding:8px 12px; border-radius:11px; border:1px solid var(--border); background:var(--panel);
@@ -649,6 +651,7 @@
     .status-banner-text { color:var(--text); opacity:.88; overflow-wrap:anywhere; }
     .status-banner-actions { display:flex; align-items:center; gap:6px; flex:none; }
     .status-banner button { font-size:11.5px; padding:3px 9px; min-height:26px; border-radius:7px; }
+    #loopReady[hidden] { display:none; }
     .status-banner-dismiss {
       width:24px; height:24px; min-height:24px !important; padding:0 !important;
       border-color:transparent !important; background:transparent !important; color:var(--muted);
@@ -661,8 +664,9 @@
     }
     .status-rate-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px; width:100%; }
     #loopDialog {
-      width:min(840px,calc(100vw - 32px)); height:min(82dvh,700px); max-height:calc(100dvh - 32px);
-      margin:min(5dvh,36px) auto auto; padding:0; overflow:hidden;
+      --loop-top-gap:min(5dvh,36px);
+      width:min(840px,calc(100vw - 32px)); height:calc(100dvh - 3 * var(--loop-top-gap)); max-height:none;
+      margin:var(--loop-top-gap) auto auto; padding:0; overflow:hidden;
     }
     #loopDialog[open] { display:flex; flex-direction:column; }
     #loopDialog [hidden] { display:none !important; }
@@ -685,6 +689,7 @@
       transition:border-color .15s ease, box-shadow .15s ease;
     }
     .loop-num-wrap:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px rgba(140,219,202,.16); }
+    .loop-num-wrap[hidden] { display:none; }
     .loop-num-wrap input[type="number"] {
       border:0 !important; background:transparent !important; box-shadow:none !important;
       height:100% !important; padding:0 10px !important; flex:1; min-width:0; border-radius:0 !important;
@@ -810,6 +815,12 @@
     #loopScenarioMeta { max-width:140px; overflow:hidden; text-overflow:ellipsis; }
     .loop-header-mode-label { font-size:13px; font-weight:550; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .loop-header-controls { display:flex; align-items:center; gap:8px; flex:none; margin-left:auto; }
+    @media (max-width:640px) {
+      .loop-header { flex-wrap:wrap; gap:8px; }
+      .loop-header-main { flex:1 1 100%; }
+      .loop-header-workflow select { min-width:0; }
+      #loopScenarioMeta { max-width:32%; }
+    }
     .loop-mode-btn {
       display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 11px; height:32px;
       font-size:12.5px; font-weight:550; line-height:1; white-space:nowrap; flex:none;
@@ -989,6 +1000,7 @@
       background:var(--panel); color:var(--text); overflow-wrap:anywhere;
     }
     .loop-file-list li.loop-file-empty { border-style:dashed; color:var(--muted); background:transparent; }
+    .loop-file-list li button { min-height:22px; padding:0 6px; margin-left:5px; }
     #loopPreview { display:flex; flex-direction:column; gap:8px; padding-top:8px; border-top:1px solid var(--border); }
     #loopPreview h4 { margin:4px 0 0; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
     #loopPreviewOpener {
@@ -1007,7 +1019,10 @@
     .loop-summary-bar strong { color:var(--text); font-weight:600; }
     .loop-footer-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
     .loop-footer-actions > button { white-space:nowrap; }
-    .loop-footer-actions .dialog-actions { margin:0 0 0 auto; }
+    .loop-footer-actions .dialog-actions { margin:0 0 0 auto; flex-wrap:wrap; }
+    #loopConfigPane .dialog-actions button { min-width:0; }
+    .loop-disarm { border-color:rgba(248,81,73,.55); background:rgba(248,81,73,.08); color:#ff7b72; }
+    .loop-disarm:hover:not(:disabled) { background:rgba(248,81,73,.16); }
     .loop-footer-actions button.primary { background:var(--accent); border-color:transparent; color:#102620; font-weight:650; white-space:nowrap; }
     .loop-footer-actions button.primary:hover:not(:disabled) { background:#acf0df; }
     #loopHistoryPane { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
@@ -1121,6 +1136,20 @@
     }
     .library-header h3 { margin:0 0 3px; font-size:16px; font-weight:650; }
     .library-header p { margin:0; font-size:12px; color:var(--muted); line-height:1.4; }
+    .library-header p:empty { display:none; }
+    .library-navigation { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+    .library-navigation button { border-radius:7px; padding:3px 9px; min-height:28px; font-size:12px; }
+    .library-navigation [aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:rgba(140,219,202,.08); }
+    .library-search {
+      width:100%; min-height:32px; margin:10px 0 0; padding:5px 9px;
+      background:var(--panel); border:1px solid var(--border); border-radius:7px; color:var(--text); font:inherit;
+    }
+    .library-search:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
+    .library-import { display:grid; gap:10px; padding:2px 0 8px; }
+    .library-import p { margin:0; color:var(--muted); font-size:13px; }
+    .library-links { display:flex; flex-wrap:wrap; gap:8px 14px; }
+    .library-links a { color:var(--accent); }
+    .library-import button { justify-self:start; }
     .library-toolbar {
       display:flex; align-items:center; justify-content:space-between; gap:10px;
       padding:8px 18px; border-bottom:1px solid var(--border); background:var(--panel); font-size:12px; color:var(--muted); flex:none;
@@ -1554,6 +1583,10 @@
       <div class="composer-wrap">
         <div id="turnActivity" class="turn-activity" role="status" hidden></div>
         <div class="composer-banners">
+          <div id="loopReady" class="status-banner" data-tone="running" hidden>
+            <div class="status-banner-main" role="status"><strong class="status-banner-text">Loop ready</strong><span>The next message will run as a Loop.</span></div>
+            <div class="status-banner-actions"><button id="loopReadyDisarm" type="button" class="loop-disarm">Turn off Loop</button></div>
+          </div>
           <div id="loopStatus" class="status-banner" role="status"></div>
           <div id="browserRateNotice" class="status-banner" data-tone="warn" role="status"></div>
         </div>
@@ -1595,6 +1628,17 @@
     <div class="dialog-actions">
       <button id="cancelThreadRename" type="button" class="ghost">Cancel</button>
       <button id="saveThreadName" type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="deleteThreadDialog" aria-labelledby="deleteThreadTitle" aria-describedby="deleteThreadDescription">
+  <h3 id="deleteThreadTitle">Remove chat from the sidebar?</h3>
+  <p id="deleteThreadDescription">Remove <strong id="deleteThreadName"></strong> from this WebUI.<span id="deleteLinkedThreadNote"> You can reopen the conversation in ChatGPT.</span></p>
+  <form id="deleteThreadForm">
+    <div id="deleteThreadStatus" class="dialog-message error" role="alert"></div>
+    <div class="dialog-actions">
+      <button id="cancelThreadDelete" type="button" class="ghost">Cancel</button>
+      <button id="confirmThreadDelete" type="submit" class="danger" autofocus>Remove chat</button>
     </div>
   </form>
 </dialog>
@@ -1646,12 +1690,6 @@
     <form id="loopForm" novalidate>
       <div id="loopEditor">
         <div class="loop-topbar">
-          <div id="loopScenarioPromptBar" data-run-setup class="loop-callout" hidden>
-            <span id="loopScenarioPromptInfo">This workflow includes a saved prompt template.</span>
-            <div class="loop-callout-actions">
-              <button id="loopApplyScenarioPrompt" type="button" class="ghost">Load template into composer</button>
-            </div>
-          </div>
           <div class="loop-step-tabs" role="tablist" aria-label="Loop configuration steps">
             <button id="loopTabBasics" type="button" role="tab" class="loop-step-tab" data-loop-tab="basics" aria-controls="loopPanelBasics" aria-selected="true">
               <span class="loop-step-num">1</span> Basics
@@ -1810,18 +1848,24 @@
             <div class="loop-card" data-run-setup>
               <div class="loop-card-head">
                 <div>
-                  <h4 class="loop-card-title">Starting prompt &amp; files</h4>
-                  <p class="loop-card-sub">Your initiating prompt comes from the composer. Selected files are attached on Turn 1 and carried into rolled-over chats.</p>
+                  <h4 class="loop-card-title">Workflow files</h4>
+                  <p class="loop-card-sub">Reusable files included when you save this workflow.</p>
                 </div>
                 <button id="loopLibrary" type="button" class="ghost" aria-haspopup="dialog">Choose from Library</button>
               </div>
               <div id="loopDetectedFilesBar" class="loop-callout" hidden>
                 <span id="loopDetectedFilesText"></span>
                 <div class="loop-callout-actions">
-                  <button id="loopOpenDetectedLibrary" type="button" class="ghost">Select from Library…</button>
+                  <button id="loopOpenDetectedLibrary" type="button" class="ghost">Choose workflow files</button>
                 </div>
               </div>
               <ul id="loopAttachmentList" class="loop-file-list"></ul>
+              <div class="loop-divider"></div>
+              <div>
+                <h4 class="loop-card-title">This run only</h4>
+                <p class="loop-card-sub">Files added in the composer apply to this Loop and its rollovers.</p>
+              </div>
+              <ul id="loopRunAttachmentList" class="loop-file-list"></ul>
               <p id="loopProjectAttachment" class="loop-field-help" hidden>The current project package will be resolved when the first turn starts.</p>
             </div>
           </section>
@@ -1918,6 +1962,24 @@
 
           <section id="loopPanelRollover" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabRollover" data-loop-panel="rollover" hidden>
             <div class="loop-card">
+              <div class="loop-field-group" data-number-mode>
+                <div class="loop-label-row">
+                  <label for="loopRolloverMax">Maximum new chats</label>
+                  <div class="loop-seg" role="group" aria-label="Maximum new chats">
+                    <button type="button" data-limit-mode="off" aria-pressed="false">Off</button>
+                    <button type="button" data-limit-mode="limit" aria-pressed="true">Limit</button>
+                    <button type="button" data-limit-mode="unlimited" aria-pressed="false">∞ Unlimited</button>
+                  </div>
+                </div>
+                <div class="loop-num-wrap">
+                  <input id="loopRolloverMax" type="number" min="1" max="5" value="1" required>
+                  <button type="button" class="loop-step-btn" data-step-input="loopRolloverMax" data-step="-1" aria-label="Decrease max new chats">−</button>
+                  <button type="button" class="loop-step-btn" data-step-input="loopRolloverMax" data-step="1" aria-label="Increase max new chats">+</button>
+                </div>
+                <span class="loop-field-help" data-limit-badge="limit">Applies to all rollover triggers.</span>
+                <span class="loop-field-help" data-limit-badge="unlimited" hidden>All rollover triggers can open new chats. Browser rate limits still apply.</span>
+                <span class="loop-field-help" data-limit-badge="off" hidden>Rollover is off. The Loop stops if a trigger requires a new chat.</span>
+              </div>
               <fieldset class="loop-field-group" data-run-fixed>
                 <label for="loopContextLimit">When ChatGPT reaches its conversation length limit</label>
                 <select id="loopContextLimit">
@@ -1925,10 +1987,20 @@
                   <option value="rollover">Continue automatically in a new chat</option>
                 </select>
               </fieldset>
-              <div class="loop-field-group">
-                <label for="loopMaxTurnsPerChat">Maximum completed turns per chat</label>
-                <input id="loopMaxTurnsPerChat" type="number" min="0" max="500" step="1" value="0" required>
-                <span class="loop-field-help">Open a fresh chat after this many Loop turns if work remains. Set to 0 to disable this trigger.</span>
+              <div class="loop-field-group" data-number-mode>
+                <div class="loop-label-row">
+                  <label for="loopMaxTurnsPerChat">Completed turns per chat</label>
+                  <div class="loop-seg" role="group" aria-label="Per-chat turn limit">
+                    <button type="button" data-limit-mode="limit" aria-pressed="false">Limit</button>
+                    <button type="button" data-limit-mode="unlimited" aria-pressed="true">∞ Unlimited</button>
+                  </div>
+                </div>
+                <div class="loop-num-wrap" hidden>
+                  <input id="loopMaxTurnsPerChat" type="number" min="1" max="500" value="25" required>
+                  <button type="button" class="loop-step-btn" data-step-input="loopMaxTurnsPerChat" data-step="-1" aria-label="Decrease turns per chat">−</button>
+                  <button type="button" class="loop-step-btn" data-step-input="loopMaxTurnsPerChat" data-step="1" aria-label="Increase turns per chat">+</button>
+                </div>
+                <span class="loop-field-help">Open a fresh chat when the turn limit is reached and work remains.</span>
               </div>
             </div>
 
@@ -1941,28 +2013,11 @@
                 <div class="loop-card-head">
                   <div>
                     <h4 class="loop-card-title">New chat settings</h4>
-                    <p class="loop-card-sub">Controls how many fresh chats can be opened and what message &amp; files start each one.</p>
+                    <p class="loop-card-sub">Choose the opening message and whether to carry a checkpoint.</p>
                   </div>
                 </div>
                 <div class="loop-grid">
-                  <div class="loop-field-group">
-                    <div class="loop-label-row">
-                      <label for="loopRolloverMax">Maximum new chats <span class="loop-tip-dot" data-tip="Maximum number of fresh chats Bridge may open automatically during this Loop run.">?</span></label>
-                      <input id="loopRolloverUnlimited" type="checkbox" hidden>
-                      <div class="loop-seg" role="group" aria-label="Rollover limit mode">
-                        <button id="loopRolloverBoundedBtn" type="button" aria-pressed="true">Limit</button>
-                        <button id="loopRolloverUnlimitedBtn" type="button" aria-pressed="false">∞ Unlimited</button>
-                      </div>
-                    </div>
-                    <div id="loopRolloverMaxWrap" class="loop-num-wrap">
-                      <input id="loopRolloverMax" type="number" min="0" max="5" required>
-                      <button type="button" class="loop-step-btn" data-step-input="loopRolloverMax" data-step="-1" aria-label="Decrease max new chats">−</button>
-                      <button type="button" class="loop-step-btn" data-step-input="loopRolloverMax" data-step="1" aria-label="Increase max new chats">+</button>
-                    </div>
-                    <div id="loopRolloverUnlimitedBadge" class="loop-unlimited-badge" hidden>∞ Unlimited rollovers <span>Rate budgets still apply</span></div>
-                    <span id="loopRolloverMaxHelp" class="loop-field-help">Upper limit on rollover tabs for this run (0–5).</span>
-                  </div>
-                  <fieldset class="loop-field-group" data-run-fixed>
+                  <fieldset class="loop-field-group loop-wide" data-run-fixed>
                     <div class="loop-label-row">
                       <label for="loopOpenerMode">Opening message</label>
                     </div>
@@ -1973,13 +2028,13 @@
                     <span class="loop-field-help">Sent as the first message in each rolled-over chat.</span>
                   </fieldset>
                   <div class="loop-field-group loop-wide" data-run-setup>
-                    <label for="loopRolloverCheckpoint">Carry latest checkpoint file</label>
-                    <select id="loopRolloverCheckpoint">
-                      <option value="none">No checkpoint file</option>
-                      <option value="optional">Attach latest match if available</option>
-                      <option value="required">Require latest match (stop rollover if missing)</option>
+                    <label for="loopRolloverCheckpoint">Checkpoint in the new chat</label>
+                    <select id="loopRolloverCheckpoint" aria-describedby="loopRolloverCheckpointHelp">
+                      <option value="none">Skip checkpoint</option>
+                      <option value="optional">Attach latest checkpoint (continue if missing)</option>
+                      <option value="required">Attach latest checkpoint (stop if missing)</option>
                     </select>
-                    <span class="loop-field-help">Starting attachments are always carried automatically; this adds the latest verified deliverable.</span>
+                    <span id="loopRolloverCheckpointHelp" class="loop-field-help"></span>
                   </div>
                   <div id="loopRolloverCheckpointWarn" data-run-setup class="loop-callout warn loop-wide" hidden>
                     <span>Checkpoints must be enabled to attach a checkpoint file on rollover.</span>
@@ -2096,10 +2151,11 @@
           <div id="loopLiveSummary" class="loop-summary-bar" aria-live="polite"></div>
           <div id="loopConfigStatus" class="dialog-message" role="status"></div>
           <div class="loop-footer-actions">
-            <button id="loopDisarm" data-run-setup type="button" class="ghost" hidden>Switch to ordinary send</button>
+            <button id="loopDisarm" class="loop-disarm" data-run-setup type="button" hidden>Turn off Loop</button>
             <div class="dialog-actions">
+              <button id="loopApplyScenarioPrompt" data-run-setup type="button" class="ghost" hidden>Load prompt</button>
               <button id="loopClose" type="button" class="ghost">Close</button>
-              <button id="loopSaveRun" type="submit" class="primary">Use for next message</button>
+              <button id="loopSaveRun" type="submit" class="primary">Use Loop</button>
             </div>
           </div>
         </div>
@@ -2112,7 +2168,7 @@
         <div class="loop-card-head">
           <div>
             <h4 class="loop-card-title">Save current setup as workflow</h4>
-            <p class="loop-card-sub">Saves your current limits, checkpoints, rollover, signals, and optional reusable prompt template.</p>
+            <p class="loop-card-sub">Saves your current settings, workflow files, and optional reusable prompt template.</p>
           </div>
         </div>
         <div class="loop-save-drawer-row">
@@ -2129,13 +2185,13 @@
           </div>
           <textarea id="loopScenarioPrompt" rows="3" maxlength="20000" placeholder="Optional reusable instructions, deliverable format, or checklist loaded when you pick this workflow."></textarea>
         </div>
-        <label class="loop-check-row">
-          <input id="loopSaveFiles" type="checkbox">
-          <span>
-            <span class="loop-check-title">Save composer files with this workflow</span>
-            <span class="loop-check-desc">Replaces this workflow's saved attachments with the files currently attached in the composer.</span>
-          </span>
-        </label>
+        <div class="loop-field-group">
+          <div class="loop-label-row">
+            <strong class="loop-card-title">Workflow files</strong>
+            <button id="loopManageFiles" type="button" class="ghost" aria-haspopup="dialog">Choose from Library</button>
+          </div>
+          <ul id="loopManageAttachmentList" class="loop-file-list"></ul>
+        </div>
       </div>
       <div class="loop-card">
         <div class="loop-card-head">
@@ -2177,6 +2233,12 @@
   <div class="library-header">
     <h3 id="libraryTitle">Choose attachments</h3>
     <p id="libraryScope"></p>
+    <div class="library-navigation" role="group" aria-label="Attachment source">
+      <button type="button" class="ghost" data-library-view="cached" aria-pressed="true">Cached files</button>
+      <button type="button" class="ghost" data-library-view="chat" aria-pressed="false">Current chat</button>
+      <button type="button" class="ghost" data-library-view="account" aria-pressed="false">ChatGPT Library</button>
+    </div>
+    <input id="librarySearch" class="library-search" type="search" aria-label="Search cached files" placeholder="Search by file or chat name" maxlength="256">
   </div>
   <div id="libraryToolbar" class="library-toolbar" hidden>
     <span id="librarySelectionCount">0 selected</span>
@@ -2190,8 +2252,17 @@
       <span class="library-spinner" aria-hidden="true"></span>
       <span id="libraryLoaderText">Loading files…</span>
     </div>
-    <div id="libraryList" class="library-list" role="listbox" aria-multiselectable="true" aria-label="Available attachments"></div>
-    <div id="libraryEmpty" class="loop-empty" hidden>No reusable files are available for this composer.</div>
+    <div id="libraryList" class="library-list" role="group" aria-label="Available attachments"></div>
+    <div id="libraryEmpty" class="loop-empty" hidden></div>
+    <div id="libraryImport" class="library-import" hidden>
+      <p>Find and download the file in ChatGPT, then import it here. Imported files are saved in Cached files for later use.</p>
+      <div class="library-links">
+        <a href="https://chatgpt.com/library" target="_blank" rel="noopener noreferrer">Open Library ↗</a>
+        <a href="https://chatgpt.com/space" target="_blank" rel="noopener noreferrer">Open Space ↗</a>
+      </div>
+      <input id="libraryImportInput" type="file" multiple hidden>
+      <button id="libraryImportButton" type="button" class="ghost">Import downloaded files</button>
+    </div>
   </div>
   <div class="library-footer">
     <div id="libraryStatus" class="dialog-message" role="status"></div>
@@ -2250,10 +2321,16 @@
               <button type="button" class="loop-step-btn" data-rate-step="rateWritePerMin" data-step="5" aria-label="Increase write per minute">+</button>
             </div>
           </div>
-          <div class="loop-field-group loop-wide">
-            <label for="rateMaxWaitMs">Max queue wait in ms (0–10000)</label>
+          <div class="loop-field-group loop-wide" data-number-mode>
+            <div class="loop-label-row">
+              <label for="rateMaxWaitMs">Max queue wait (ms)</label>
+              <div class="loop-seg" role="group" aria-label="Queue wait mode">
+                <button type="button" data-limit-mode="off" aria-pressed="false">No wait</button>
+                <button type="button" data-limit-mode="limit" aria-pressed="true">Limit</button>
+              </div>
+            </div>
             <div class="loop-num-wrap">
-              <input id="rateMaxWaitMs" type="number" min="0" max="10000" required>
+              <input id="rateMaxWaitMs" type="number" min="1" max="10000" value="4000" required>
               <button type="button" class="loop-step-btn" data-rate-step="rateMaxWaitMs" data-step="-500" aria-label="Decrease max queue wait">−</button>
               <button type="button" class="loop-step-btn" data-rate-step="rateMaxWaitMs" data-step="500" aria-label="Increase max queue wait">+</button>
             </div>
@@ -2326,12 +2403,14 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
 import { checkpointRecoveryHint, loopOwnsThread, loopSummary, setupLoopUi } from './loop-ui.js';
 import { loopPauseAction } from './loop-policy.js';
+import { setupNumberMode } from './number-mode.js';
 import katex from './vendor/katex.mjs';
 
 (() => {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const queueWaitLimit = setupNumberMode($('rateMaxWaitMs'));
   const terminalStatuses = new Set(['completed', 'completed_without_artifact', 'failed', 'interrupted', 'cancelled']);
   const selectedChatKey = 'bridge.codex.selectedChat';
   const draftStorageKey = (threadId = currentThreadId) => threadId ? `bridge.codex.promptDraft:${threadId}` : 'bridge.codex.promptDraft';
@@ -2578,7 +2657,7 @@ import katex from './vendor/katex.mjs';
     $('rateReadPerMin').value = status.read?.minute?.limit ?? 120;
     $('rateWritePerSec').value = status.write?.second?.limit ?? 2;
     $('rateWritePerMin').value = status.write?.minute?.limit ?? 30;
-    $('rateMaxWaitMs').value = status.maxWaitMs ?? 4000;
+    queueWaitLimit.set(status.maxWaitMs === 0 ? 'off' : 'limit', status.maxWaitMs || 4000);
     $('rateLimitsLive').textContent = browserRateBudgetText(status);
   }
 
@@ -2608,7 +2687,7 @@ import katex from './vendor/katex.mjs';
       fillRateLimitsForm(updated);
       $('browserRateBudgets').textContent = browserRateBudgetText(updated);
       st.textContent = doneText;
-      showToast(doneText);
+      toast(doneText);
     } catch (error) {
       st.textContent = /Unknown method/i.test(error.message)
         ? 'Restart the Bridge server once to enable live rate limit updates.'
@@ -3544,6 +3623,7 @@ import katex from './vendor/katex.mjs';
   let actionThread = null;
   let actionTrigger = null;
   let renamingThread = null;
+  let deletingThread = null;
   const threadActivityLabels = {
     running: 'Running', paused: 'Paused', failed: 'Failed', blocked: 'Blocked', limit: 'Turn limit reached', interrupted: 'Interrupted',
   };
@@ -3568,19 +3648,15 @@ import katex from './vendor/katex.mjs';
     $('renameThreadAction').focus({ preventScroll: true });
   }
 
-  async function deleteSidebarThread(thread) {
-    if (submittingTurn || !isOpen()) return;
-    const title = thread.title || thread.name || 'Untitled';
-    if (thread.sessionId && !window.confirm(`Remove “${title}” from the WebUI sidebar? The conversation remains available in ChatGPT.`)) return;
+  async function refreshAfterThreadRemoval(threadId) {
     try {
-      await rpc('thread/delete', { threadId: thread.id });
-      browserTabByThread.delete(thread.id);
-      if (currentThreadId === thread.id) {
+      browserTabByThread.delete(threadId);
+      if (currentThreadId === threadId) {
         loopUi.disarm();
         await selectConversation(null);
       }
-      draftAttachmentsByThread.delete(thread.id);
-      sessionStorage.removeItem(draftStorageKey(thread.id));
+      draftAttachmentsByThread.delete(threadId);
+      sessionStorage.removeItem(draftStorageKey(threadId));
       await loadThreads();
       toast('Chat removed from the sidebar');
     } catch (error) {
@@ -3661,8 +3737,51 @@ import katex from './vendor/katex.mjs';
   });
   $('deleteThreadAction').addEventListener('click', () => {
     const thread = actionThread;
+    const trigger = actionTrigger;
     threadActions.hidePopover();
-    if (thread) void deleteSidebarThread(thread);
+    if (!thread) return;
+    deletingThread = thread.id;
+    $('deleteThreadName').textContent = `“${thread.title || thread.name || 'Untitled'}”`;
+    $('deleteLinkedThreadNote').hidden = !thread.sessionId || thread.sessionId === 'new';
+    $('deleteThreadStatus').textContent = '';
+    trigger?.focus({ preventScroll: true });
+    $('deleteThreadDialog').showModal();
+  });
+  $('cancelThreadDelete').addEventListener('click', () => $('deleteThreadDialog').close());
+  $('deleteThreadDialog').addEventListener('cancel', event => {
+    if ($('confirmThreadDelete').disabled) event.preventDefault();
+  });
+  $('deleteThreadForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const dialog = $('deleteThreadDialog');
+    const confirm = $('confirmThreadDelete');
+    const cancel = $('cancelThreadDelete');
+    const status = $('deleteThreadStatus');
+    const threadId = deletingThread;
+    if (!dialog.open || !threadId || confirm.disabled) return;
+    if (submittingTurn || !isOpen()) {
+      status.textContent = submittingTurn ? 'Wait for the prompt to finish sending.' : 'Reconnect to the bridge and try again.';
+      return;
+    }
+    confirm.disabled = true;
+    confirm.textContent = 'Removing…';
+    cancel.disabled = true;
+    dialog.setAttribute('closedby', 'none');
+    status.textContent = '';
+    try {
+      await rpc('thread/delete', { threadId });
+      dialog.close();
+    } catch (error) {
+      status.textContent = error.message;
+      return;
+    } finally {
+      dialog.removeAttribute('closedby');
+      confirm.disabled = false;
+      confirm.textContent = 'Remove chat';
+      cancel.disabled = false;
+      if (dialog.open) confirm.focus();
+    }
+    await refreshAfterThreadRemoval(threadId);
   });
   $('renameThreadAction').addEventListener('click', () => {
     const thread = actionThread;
@@ -3915,24 +4034,24 @@ import katex from './vendor/katex.mjs';
     }
   }
 
+  async function uploadAttachment(file) {
+    const query = new URLSearchParams({ name: file.name, mime: file.type });
+    const response = await fetch(`/attachment/upload?${query}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.detail || result?.error || `Upload failed (HTTP ${response.status})`);
+    const record = result?.file;
+    if (!record?.id) throw new Error('Bridge did not return an attachment ID');
+    return { id: record.id, name: record.name || file.name, size: record.size ?? file.size, mime: record.mime || file.type };
+  }
+
   async function uploadSelectedFiles() {
     while (selectedFiles.length) {
       const file = selectedFiles[0];
       toast(`Uploading ${file.name}`);
-      const query = new URLSearchParams({ name: file.name, mime: file.type });
-      const response = await fetch(`/attachment/upload?${query}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(`${file.name}: ${result?.detail || result?.error || `Upload failed (HTTP ${response.status})`}`);
-      const record = result?.file;
-      if (!record?.id) throw new Error(`Bridge did not return an attachment ID for ${file.name}`);
-      uploadedFiles.push({
-        id: record.id,
-        name: record.name || file.name,
-        size: record.size ?? file.size,
-        mime: record.mime || file.type
-      });
+      try { uploadedFiles.push(await uploadAttachment(file)); }
+      catch (error) { throw new Error(`${file.name}: ${error.message}`, { cause: error }); }
       selectedFiles.shift();
     }
   }
@@ -4062,6 +4181,7 @@ import katex from './vendor/katex.mjs';
       if (loop) {
         params.rules = loop.rules;
         if (loop.scenarioId) params.scenarioId = loop.scenarioId;
+        if (loop.workflowFiles) params.workflowAttachments = loop.workflowFiles.map(file => file.id);
       }
       const method = loop ? 'loop/start' : 'turn/start';
       const signature = JSON.stringify([method, params]);
@@ -4083,6 +4203,10 @@ import katex from './vendor/katex.mjs';
       renderAttachments();
       if (loop) loopUi.disarm();
       currentThreadId = turn.threadId || params.threadId || currentThreadId;
+      if (loop && currentThreadId && currentThreadId !== selectedThreadId) {
+        sessionStorage.setItem(selectedChatKey, currentThreadId);
+        if (loop.scenarioId) loopUi.rememberWorkflow(currentThreadId, loop.scenarioId);
+      }
       if (sourceClientId) browserTabByThread.set(currentThreadId, sourceClientId);
       if (loop) {
         showLoop(result.loop);
@@ -5485,6 +5609,8 @@ import katex from './vendor/katex.mjs';
     const canSteer = active && !looping && currentTurn?.status === 'running' && currentTurn.activity?.submitted !== false;
     const pickerBusy = Boolean(intelligenceTab?.applying);
     const armed = Boolean(loopUi.activeArmed());
+    $('loopReady').hidden = !armed || active || looping;
+    $('loopReadyDisarm').disabled = submittingTurn;
     $('sendBtn').textContent = canSteer ? 'Steer' : armed ? 'Start Loop' : 'Send';
     $('loopConfigBtn').setAttribute('aria-pressed', String(armed || looping));
     $('loopConfigBtn').disabled = !isOpen() || submittingTurn || (active && !looping);
@@ -5606,10 +5732,7 @@ import katex from './vendor/katex.mjs';
       selectedFiles = [];
       renderAttachments();
     },
-    uploadAttachments: async () => {
-      try { await uploadSelectedFiles(); }
-      finally { renderAttachments(); }
-    },
+    uploadAttachment,
     onArmedChange: updateInterruptButton,
     navigate: (chat) => selectConversation(chat),
     createNewChat: createThread,
@@ -5623,6 +5746,7 @@ import katex from './vendor/katex.mjs';
   $('disconnectBtn').addEventListener('click', disconnect);
   $('sendBtn').addEventListener('click', startTurn);
   $('loopConfigBtn').addEventListener('click', () => void loopUi.open(currentLoop));
+  $('loopReadyDisarm').addEventListener('click', () => { loopUi.disarm(); $('prompt').focus(); });
   $('browserRateBudgetsBtn').addEventListener('click', () => void loadBrowserRateBudgets());
   $('openRateLimitsBtn').addEventListener('click', () => void openRateLimitsDialog());
   $('rateLimitsCancel').addEventListener('click', () => $('rateLimitsDialog').close());
@@ -5632,7 +5756,7 @@ import katex from './vendor/katex.mjs';
     void submitRateLimits({
       read: { perSecond: $('rateReadPerSec').valueAsNumber, perMinute: $('rateReadPerMin').valueAsNumber },
       write: { perSecond: $('rateWritePerSec').valueAsNumber, perMinute: $('rateWritePerMin').valueAsNumber },
-      maxWaitMs: $('rateMaxWaitMs').valueAsNumber,
+      maxWaitMs: queueWaitLimit.value,
     }, 'Rate limits saved and applied.');
   });
   for (const btn of $('rateLimitsDialog').querySelectorAll('[data-rate-step]')) {

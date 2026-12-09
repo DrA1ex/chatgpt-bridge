@@ -18,19 +18,31 @@ test('scenarios survive restarts, detach saved rules and guard duplicate names',
   const store = new PromptLoopStore(root);
   const first = await store.saveScenario({
     name: 'Project',
-    rules: { maxNoProgress: 10 },
+    rules: {
+      maxIterations: 47, maxErrors: 3, maxNoProgress: 10, maxMinutes: 0, contextLimitAction: 'rollover',
+      rollover: { maxTurnsPerChat: 12, max: 3, openerMode: 'template', template: 'Continue {{originalPrompt}}', checkpoint: 'required' },
+      checkpoint: { enabled: true, selector: 'glob', filename: '*.zip', every: 6, checkArchiveLimits: true },
+      signals: [{ name: 'Checkpoint', action: 'checkpoint', instruction: 'Signal once the ZIP is ready.' }],
+    },
+    savedAttachments: [{ id: 'file-input', name: 'input.txt', sha256: 'a'.repeat(64) }],
     promptTemplate: 'Follow the iterative research checklist and update the ZIP each turn.',
   });
+  const original = structuredClone(first);
   const second = await store.saveScenario({ name: 'Research' });
   first.rules.maxNoProgress = 100;
   await assert.rejects(() => store.saveScenario({ name: 'project' }), /already has this name/);
   const fresh = new PromptLoopStore(root);
   assert.deepEqual((await fresh.scenarios()).map(s => s.name), ['Project', 'Research']);
-  assert.equal((await fresh.scenarios())[0].rules.maxNoProgress, 10);
-  assert.equal((await fresh.scenarios())[0].promptTemplate, 'Follow the iterative research checklist and update the ZIP each turn.');
-  const updated = await fresh.saveScenario({ id: first.id, name: 'Project', rules: { maxNoProgress: 4 } });
-  assert.equal(updated.promptTemplate, 'Follow the iterative research checklist and update the ZIP each turn.');
-  assert.deepEqual(await fresh.deleteScenario(second.id), { deleted: true });
+  assert.deepEqual((await fresh.scenarios())[0], original);
+  const rules = { ...original.rules, maxIterations: 0, maxMinutes: 91, maxNoProgress: 4,
+    rollover: { ...original.rules.rollover, maxTurnsPerChat: 0, max: 0 } };
+  await fresh.saveScenario({ id: first.id, name: 'Project', rules });
+  const afterOverwrite = new PromptLoopStore(root);
+  assert.deepEqual((await afterOverwrite.scenarios()).find(s => s.id === first.id), { ...original, rules });
+  await afterOverwrite.saveScenario({ id: first.id, name: 'Project', promptTemplate: 'Updated template' });
+  assert.deepEqual((await new PromptLoopStore(root).scenarios()).find(s => s.id === first.id),
+    { ...original, rules, promptTemplate: 'Updated template' });
+  assert.deepEqual(await new PromptLoopStore(root).deleteScenario(second.id), { deleted: true });
   assert.deepEqual((await new PromptLoopStore(root).scenarios()).map(s => s.name), ['Project']);
 });
 
