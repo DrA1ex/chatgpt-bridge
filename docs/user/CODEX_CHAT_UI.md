@@ -26,7 +26,7 @@ The launcher reads `API_TOKEN` from `~/.bridge-data/.env` by default. Export `AP
 ## Send a message
 
 1. In the header, select the ChatGPT tab to control. Use **Auto** when one compatible tab is connected.
-2. To start fresh, choose **New chat** in the sidebar. Use **+ Tab** to open and connect a dedicated ChatGPT tab. If no tab is connected, Bridge opens one when you send the first message.
+2. To start fresh, choose **New chat** in the sidebar. Use **+ Tab** to connect a dedicated ChatGPT tab. When the destination is ambiguous, WebUI opens a chooser where you can select a tab or open one. WebUI remembers the chosen tab for each chat while the page is open.
 3. Use the model and reasoning effort selectors next to the composer to change the settings in the selected tab. WebUI also reflects changes made in ChatGPT.
 4. Drop local files onto the composer or click **Attach**. WebUI uploads files of up to 512 MiB each to Bridge over HTTP. Type your message and press **Enter** or click **Send**. Use **Shift+Enter** to add a line break.
 5. Follow the status above the composer, ChatGPT's visible Thinking and tool updates, and the streamed response in the conversation. Replies can include Markdown formatting, tables, code, links, equations, read-only task lists, and ChatGPT summary cards, including in history. For answers with web citations, verified links appear under **Sources** when available. Imported messages show those links inline. Generated files and images appear as artifact cards. Keep the source tab available until Bridge captures those artifacts.
@@ -35,7 +35,9 @@ Use **Preview** on a CSV or text artifact to inspect its contents in WebUI. **Do
 
 A tab opened by Bridge uses your browser's signed-in ChatGPT session and needs the configured extension. See [browser setup](BROWSER_EXTENSION.md#connect).
 
-If the last ChatGPT tab disconnects while the chat is idle, sending a message can open a tab again automatically. For a chat already connected to a conversation, Bridge opens that conversation.
+If the last ChatGPT tab disconnects, Bridge can open a tab again when you send a new message. For an existing chat, the chooser can open its ChatGPT conversation directly.
+
+Use the **×** beside a chat to remove it from the WebUI sidebar. This archives the local chat. You can still open the conversation in ChatGPT.
 
 ## Steer a running answer
 
@@ -93,6 +95,6 @@ Use the attachment picker for uploaded Bridge files, recorded packages for the c
 
 ### Recover a message
 
-For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery of an ordinary prompt was uncertain, verify the conversation before confirming the retry. A Loop turn can be retried only when Bridge can prove that its send did not start. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
+For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery of an ordinary prompt was uncertain, verify the conversation before confirming the retry. If a Loop stopped because it needed a tab, **Continue Loop** lets you choose one and starts a fresh Loop in the same sidebar chat with the saved prompt, rules, and attachments. This action is available when Bridge has proof the prompt never reached ChatGPT. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
 
 See [troubleshooting](TROUBLESHOOTING.md) for connection and artifact problems, or the [JSON-RPC reference](../developer/APP_SERVER.md) if you are integrating a client.

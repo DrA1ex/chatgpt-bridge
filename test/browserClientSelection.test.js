@@ -181,6 +181,18 @@ test('a new turn on an existing conversation waits for a verified stale lease re
   }
 });
 
+test('ambiguous browser selection proves the prompt was never dispatched', async () => {
+  const hub = new ClientSelectionHub([
+    { id: 'tab-a', ready: true, url: 'https://chatgpt.com/' },
+    { id: 'tab-b', ready: true, url: 'https://chatgpt.com/' },
+  ]);
+  const bridge = new BrowserBridge(hub, null, null, { autoOpenTab: false });
+  await assert.rejects(bridge.sendRequest({ message: 'Do not guess a tab' }), {
+    code: 'CLIENT_SELECTION_REQUIRED', delivery: 'proved_not_started',
+  });
+  assert.equal(hub.sent.length, 0);
+});
+
 test('prompt target prefers an idle tab already on the requested session', async () => {
   const hub = new ClientSelectionHub([
     { id: 'client-a', ready: true, url: 'https://chatgpt.com/c/session-a', session: { id: 'session-a' }, activeRequest: null },

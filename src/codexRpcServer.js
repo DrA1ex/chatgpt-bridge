@@ -9,6 +9,7 @@ import { createPromptLoopRpc } from './turn/promptLoopRpc.js';
 import { loopPrompt } from './turn/promptLoopRules.js';
 import { canResolveUnsent } from './turn/conversationHistoryView.js';
 import { AsyncMutex } from './mutex.js';
+import { isConcreteChatSessionId } from './browserLaunch.js';
 
 function getClientIp(req) { return req.socket?.remoteAddress || ''; }
 function isLocalAddress(address) { return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) || address.endsWith(':127.0.0.1'); }
@@ -176,10 +177,7 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/archive': return this.#threadArchive(params, true);
       case 'thread/delete': return this.#threadArchive(params, true);
       case 'turn/start': return this.#turnStart(params);
-      case 'loop/start': return this.#turnStarts.runExclusive(() => {
-        if (this.existingChats.isBranchChanging(params.threadId)) throw new Error('Wait for ChatGPT to finish changing the conversation');
-        return this.promptLoops.start(params);
-      });
+      case 'loop/start': return this.#loopStart(params);
       case 'turn/get': return this.#turnGet(params);
       case 'turn/list': return { turns: (await this.turnManager.listTurns(params)).map(turn => this.#withTurnActivity(turn)) };
       case 'turn/interrupt': return this.#turnInterrupt(params);
@@ -301,6 +299,7 @@ export class CodexRpcServer extends EventEmitter {
         throw new Error('ChatGPT may already have accepted this prompt. Confirm before retrying.');
       }
       let next = null;
+      let loop = null;
       if (retry) {
         if (turns.some(item => !['completed', 'completed_without_artifact', 'failed', 'cancelled', 'interrupted'].includes(item.status))) {
           throw new Error('Wait for the current turn to finish before retrying');
@@ -308,8 +307,10 @@ export class CodexRpcServer extends EventEmitter {
         const { metadata = {}, ...input } = turn.input || {};
         const { promptLoopId, promptLoopIteration, promptLoopMarker, promptLoopTask, promptLoopSignals, ...rest } = metadata;
         const sourceClientId = params.sourceClientId || input.sourceClientId;
-        if (promptLoopId && (!sourceClientId || !thread.sessionId)) throw new Error('Connect the original ChatGPT conversation before retrying a Loop message');
-        const loopBinding = promptLoopId ? { sourceClientId, sessionId: thread.sessionId } : undefined;
+        const retryLoop = user.delivery.loop === true;
+        if (promptLoopId && (!sourceClientId || (!retryLoop && !thread.sessionId))) {
+          throw new Error('Choose a ChatGPT tab before retrying this Loop message');
+        }
         let message = input.message || '';
         if (promptLoopId && promptLoopTask) {
           message = promptLoopTask;
@@ -321,21 +322,33 @@ export class CodexRpcServer extends EventEmitter {
             if (loopPrompt(original, marker, promptLoopIteration) === message || !promptLoopMarker) message = original;
           }
         }
-        const result = await this.#turnStart({
+        const retryInput = {
           ...input, message, input: message === input.message ? input.input : message,
           threadId: thread.id, sessionId: thread.sessionId || '',
           sessionPolicy: thread.sessionId ? 'reuse' : input.sessionPolicy, newSession: !thread.sessionId && input.sessionPolicy === 'new_per_turn',
           sourceClientId,
           metadata: { ...rest, retriedTurnId: turn.id },
           idempotencyKey: `history-retry:${turn.id}`,
-        }, { loopBinding });
+        };
+        let result;
+        if (retryLoop) {
+          const previous = this.promptLoops.list(thread.id).find(run => run.id === promptLoopId && run.turnId === turn.id);
+          if (!previous || previous.currentThreadId !== thread.id || previous.status !== 'failed') {
+            throw new Error('This Loop attempt is no longer available for retry.');
+          }
+          result = await this.#loopStart({ ...retryInput, sessionPolicy: undefined, autoOpenTab: false, rules: previous.policy });
+          loop = result.loop;
+        } else {
+          const loopBinding = promptLoopId ? { sourceClientId, sessionId: thread.sessionId } : undefined;
+          result = await this.#turnStart(retryInput, { loopBinding });
+        }
         next = result.turn;
       }
       // Hide the local attempt from the transcript only. Keep the turn,
       // events and artifacts for diagnostics; never mutate ChatGPT history.
       const stored = await this.metadataStore.getItem(user.id);
       if (stored) await this.metadataStore.updateItem(user.id, { content: { ...stored.content, historyDismissed: true } });
-      return { dismissed: true, ...(next ? { turn: next } : {}) };
+      return { dismissed: true, ...(next ? { turn: next } : {}), ...(loop ? { loop } : {}) };
     });
   }
 
@@ -383,10 +396,25 @@ export class CodexRpcServer extends EventEmitter {
       const id = params.threadId || params.id;
       if (!id) throw new Error('No threadId provided');
       if (this.promptLoops.get(id)?.status === 'running') throw new Error('Stop the active prompt loop before archiving');
+      for (const status of ['running', 'queued']) {
+        const turns = await this.turnManager.listTurns({ threadId: id, status });
+        if (turns.some(turn => this.turnManager.isTurnActive?.(turn.id))) {
+          throw new Error('Wait for the current turn to finish before removing this chat.');
+        }
+      }
       const thread = await this.metadataStore.updateThread(id, { archived });
       if (!thread) throw new Error(`Thread not found: ${id}`);
       this.broadcast('thread/updated', { thread });
       return { thread };
+    });
+  }
+
+  async #loopStart(params) {
+    return this.#turnStarts.runExclusive(() => {
+      if (this.existingChats.isBranchChanging(params.threadId || params.thread_id)) {
+        throw new Error('Wait for ChatGPT to finish changing the conversation');
+      }
+      return this.promptLoops.start(params);
     });
   }
 
@@ -422,10 +450,13 @@ export class CodexRpcServer extends EventEmitter {
   }
 
   async #openBrowserTab(params) {
+    const sessionId = String(params.sessionId || '').trim();
+    if (sessionId && !isConcreteChatSessionId(sessionId)) throw new Error('Invalid ChatGPT conversation ID');
     const opened = await this.bridge.openBrowserTab({
       sourceClientId: String(params.sourceClientId || '').trim(),
       allowSystemFallback: true,
       active: params.active === true,
+      ...(sessionId ? { url: `https://chatgpt.com/c/${encodeURIComponent(sessionId)}` } : {}),
     });
     return { sourceClientId: opened.client.id, browserTabId: opened.tabId ?? opened.client.browserTabId ?? null };
   }

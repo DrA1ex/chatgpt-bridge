@@ -143,6 +143,9 @@ export class LoopCheckpoints {
       } finally { await opened.close(); }
     } catch (error) {
       signal?.throwIfAborted();
+      const structuralFailure = error.message.startsWith('ZIP_VALIDATION_FAILED: ');
+      if (structuralFailure) return { state: 'invalid', file: selected, code: 'ZIP_VALIDATION_FAILED',
+        message: `Invalid ZIP structure: ${error.message.slice('ZIP_VALIDATION_FAILED: '.length)}` };
       return { state: 'invalid', message: error.message, file: selected, code: error.code,
         ...(error.extra?.rateLimit ? { rateLimit: error.extra.rateLimit } : {}) };
     }

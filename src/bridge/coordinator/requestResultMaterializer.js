@@ -208,8 +208,9 @@ export class RequestResultMaterializer {
     }
     const localDispatchDenied = terminal.evidence?.promptDispatchDenied === true && rateLimit?.source === 'bridge';
     const physicalNonDelivery = terminal.evidence?.safeToRetryAsNewRequest === true && terminal.evidence?.effectType === 'prompt.submit';
+    const targetSelectionRejected = terminal.evidence?.code === 'CLIENT_SELECTION_REQUIRED';
     if (canonicalState.submission !== SubmissionState.SUBMITTED && !state.promptPayload?.responseRetry
-      && (localDispatchDenied || physicalNonDelivery)) {
+      && (localDispatchDenied || physicalNonDelivery || targetSelectionRejected)) {
       error.delivery = 'proved_not_started';
     }
     if (code === RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT) {

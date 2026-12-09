@@ -102,6 +102,7 @@ export class TurnManager extends EventEmitter {
     }
     const thread = await this.metadataStore.getThread(threadId);
     if (!thread) throw new Error(`Thread not found: ${threadId}`);
+    if (thread.archived) throw new Error('This chat has been removed from the sidebar.');
 
     if (thread.metadata?.importedChat && (input.newSession || ['new_per_turn', 'new'].includes(input.sessionPolicy)
       || (input.sessionId && input.sessionId !== thread.sessionId) || (input.conversationId && input.conversationId !== thread.sessionId))) {

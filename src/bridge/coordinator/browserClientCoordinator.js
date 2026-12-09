@@ -14,12 +14,13 @@ import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
 
 function assertLoopTarget(client, binding) {
   if (!binding) return;
+  const unavailable = message => binding.launchToken ? new Error(message) : makeClientSelectionError(message);
   if (!client?.ready || client.id !== binding.sourceClientId || client.quarantined
     || client.compatible === false || client.compatibility?.compatible === false) {
-    throw new Error('The exact Loop tab is unavailable');
+    throw unavailable('The exact Loop tab is unavailable');
   }
   if (binding.sessionId && !clientMatchesSession(client, binding.sessionId)) {
-    throw new Error('The Loop source tab changed conversations');
+    throw unavailable('The Loop source tab changed conversations');
   }
   if (binding.launchToken) {
     const token = client.launchToken || browserLaunchMetadataFromUrl(client.url).launchToken;
@@ -248,7 +249,10 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
   const autoOpenEnabled = this.autoOpenPromptEnabled(chatOptions, options);
   const sessionClients = desiredSessionId ? clients.filter((client) => clientMatchesSession(client, desiredSessionId)) : [];
   const explicitClient = explicitClientId ? clients.find((client) => client.id === explicitClientId) : null;
-  if (explicitClientId && !explicitClient) throw new Error(`Browser extension client not found or not ready: ${explicitClientId}`);
+  if (explicitClientId && !explicitClient) {
+    const message = `Browser extension client not found or not ready: ${explicitClientId}`;
+    throw options.loopBinding && !options.loopBinding.launchToken ? makeClientSelectionError(message) : new Error(message);
+  }
   assertLoopTarget(explicitClient, options.loopBinding);
 
   const releaseTargets = explicitClient ? [explicitClient] : desiredSessionId ? sessionClients : clients;

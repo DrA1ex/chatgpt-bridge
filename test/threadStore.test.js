@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { MetadataStore } from '../src/metadataStore.js';
+import { FileStore } from '../src/fileStore.js';
 import { TurnManager } from '../src/turnManager.js';
 import { CodexRpcServer } from '../src/codexRpcServer.js';
 import { RequestTerminalCode } from '../src/bridge/state/requestEvents.js';
@@ -1053,6 +1054,81 @@ test('unsent local prompts remain red candidates until dismissed or explicitly r
   assert.match((await call('thread/history/retry', { threadId, turnId: next.id, confirmUncertain: true })).error.message, /no longer/);
 });
 
+
+test('a Loop that could not select a tab retries in the same local chat with saved files and rules', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-selection-retry-'));
+  const metadataStore = new MetadataStore(dir);
+  const fileStore = new FileStore(dir);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const sent = [];
+  const bridge = {
+    ...fakeBridge(),
+    async sendRequest(request) {
+      sent.push(request);
+      if (!request.sourceClientId) throw Object.assign(new Error('Multiple idle tabs. Use /tab list.'), { code: 'CLIENT_SELECTION_REQUIRED' });
+      return { answer: request.message.match(/BRIDGEDONE-[a-f0-9]+/)[0], session: { id: 'continued-chat' }, sourceClientId: 'chosen-tab' };
+    },
+  };
+  const manager = new TurnManager({ bridge, metadataStore, resultResolver: {
+    async resolve(_expected, response) { return { type: 'text', text: response.answer }; },
+  } });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  const threadId = (await call('thread/create', {})).result.thread.id;
+  const file = await fileStore.putUpload({ name: 'checkpoint.zip', content: 'checkpoint fixture' });
+  const first = (await call('loop/start', { threadId, message: 'Continue the work', attachments: [file.id],
+    rules: { maxIterations: 20, maxErrors: 3, rollover: { maxTurnsPerChat: 4 } } })).result;
+  const awaitLoop = async status => {
+    for (let attempt = 0; attempt < 75; attempt++) {
+      const { result } = await call('loop/get', { threadId });
+      if (result.loop?.status === status) return result.loop;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail(`Loop did not reach ${status}`);
+  };
+  assert.equal((await awaitLoop('failed')).decision.errorCode, 'CLIENT_SELECTION_REQUIRED');
+  assert.equal(sent.length, 1, 'repeating without an explicit tab cannot resolve the failure');
+  assert.equal((await manager.getTurn(first.turn.id)).error.delivery, undefined, 'legacy record has no delivery field');
+  const detail = await call('thread/get', { threadId, includeItems: true, view: 'chat' });
+  assert.deepEqual(detail.result.items[0].delivery, {
+    state: 'not_sent', sourceMessageId: '', reason: 'Multiple idle tabs. Use /tab list.', code: 'CLIENT_SELECTION_REQUIRED', loop: true,
+  });
+  const retry = params => call('thread/history/retry', { threadId, turnId: first.turn.id, ...params });
+  assert.match((await retry()).error.message, /Choose a ChatGPT tab/);
+  const { result, error } = await retry({ sourceClientId: 'chosen-tab' });
+  assert.equal(error, undefined);
+  assert.equal(result.turn.threadId, threadId);
+  assert.notEqual(result.loop.id, first.loop.id);
+  assert.deepEqual(result.loop.policy, first.loop.policy);
+  assert.equal((await awaitLoop('completed')).sessionId, 'continued-chat');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].sourceClientId, 'chosen-tab');
+  assert.match(sent[1].message, /^Continue the work\n\n\[Completion protocol\]/);
+  assert.deepEqual(sent[1].attachments, first.loop.attachments.map(attachment => attachment.id));
+  assert.equal((await call('thread/list', {})).result.threads.length, 1);
+});
+
+test('removing a local chat archives it and prevents new turns while keeping its history', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-remove-chat-'));
+  const metadataStore = new MetadataStore(dir);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const bridge = fakeBridge();
+  const manager = new TurnManager({ bridge, metadataStore });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  const { result: { thread } } = await call('thread/create', { title: 'Unused chat' });
+  const { result } = await call('thread/delete', { threadId: thread.id });
+  assert.equal(result.thread.archived, true);
+  assert.deepEqual((await call('thread/list', {})).result.threads, []);
+  assert.equal((await call('thread/list', { includeArchived: true })).result.threads[0].id, thread.id);
+  assert.match((await call('turn/start', { threadId: thread.id, message: 'Hello' })).error.message, /removed from the sidebar/);
+});
 
 test('historical artifact reconciliation never scans a busy or explicitly different browser tab', async () => {
   const thread = { id: 'thread', sessionId: 'session' };

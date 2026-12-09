@@ -73,7 +73,9 @@ export function loopSummary(loop) {
   else if (Number.isInteger(pending?.createdBrowserTabId)) rollover = 'Replacement tab created, connection unconfirmed';
   else if (pending) rollover = 'Replacement tab creation unconfirmed';
   const turnText = loop.maxIterations > 0 ? `Turn ${loop.iteration} of ${loop.maxIterations}` : `Turn ${loop.iteration} (unlimited)`;
-  return [detail, turnText, loop.decision?.rule, loop.reason, rollover, pending?.openError]
+  const needsTab = loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED';
+  return [detail, turnText, needsTab ? '' : loop.decision?.rule,
+    needsTab ? 'Choose a ChatGPT tab to continue this Loop.' : loop.reason, rollover, pending?.openError]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }
 
@@ -82,7 +84,19 @@ export function checkpointSummary(result) {
   const state = { none: 'No match', ambiguous: 'Ambiguous', matched: 'Matched', invalid: 'Verification failed' }[result.state] || result.state;
   const names = result.file ? [fileDescription(result.file)] : (result.candidates || []).map(candidate => candidate.name);
   const message = result.rateLimit ? browserRateNoticeText(result.rateLimit) : result.message;
-  return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, message].filter(Boolean).join('\n');
+  return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, message, checkpointRecoveryHint(result)].filter(Boolean).join('\n');
+}
+
+export function checkpointRecoveryHint(result) {
+  if (!result) return '';
+  if (/ZIP_VALIDATION_FAILED: invalid entry count \d+/i.test(result.message || '')) {
+    return 'An earlier Bridge version rejected this ZIP by entry count. Try again on the current version with “Enforce ZIP limits for checkpoints” off.';
+  }
+  if (['ZIP_ENTRY_LIMIT_EXCEEDED', 'ZIP_UNCOMPRESSED_LIMIT_EXCEEDED'].includes(result.code)) {
+    return 'For a handoff, you can turn off “Enforce ZIP limits for checkpoints” or supply a smaller archive.';
+  }
+  if (result.code === 'ZIP_VALIDATION_FAILED') return 'Supply a valid ZIP checkpoint to continue.';
+  return '';
 }
 
 function formatBytes(bytes) {
@@ -109,7 +123,7 @@ function listFiles(host, files, noFilesText) {
   host.replaceChildren(...(files.length ? files.map(file => element('li', fileDescription(file))) : [element('li', noFilesText, 'loop-file-empty')]));
 }
 
-export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachments, onArmedChange, navigate, createNewChat, notify, stop }) {
+export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachments, onArmedChange, navigate, createNewChat, retryLoop, notify, stop }) {
   const $ = id => globalThis.document.getElementById(id);
   const dialog = $('loopDialog');
   const form = $('loopForm');
@@ -122,7 +136,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
 
   let scenarios = [];
   let detectedChatFiles = [];
-  let armed = null;
+  const armedByThread = new Map();
   let current = null;
   let activeView = 'config';
   let activeTab = 'basics';
@@ -169,11 +183,12 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   }
 
   function activeArmed() {
-    return armed?.threadId === getContext().threadId ? armed : null;
+    return armedByThread.get(getContext().threadId) || null;
   }
 
   function arm(selection) {
-    armed = selection;
+    if (selection) armedByThread.set(selection.threadId, selection);
+    else armedByThread.delete(getContext().threadId);
     onArmedChange();
   }
 
@@ -588,15 +603,17 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     if (!loop?.policy || !createNewChat) return;
     try {
       if (dialog.open) dialog.close();
-      await createNewChat();
+      if (!(await createNewChat())) return;
       const { files, skippedCheckpoint } = planResumeFiles(loop);
       if (replaceAttachments) replaceAttachments(files);
       else for (const file of files) addAttachment?.(file);
       setPrompt?.(buildResumeOpener(loop));
       arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy });
+      const latest = loop.checkpoints?.at(-1);
       notify?.(skippedCheckpoint
-        ? 'Ready to continue in a new chat (latest checkpoint skipped due to a filename conflict) — review and press Send.'
-        : 'Ready to continue in a new chat with starting files and latest checkpoint — review and press Send.');
+        ? 'The checkpoint shares a name with a different starting file. Review the attachments before starting the Loop.'
+        : latest?.id ? 'Checkpoint attached. Review the prompt and press Start Loop.'
+          : 'Review the prompt, add any checkpoint you want to carry over, and press Start Loop.');
     } catch (error) {
       notify?.(error.message, true);
     }
@@ -653,7 +670,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
         const lastChat = loop.chats?.at(-1);
-        if (lastChat && navigate) {
+        if (loop.status === 'failed' && loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED' && retryLoop) {
+          actionsRow.append(button('Continue Loop', () => { dialog.close(); void retryLoop(loop); }));
+        } else if (lastChat && navigate) {
           const btn = button('Resume in last chat', async () => {
             try {
               dialog.close();
@@ -737,6 +756,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   }
 
   function decisionDescription(entry) {
+    if (entry.errorCode === 'CLIENT_SELECTION_REQUIRED') return 'Browser tab required · Choose a ChatGPT tab to continue this Loop.';
     return [entry.rule, actions[entry.action] || entry.action, entry.reason, entry.errorCode].filter(Boolean).join(' · ');
   }
 

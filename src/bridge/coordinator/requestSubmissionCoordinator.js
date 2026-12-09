@@ -371,7 +371,8 @@ export class RequestSubmissionCoordinator {
               const latest = Array.from(this.hub.clients || []).find(client => client.id === targetId);
               if (!latest || latest.url !== url || latest.contentEpoch !== contentEpoch
                 || !this.browserClients.isPromptClientIdle(latest, state.requestId)) {
-                throw Object.assign(new Error('Selected browser source changed before prompt dispatch'), { code: 'BROWSER_PROMPT_SOURCE_CHANGED' });
+                const code = options.loopBinding && !options.loopBinding.launchToken ? 'CLIENT_SELECTION_REQUIRED' : 'BROWSER_PROMPT_SOURCE_CHANGED';
+                throw Object.assign(new Error('Selected browser source changed before prompt dispatch'), { code });
               }
             };
             const dispatch = () => this.#dispatchInitialPrompt(state, target, promptPayload, { ...options, request: requestIdentity });

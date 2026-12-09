@@ -38,9 +38,13 @@ export async function annotateLocalDelivery(items, turns, readEvents) {
     }
     if (!FAILED.has(turn.status)) continue;
     const { key, accepted } = submittedUserTurn(await readEvents(turn.id));
-    const state = accepted ? 'confirmed' : (!turn.startedAt || turn.error?.delivery === 'proved_not_started') ? 'not_sent' : 'unconfirmed';
+    // Older Bridge versions stored this pre-dispatch selection rejection without a delivery field.
+    const selectionRequired = turn.error?.code === 'CLIENT_SELECTION_REQUIRED';
+    const state = accepted ? 'confirmed'
+      : (!turn.startedAt || selectionRequired || turn.error?.delivery === 'proved_not_started') ? 'not_sent' : 'unconfirmed';
     const retryBlocked = state === 'unconfirmed' && Boolean(turn.input?.metadata?.promptLoopId);
     annotations.set(user.id, { state, sourceMessageId: key, reason: turn.error?.message || turn.status,
+      ...(selectionRequired && state === 'not_sent' ? { code: turn.error.code, ...(turn.input?.metadata?.promptLoopId ? { loop: true } : {}) } : {}),
       ...(retryBlocked ? { retryBlocked } : {}) });
   }
   return items.map(item => {

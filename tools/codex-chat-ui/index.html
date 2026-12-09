@@ -1233,6 +1233,9 @@
     .chat-sidebar .thread-row:hover { background:var(--panel); }
     .chat-sidebar .thread-row.active { background:#20302f; border-color:#344b47; color:#d5f3ed; }
     .chat-sidebar .thread-row:focus-visible { outline-offset:-2px; }
+    .thread-entry { display:grid; grid-template-columns:minmax(0,1fr) 32px; align-items:center; gap:3px; }
+    .thread-remove { min-height:32px; padding:0; color:var(--muted); font-size:17px; }
+    .thread-remove:hover:not(:disabled) { color:var(--bad); }
     .sidebar-bottom {
       flex:0 1 auto; max-height:58%; min-height:0; overflow-y:auto; padding-top:8px; border-top:1px solid var(--border);
       scrollbar-width:thin; scrollbar-color:#3a424c transparent;
@@ -1382,6 +1385,14 @@
       .composer-tools .spacer { min-width:0; }
     }
 
+    select:not([multiple]):is(:not([size]), [size="1"]) {
+      appearance:none; padding-inline-end:28px;
+      background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),
+        linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+      background-position:right 15px center,right 10px center;
+      background-size:5px 5px;
+      background-repeat:no-repeat;
+    }
   </style>
 </head>
 <body>
@@ -1542,6 +1553,18 @@
 </div>
 <div id="browserClientHint" class="hint" style="display:none"></div>
 <div id="toast" class="toast" role="status"></div>
+<dialog id="promptTabDialog" aria-labelledby="promptTabTitle" aria-describedby="promptTabStatus">
+  <h3 id="promptTabTitle">Choose a ChatGPT tab</h3>
+  <p id="promptTabStatus"></p>
+  <form id="promptTabForm">
+    <select id="promptTabChoice" aria-label="ChatGPT tab"></select>
+    <div class="dialog-actions">
+      <button id="cancelPromptTab" type="button" class="ghost">Cancel</button>
+      <button id="openPromptTab" type="button" class="ghost">Open new tab</button>
+      <button id="confirmPromptTab" type="submit" class="primary">Continue</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="attachThreadDialog" aria-labelledby="attachTitle" aria-describedby="attachDescription">
   <h3 id="attachTitle">Connect existing chat</h3>
   <p id="attachDescription">Choose a conversation from the selected ChatGPT tab. History is read without interrupting generation; an idle tab may be opened to the conversation if needed.</p>
@@ -2244,7 +2267,7 @@ import {
 } from './ui-core.js';
 import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
-import { loopOwnsThread, loopSummary, setupLoopUi } from './loop-ui.js';
+import { checkpointRecoveryHint, loopOwnsThread, loopSummary, setupLoopUi } from './loop-ui.js';
 import katex from './vendor/katex.mjs';
 
 (() => {
@@ -2252,7 +2275,7 @@ import katex from './vendor/katex.mjs';
 
   const $ = (id) => document.getElementById(id);
   const terminalStatuses = new Set(['completed', 'completed_without_artifact', 'failed', 'interrupted', 'cancelled']);
-  const draftStorageKey = 'bridge.codex.promptDraft';
+  const draftStorageKey = (threadId = currentThreadId) => threadId ? `bridge.codex.promptDraft:${threadId}` : 'bridge.codex.promptDraft';
 
   let ws = null;
   let nextId = 1;
@@ -2314,7 +2337,11 @@ import katex from './vendor/katex.mjs';
       main.append(badge, turnPill);
 
       const allParts = loopSummary(currentLoop).split(' · ').filter(Boolean);
-      const detailText = (currentLoop.status === 'running' ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2)).filter(Boolean).join(' · ');
+      const detail = currentLoop.status === 'running' ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2);
+      if (currentLoop.status === 'blocked') {
+        detail.push(checkpointRecoveryHint(currentLoop.checkpointStatus || { message: currentLoop.reason }));
+      }
+      const detailText = detail.filter(Boolean).join(' · ');
       if (detailText) {
         const text = document.createElement('span');
         text.className = 'status-banner-text';
@@ -2334,7 +2361,15 @@ import katex from './vendor/katex.mjs';
         follow.addEventListener('click', () => void selectConversation(chat));
         actions.append(follow);
       }
-      if (currentLoop.status !== 'running' && currentLoop.policy && ['blocked', 'limit'].includes(currentLoop.status)) {
+      if (currentLoop.status === 'failed' && currentLoop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED') {
+        const resume = document.createElement('button');
+        resume.type = 'button';
+        resume.className = 'ghost loop-btn-accent';
+        resume.textContent = 'Continue Loop';
+        resume.addEventListener('click', () => void retryLoopInPlace(currentLoop));
+        actions.append(resume);
+      }
+      if (currentLoop.policy && ['blocked', 'limit', 'failed', 'interrupted'].includes(currentLoop.status)) {
         const rolloverBtn = document.createElement('button');
         rolloverBtn.className = 'ghost loop-btn-accent';
         rolloverBtn.type = 'button';
@@ -2364,11 +2399,11 @@ import katex from './vendor/katex.mjs';
     updateInterruptButton();
   }
 
-  let loopStatusInFlight = false;
+  const loopStatusRequests = new Map();
   async function loadLoopStatus(threadId = currentThreadId, { followTurn = false } = {}) {
-    if (!threadId || !isOpen() || loopStatusInFlight) return;
     const revision = loopStatusRevision;
-    loopStatusInFlight = true;
+    if (!threadId || !isOpen() || loopStatusRequests.get(threadId) === revision) return;
+    loopStatusRequests.set(threadId, revision);
     try {
       const result = await rpc('loop/get', { threadId });
       if (currentThreadId !== threadId || revision !== loopStatusRevision) return;
@@ -2378,7 +2413,9 @@ import katex from './vendor/katex.mjs';
         await loadThreadConversation({ id: threadId }, { quiet: true });
       }
     } catch (error) { logLine('!', `loop/get: ${error.message}`, 'log-err'); }
-    finally { loopStatusInFlight = false; }
+    finally {
+      if (loopStatusRequests.get(threadId) === revision) loopStatusRequests.delete(threadId);
+    }
   }
   let currentTurn = null;
   let currentItems = [];
@@ -2564,6 +2601,7 @@ import katex from './vendor/katex.mjs';
   let recoveredCandidates = [];
   let threadLoadGeneration = 0;
   let uploadedFiles = [];
+  const draftAttachmentsByThread = new Map();
   let pollTimer = null;
   let refreshInFlight = false;
   let lastAnswer = '';
@@ -2573,6 +2611,7 @@ import katex from './vendor/katex.mjs';
   let browserClients = [];
   let browserClientTimer = null;
   let browserClientSelectionManual = false;
+  const browserTabByThread = new Map();
   const reasoningTimelineByTurn = new Map();
   const reasoningFallbackByTurn = new Map();
   let historicalStepsByTurn = new Map();
@@ -3010,7 +3049,7 @@ import katex from './vendor/katex.mjs';
 
   function renderBrowserClients(data) {
     const select = $('browserClientSelect');
-    const previous = select.value;
+    const previous = browserTabByThread.get(currentThreadId);
     const previousBranchChangeSource = branchChangeSource();
     const clients = usableBrowserClients(data?.clients);
     browserClients = clients;
@@ -3030,7 +3069,8 @@ import katex from './vendor/katex.mjs';
     }
 
     let chosen = '';
-    if (browserClientSelectionManual && keepManualBrowserTab(previous, data?.clients, currentTurnIsActive())) {
+    if (keepManualBrowserTab(previous, data?.clients, currentTurnIsActive())) {
+      browserClientSelectionManual = true;
       if (!clients.some(client => client.id === previous)) {
         select.add(new Option(`Disconnected tab · ${previous}`, previous));
       }
@@ -3061,6 +3101,55 @@ import katex from './vendor/katex.mjs';
     if (previousBranchChangeSource !== branchChangeSource()) renderItems();
     renderHistoryRateLimit();
     renderBrowserRateNotice();
+  }
+
+  function restoreThreadBrowserTab() {
+    const select = $('browserClientSelect');
+    const pinned = browserTabByThread.get(currentThreadId);
+    browserClientSelectionManual = Boolean(pinned && browserClients.some(client => client.id === pinned));
+    select.value = browserClientSelectionManual ? pinned : chooseSuggestedBrowserClient(browserClients);
+    syncIntelligence();
+  }
+
+  function selectBrowserTab(clientId) {
+    const select = $('browserClientSelect');
+    select.value = clientId;
+    select.dispatchEvent(new Event('change'));
+  }
+
+  let promptTabRequest = null;
+  async function pickPromptTab(sessionId, { sameConversation = false, forcePicker = false } = {}) {
+    const data = await loadBrowserClients({ quiet: true });
+    if (!data) throw new Error('Cannot read connected ChatGPT tabs. Try again when Bridge reconnects.');
+    const idle = browserClients.filter(client => !client.activeRequest?.requestId && !client.releasePending);
+    const matching = sessionId ? idle.filter(client => clientSessionId(client) === sessionId) : idle;
+    const eligible = sameConversation && sessionId ? matching : idle;
+    const pinned = browserTabByThread.get(currentThreadId);
+    if (!forcePicker) {
+      if (eligible.some(client => client.id === pinned)) return pinned;
+      if (sessionId && matching.length === 1) return matching[0].id;
+      if (!sessionId && idle.length === 1) return idle[0].id;
+      if (!browserClients.length && !sessionId) return '';
+    }
+
+    const dialog = $('promptTabDialog');
+    const choice = $('promptTabChoice');
+    choice.replaceChildren(...eligible.map(client => new Option(browserClientLabel(client), client.id)));
+    if (eligible.length > 1 && !eligible.some(client => client.id === pinned)) {
+      choice.prepend(new Option('Select a tab', '', true, true));
+    } else if (pinned && eligible.some(client => client.id === pinned)) choice.value = pinned;
+    choice.disabled = false;
+    choice.hidden = !eligible.length;
+    $('confirmPromptTab').disabled = !choice.value;
+    $('openPromptTab').disabled = false;
+    $('cancelPromptTab').disabled = false;
+    $('promptTabStatus').textContent = eligible.length ? 'Select the tab that should receive this message.'
+      : sessionId && sameConversation ? 'Open this conversation in a ChatGPT tab to continue.'
+        : 'No idle ChatGPT tab is available. You can open a new one here.';
+    return new Promise(resolve => {
+      promptTabRequest = { resolve, sessionId, opening: false };
+      dialog.showModal();
+    });
   }
 
   async function loadBrowserClients({ quiet = false } = {}) {
@@ -3196,8 +3285,8 @@ import katex from './vendor/katex.mjs';
     }
   }
 
-  async function openBrowserTab() {
-    if (openingTab || !isOpen()) return;
+  async function openBrowserTab({ sessionId = '' } = {}) {
+    if (openingTab || !isOpen()) return null;
     openingTab = true;
     $('openTabBtn').disabled = true;
     try {
@@ -3205,14 +3294,16 @@ import katex from './vendor/katex.mjs';
       const { sourceClientId } = await rpc('browser/tabs/open', {
         sourceClientId: browserClients.some(client => client.id === selectedClient) ? selectedClient : undefined,
         active: true,
+        ...(sessionId ? { sessionId } : {}),
       });
       await loadBrowserClients({ quiet: true });
       if (!browserClients.some(client => client.id === sourceClientId)) throw new Error('The new ChatGPT tab disconnected');
-      browserClientSelectionManual = true;
-      $('browserClientSelect').value = sourceClientId;
+      selectBrowserTab(sourceClientId);
       toast('New ChatGPT tab connected');
+      return sourceClientId;
     } catch (err) {
       toast(err.message, true);
+      return null;
     } finally {
       openingTab = false;
       $('openTabBtn').disabled = !isOpen();
@@ -3380,6 +3471,8 @@ import katex from './vendor/katex.mjs';
     }
 
     for (const thread of threads) {
+      const entry = document.createElement('div');
+      entry.className = 'thread-entry';
       const row = document.createElement('button');
       row.type = 'button';
       const active = thread.id === currentThreadId;
@@ -3388,23 +3481,51 @@ import katex from './vendor/katex.mjs';
       row.title = row.textContent;
       if (active) row.setAttribute('aria-current', 'true');
       row.addEventListener('click', () => void selectConversation(thread, threads));
-      host.appendChild(row);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'ghost thread-remove';
+      remove.textContent = '×';
+      remove.title = 'Remove chat from the WebUI sidebar';
+      remove.setAttribute('aria-label', `Remove chat ${row.textContent}`);
+      remove.addEventListener('click', async () => {
+        if (submittingTurn || !isOpen()) return;
+        if (thread.sessionId && !window.confirm(`Remove “${row.textContent}” from the WebUI sidebar? The conversation remains available in ChatGPT.`)) return;
+        remove.disabled = true;
+        try {
+          await rpc('thread/delete', { threadId: thread.id });
+          browserTabByThread.delete(thread.id);
+          if (currentThreadId === thread.id) {
+            loopUi.disarm();
+            await selectConversation(null);
+          }
+          draftAttachmentsByThread.delete(thread.id);
+          sessionStorage.removeItem(draftStorageKey(thread.id));
+          await loadThreads();
+          toast('Chat removed from the sidebar');
+        } catch (error) {
+          toast(error.message, true);
+        } finally {
+          remove.disabled = false;
+        }
+      });
+      entry.append(row, remove);
+      host.appendChild(entry);
     }
   }
 
   async function selectConversation(thread, threads = null) {
-    if (submittingTurn || (!thread.id && !thread.threadId)) return;
-    const threadId = thread.id || thread.threadId;
-    if (threadId !== currentThreadId) loopUi.disarm();
+    if (submittingTurn) return;
+    const threadId = thread?.id || thread?.threadId || '';
     stopPolling();
-    currentThreadId = threadId;
+    switchComposerThread(threadId);
     showLoop(null);
-    $('conversationTitle').textContent = thread.title || thread.name || 'Chat';
+    $('conversationTitle').textContent = thread?.title || thread?.name || (threadId ? 'Chat' : 'New chat');
     $('threadId').value = threadId;
-    $('currentThread').textContent = threadId;
-    $('sessionId').value = thread.sessionId || '';
+    $('currentThread').textContent = threadId || '—';
+    $('sessionId').value = thread?.sessionId || '';
+    $('newSession').checked = false;
     sessionExplicitlyEdited = false;
-    browserClientSelectionManual = false;
+    restoreThreadBrowserTab();
     if (threads) renderThreads(threads);
     else debounceLoadThreads();
     void loadBrowserClients({ quiet: true });
@@ -3416,7 +3537,19 @@ import katex from './vendor/katex.mjs';
     currentItems = [];
     renderItems();
     closeSidebar();
-    await loadThreadConversation({ ...thread, id: threadId });
+    if (threadId) await loadThreadConversation({ ...thread, id: threadId });
+    else {
+      threadLoadGeneration++;
+      $('turnBadge').textContent = 'none';
+      $('turnBadge').className = 'badge';
+      $('currentTurn').textContent = '—';
+      $('conversationMeta').textContent = '';
+      $('refreshHistoryBtn').hidden = true;
+      importedHistoryActive = false;
+      $('newSession').disabled = false;
+      branchChange = '';
+      updateInterruptButton();
+    }
   }
 
   let existingChatSource = '';
@@ -3487,15 +3620,15 @@ import katex from './vendor/katex.mjs';
       const thread = result.thread;
       if (!thread?.id) throw new Error('No attached thread returned');
       $('attachThreadDialog').close();
-      loopUi.disarm();
-      currentThreadId = thread.id;
+      switchComposerThread(thread.id);
       showLoop(null);
       $('threadId').value = thread.id;
       $('currentThread').textContent = thread.id;
       $('sessionId').value = thread.sessionId || '';
       $('newSession').checked = false;
       sessionExplicitlyEdited = false;
-      browserClientSelectionManual = false;
+      if (existingChatSource) browserTabByThread.set(thread.id, existingChatSource);
+      restoreThreadBrowserTab();
       threadItems = [];
       threadTurns = [];
       currentItems = [];
@@ -3564,43 +3697,24 @@ import katex from './vendor/katex.mjs';
     }
   }
 
+  let creatingThread = false;
   async function createThread() {
-    if (submittingTurn) return;
-    const params = {};
-    const title = $('threadTitle').value.trim() || 'New chat';
-    const cwd = $('threadCwd').value.trim();
-    if (title) params.title = title;
-    if (cwd) params.cwd = cwd;
-    const result = await rpc('thread/create', params);
-    const thread = result?.thread;
-    if (!thread?.id) throw new Error('thread/create returned no thread id');
-    stopPolling();
-    threadLoadGeneration++;
-    loopUi.disarm();
-    currentThreadId = thread.id;
-    threadItems = [];
-    threadTurns = [];
-    setCurrentTurnId('');
-    historicalStepsByTurn.clear();
-    currentTurn = null;
-    currentItems = [];
-    renderItems();
-    $('conversationTitle').textContent = thread.title || 'New chat';
-    $('threadId').value = thread.id;
-    $('currentThread').textContent = thread.id;
-    $('sessionId').value = thread.sessionId || '';
-    sessionExplicitlyEdited = false;
-    $('newSession').disabled = false;
-    $('newSession').checked = false;
-    importedHistoryActive = false;
-    branchChange = '';
-    $('refreshHistoryBtn').hidden = true;
-    $('conversationMeta').textContent = '';
-    renderHistoryRateLimit();
-    showLoop(null);
-    await loadThreads();
-    closeSidebar();
-    toast(`Thread created: ${thread.id}`);
+    if (submittingTurn || creatingThread) return null;
+    creatingThread = true;
+    const chosenTab = browserTabByThread.get(currentThreadId);
+    try {
+      const title = $('threadTitle').value.trim() || 'New chat';
+      const cwd = $('threadCwd').value.trim();
+      const { thread } = await rpc('thread/create', { title, cwd });
+      if (!thread?.id) throw new Error('thread/create returned no thread id');
+      if (chosenTab) browserTabByThread.set(thread.id, chosenTab);
+      await selectConversation(thread);
+      await loadThreads();
+      toast('New chat created');
+      return thread;
+    } finally {
+      creatingThread = false;
+    }
   }
 
   async function uploadSelectedFiles() {
@@ -3658,6 +3772,21 @@ import katex from './vendor/katex.mjs';
     }
   }
 
+  function switchComposerThread(threadId) {
+    if (threadId === currentThreadId) return;
+    if (selectedFiles.length || uploadedFiles.length) {
+      draftAttachmentsByThread.set(currentThreadId, { selectedFiles, uploadedFiles });
+    }
+    currentThreadId = threadId;
+    const saved = draftAttachmentsByThread.get(threadId);
+    draftAttachmentsByThread.delete(threadId);
+    selectedFiles = saved?.selectedFiles || [];
+    uploadedFiles = saved?.uploadedFiles || [];
+    $('prompt').value = sessionStorage.getItem(draftStorageKey()) || '';
+    resizePrompt();
+    renderAttachments();
+  }
+
   async function startTurn() {
     if (submittingTurn || steeringTurn || loopIsRunning() || branchChangeBusy() || intelligenceTab?.applying) return;
     if (currentTurnIsActive()) return steerCurrentTurn();
@@ -3676,18 +3805,16 @@ import katex from './vendor/katex.mjs';
       const selectedThreadId = $('threadId').value.trim();
       const threadLookup = selectedThreadId && !sessionExplicitlyEdited
         ? rpc('thread/get', { threadId: selectedThreadId, includeTurns: false, includeItems: false }) : null;
-      const preparation = await Promise.allSettled([uploadSelectedFiles(), loadBrowserClients({ quiet: true }), threadLookup]);
-      const failure = preparation.find(result => result.status === 'rejected');
-      if (failure) throw failure.reason;
-      const info = preparation[2].value;
+      const info = await threadLookup;
       if (info) {
         $('sessionId').value = info.thread?.sessionId || '';
-        if (!browserClientSelectionManual) $('browserClientSelect').value = chooseSuggestedBrowserClient(browserClients, null);
       }
 
       const sessionId = $('sessionId').value.trim();
-      const sourceClientId = $('browserClientSelect').value.trim();
       const newSession = !importedHistoryActive && ($('newSession').checked || !sessionId);
+      const sourceClientId = await pickPromptTab(newSession ? '' : sessionId, { sameConversation: Boolean(loop) });
+      if (sourceClientId === null) return;
+      await uploadSelectedFiles();
       const target = browserClients.find(client => client.id === sourceClientId);
       const switchingSession = newSession || (sessionId && sessionId !== clientSessionId(target));
       const requested = switchingSession && intelligenceTab?.clientId === sourceClientId ? intelligenceTab.requested : {};
@@ -3749,14 +3876,15 @@ import katex from './vendor/katex.mjs';
       setCurrentTurnId(turn.id);
       if ($('prompt').value === draft) {
         $('prompt').value = '';
-        sessionStorage.removeItem(draftStorageKey);
+        sessionStorage.removeItem(draftStorageKey());
       }
       resizePrompt();
       uploadedFiles = [];
       renderAttachments();
+      if (loop) loopUi.disarm();
       currentThreadId = turn.threadId || params.threadId || currentThreadId;
+      if (sourceClientId) browserTabByThread.set(currentThreadId, sourceClientId);
       if (loop) {
-        loopUi.disarm();
         showLoop(result.loop);
       }
       if (currentThreadId) $('threadId').value = currentThreadId;
@@ -3772,7 +3900,7 @@ import katex from './vendor/katex.mjs';
       debounceLoadThreads();
     } catch (err) {
       if (err.code != null) pendingSubmission = null;
-      toast(err.message, true);
+      toast(err.code === 'CLIENT_SELECTION_REQUIRED' ? 'Choose a ChatGPT tab, then press Send again.' : err.message, true);
       logLine('!', err.stack || err.message, 'log-err');
     } finally {
       submittingTurn = false;
@@ -3798,7 +3926,7 @@ import katex from './vendor/katex.mjs';
       if (currentTurnId !== turnId) return;
       if ($('prompt').value === draft) {
         $('prompt').value = '';
-        sessionStorage.removeItem(draftStorageKey);
+        sessionStorage.removeItem(draftStorageKey());
         resizePrompt();
       }
       if (item?.id) {
@@ -3880,7 +4008,8 @@ import katex from './vendor/katex.mjs';
     if (session && !$('sessionId').value) $('sessionId').value = session;
 
     const err = currentTurn?.error;
-    $('turnError').textContent = err ? `${err.code || 'error'}: ${err.message || JSON.stringify(err)}` : '';
+    $('turnError').textContent = err?.code === 'CLIENT_SELECTION_REQUIRED' ? 'Choose a ChatGPT tab to retry this message.'
+      : err ? `${err.code || 'error'}: ${err.message || JSON.stringify(err)}` : '';
     if (err?.extra?.rateLimit) rememberBrowserRateLimit(err.extra.rateLimit);
   }
 
@@ -4623,26 +4752,44 @@ import katex from './vendor/katex.mjs';
     return box;
   }
 
-  async function resolveUnsentPrompt(item, retry, controls) {
-    if (item.threadId !== currentThreadId || submittingTurn || loopIsRunning()) return;
-    if (retry && item.delivery.state === 'unconfirmed'
+  async function resolveUnsentPrompt(item, retry) {
+    if (item.threadId !== currentThreadId || submittingTurn || loopIsRunning() || currentTurnIsActive()) return;
+    if (retry && item.delivery?.state === 'unconfirmed'
       && !window.confirm('ChatGPT may already have accepted this prompt. Retry anyway?')) return;
     const threadId = currentThreadId;
-    for (const button of controls.querySelectorAll('button')) button.disabled = true;
+    submittingTurn = true;
+    updateInterruptButton();
     try {
+      const sourceClientId = retry ? await pickPromptTab($('sessionId').value.trim(), {
+        sameConversation: item.delivery?.loop === true, forcePicker: item.delivery?.code === 'CLIENT_SELECTION_REQUIRED',
+      }) : '';
+      if (sourceClientId === null) return;
       const result = await rpc(retry ? 'thread/history/retry' : 'thread/history/dismiss', {
         threadId, turnId: item.turnId, confirmUncertain: retry,
-        sourceClientId: $('browserClientSelect').value || undefined,
+        sourceClientId: sourceClientId || undefined,
       });
       if (currentThreadId !== threadId) return;
       reasoningTimelineByTurn.delete(item.turnId);
+      if (result.loop) showLoop(result.loop);
       await loadThreadConversation({ id: threadId }, { quiet: true });
-      if (result.turn) startPolling();
+      if (result.turn && currentTurnIsActive()) startPolling();
     } catch (error) {
       toast(error.message, true);
     } finally {
-      for (const button of controls.querySelectorAll('button')) button.disabled = false;
+      submittingTurn = false;
+      updateInterruptButton();
     }
+  }
+
+  async function retryLoopInPlace(loop) {
+    if (loop.currentThreadId !== currentThreadId) {
+      const lastChat = loop.chats.find(chat => chat.threadId === loop.currentThreadId);
+      if (!lastChat) return toast('The chat for this Loop attempt is unavailable.', true);
+      await selectConversation(lastChat);
+    }
+    const item = threadItems.find(item => item.turnId === loop.turnId && item.type === 'user_message' && item.delivery?.loop);
+    if (item) await resolveUnsentPrompt(item, true);
+    else toast('Refresh the chat to check whether this Loop attempt is still available.', true);
   }
 
   function branchChangeSource() {
@@ -4938,15 +5085,16 @@ import katex from './vendor/katex.mjs';
         controls.className = 'delivery-warning';
         const label = document.createElement('span');
         label.textContent = item.delivery.state === 'not_sent' ? 'Not sent' : 'Delivery unconfirmed';
-        label.title = item.delivery.reason || '';
+        label.title = item.delivery.code === 'CLIENT_SELECTION_REQUIRED' ? 'Choose a ChatGPT tab before retrying.'
+          : item.delivery.reason || '';
         controls.appendChild(label);
         for (const [retry, title] of [[true, 'Retry'], [false, 'Remove']]) {
           if (retry && item.delivery.retryBlocked) continue;
           const button = document.createElement('button');
           button.type = 'button';
-          button.textContent = title;
+          button.textContent = retry && item.delivery.loop ? 'Continue Loop' : title;
           button.title = retry ? 'Send this prompt again' : 'Remove local attempt from history only';
-          button.addEventListener('click', () => resolveUnsentPrompt(item, retry, controls));
+          button.addEventListener('click', () => resolveUnsentPrompt(item, retry));
           controls.appendChild(button);
         }
         box._content.appendChild(controls);
@@ -5214,6 +5362,7 @@ import katex from './vendor/katex.mjs';
     },
     setPrompt: (text) => {
       $('prompt').value = text;
+      $('prompt').dispatchEvent(new Event('input'));
       $('prompt').focus();
     },
     addAttachment: (file) => {
@@ -5232,6 +5381,7 @@ import katex from './vendor/katex.mjs';
     onArmedChange: updateInterruptButton,
     navigate: (chat) => selectConversation(chat),
     createNewChat: () => createThread(),
+    retryLoop: retryLoopInPlace,
     notify: (message, isError = false) => toast(message, isError),
     stop: () => void interruptTurn(),
   });
@@ -5395,6 +5545,8 @@ import katex from './vendor/katex.mjs';
 
   $('browserClientSelect').addEventListener('change', () => {
     browserClientSelectionManual = Boolean($('browserClientSelect').value);
+    if (browserClientSelectionManual) browserTabByThread.set(currentThreadId, $('browserClientSelect').value);
+    else browserTabByThread.delete(currentThreadId);
     renderHistoryRateLimit();
     renderBrowserRateNotice();
     renderItems();
@@ -5406,6 +5558,50 @@ import katex from './vendor/katex.mjs';
         `Target: ${browserClientLabel(selected)} · ${selected.id}` +
         (session ? ` · full session ${session}` : '');
     }
+  });
+
+  $('promptTabDialog').addEventListener('close', () => {
+    promptTabRequest?.resolve(null);
+    promptTabRequest = null;
+  });
+  $('promptTabDialog').addEventListener('cancel', event => {
+    if (promptTabRequest?.opening) event.preventDefault();
+  });
+  $('cancelPromptTab').addEventListener('click', () => $('promptTabDialog').close());
+  $('promptTabChoice').addEventListener('change', () => {
+    $('confirmPromptTab').disabled = !$('promptTabChoice').value;
+  });
+  function finishPromptTab(clientId) {
+    selectBrowserTab(clientId);
+    promptTabRequest.resolve(clientId);
+    promptTabRequest = null;
+    $('promptTabDialog').close();
+  }
+  $('promptTabForm').addEventListener('submit', event => {
+    event.preventDefault();
+    const clientId = $('promptTabChoice').value;
+    if (clientId && promptTabRequest && !promptTabRequest.opening) finishPromptTab(clientId);
+  });
+  $('openPromptTab').addEventListener('click', async () => {
+    const request = promptTabRequest;
+    if (!request || request.opening) return;
+    request.opening = true;
+    $('promptTabChoice').disabled = true;
+    $('confirmPromptTab').disabled = true;
+    $('cancelPromptTab').disabled = true;
+    $('openPromptTab').disabled = true;
+    $('promptTabStatus').textContent = 'Opening a ChatGPT tab…';
+    const clientId = await openBrowserTab({ sessionId: request.sessionId });
+    if (clientId && (!request.sessionId || clientSessionId(browserClients.find(tab => tab.id === clientId)) === request.sessionId)) {
+      finishPromptTab(clientId);
+      return;
+    }
+    request.opening = false;
+    $('promptTabChoice').disabled = false;
+    $('confirmPromptTab').disabled = !$('promptTabChoice').value;
+    $('cancelPromptTab').disabled = false;
+    $('openPromptTab').disabled = false;
+    $('promptTabStatus').textContent = 'Bridge could not verify the new tab. Choose an available tab or try again.';
   });
 
   $('attachFilesBtn').addEventListener('click', () => $('fileInput').click());
@@ -5466,12 +5662,12 @@ import katex from './vendor/katex.mjs';
     prompt.style.height = Math.min(prompt.scrollHeight, 220) + 'px';
   }
 
-  $('prompt').value = sessionStorage.getItem(draftStorageKey) || '';
+  $('prompt').value = sessionStorage.getItem(draftStorageKey()) || '';
   resizePrompt();
   $('prompt').addEventListener('input', () => {
     const draft = $('prompt').value;
-    if (draft) sessionStorage.setItem(draftStorageKey, draft);
-    else sessionStorage.removeItem(draftStorageKey);
+    if (draft) sessionStorage.setItem(draftStorageKey(), draft);
+    else sessionStorage.removeItem(draftStorageKey());
     resizePrompt();
   });
   $('prompt').addEventListener('keydown', (event) => {
