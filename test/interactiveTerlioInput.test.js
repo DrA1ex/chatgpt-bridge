@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BottomOverlay, InputEditor, createTerminalPolicy, createTextLineSource, createTextSelectionState, parseKey, renderToFrame, renderToString, stripAnsi, visibleLength } from 'terlio.js';
 import {
-  shouldRouteToProjectChat,
   shouldNavigateCommandSuggestions,
   shouldShowDebugEvents,
   isUserFacingActivity,
@@ -18,7 +17,7 @@ import {
 } from '../src/interactive/view.js';
 import { buildHelpText, commandSuggestions, completeCommand } from '../src/interactive/commands.js';
 import { handleCommand } from '../src/interactive/commandHandler.js';
-import { reconcileVisibleProgressSnapshot, renderEvent, visibleProgressLines } from '../src/interactive/runtime.js';
+import { reconcileVisibleProgressSnapshot, renderEvent, visibleProgressLines } from '../src/interactive/progress.js';
 import { TerlioInteractiveRuntime } from '../src/interactiveTerlio.js';
 import { BRACKETED_PASTE_DISABLE, BRACKETED_PASTE_ENABLE, TerlioInputDecoder, applyTerlioEditorKey, isLikelyRawPaste, normalizeTerlioKey } from '../src/interactive/terlioInput.js';
 import { buildTranscriptLines, prepareInteractiveView, renderHeader, renderInteractiveView } from '../src/interactive/terlioView.js';
@@ -38,9 +37,6 @@ function runtimeOptions(overrides = {}) {
       ...overrides.bridge,
     },
     fileStore: {},
-    projectService: null,
-    turnManager: null,
-    workflowManager: { list: () => [], ...overrides.workflowManager },
     ...overrides,
   };
 }
@@ -203,34 +199,7 @@ test('session completion defaults to list numbers and still accepts full session
   assert.equal(commandSuggestions('/session session-b', context)[0].insert, '/session session-beta');
 });
 
-test('workflow suggestions expose the server-backed surface by default and legacy only explicitly', () => {
-  const context = {
-    state: { lastSessions: [{ id: 'session-one', title: 'One' }] },
-    zipflowWorkflowRuntime: {},
-  };
-  const bare = commandSuggestions('/workflow', context);
-  assert.equal(bare[0].insert, '/workflow');
-  assert.equal(bare[0].detail, '(open workflow)');
-  assert.equal(bare[0].executeBare, true);
-  assert.equal(bare.length, 1, 'bare /workflow must remain the first and only action until Space is typed');
-  const suggestions = commandSuggestions('/workflow ', context);
-  assert.deepEqual(suggestions.map((item) => item.value), [
-    'history', 'plan', 'diff', 'report', 'checks', 'fix', 'preset',
-  ]);
-  assert.deepEqual(
-    commandSuggestions('/workflow preset ', context).map((item) => item.value),
-    ['apply-changes', 'fix-until-pass', 'guided-task'],
-  );
-});
-
 test('commands that support an empty argument expose an executable bare suggestion', () => {
-  const workflow = commandSuggestions('/workflow');
-  assert.equal(workflow[0].insert, '/workflow');
-  assert.equal(workflow[0].executeBare, true);
-  assert.match(workflow[0].description, /workflow/i);
-  assert.equal(workflow[0].detail, '(open workflow)');
-  assert.equal(workflow.length, 1);
-
   const theme = commandSuggestions('/theme');
   assert.equal(theme[0].insert, '/theme');
   assert.equal(theme[0].executeBare, true);
@@ -295,12 +264,6 @@ test('renderEvent shows request progress phases without noisy dom polls in norma
   assert.equal(renderEvent({ type: 'assistant_turn.captured', turnIndex: 42 }), '[chat] assistant turn captured #42');
 });
 
-test('Terlio interactive routes plain prompts to project task when a project is open', () => {
-  assert.equal(shouldRouteToProjectChat({ projectRoot: '/tmp/project' }, { projectService: {}, turnManager: {} }, 'fix bug'), true);
-  assert.equal(shouldRouteToProjectChat({ projectRoot: '' }, { projectService: {}, turnManager: {} }, 'fix bug'), false);
-  assert.equal(shouldRouteToProjectChat({ projectRoot: '/tmp/project' }, { projectService: null, turnManager: {} }, 'fix bug'), false);
-});
-
 test('renderEvent renders visible progress items with their kinds', () => {
   const line = renderEvent({ type: 'assistant.progress.snapshot', items: [{ kind: 'thinking', text: 'Думаю' }, { kind: 'action_status', text: 'Inspecting uploaded ZIP' }] });
   assert.equal(line, '[thinking] Думаю\n[action status] Inspecting uploaded ZIP');
@@ -362,18 +325,17 @@ test('Terlio live output stays height-bounded', () => {
   assert.ok(live.some((line) => line.startsWith('• ')));
 });
 
-test('Terlio view centers chat without reviving removed legacy workflow context', () => {
+test('Terlio view centers chat and displays the live response', () => {
   const state = makeDefaultState();
   state.sessionId = 'session-current';
   const runtime = new TerlioInteractiveRuntime(runtimeOptions(), state);
   runtime.entries.push({ id: 'entry-1', kind: 'user', title: 'You', body: 'Run the checks' });
   runtime.thinking = 'Inspecting project';
-  runtime.editor.set('/workflow');
+  runtime.editor.set('/theme');
   runtime.completionActive = true;
   const view = renderInteractiveView({
     state,
     health: { ok: true, clients: [{ id: 'client-1', title: 'ChatGPT', visibilityState: 'visible' }], activeClient: { id: 'client-1', title: 'ChatGPT', visibilityState: 'visible' }, pendingRequests: 1 },
-    workflow: { id: 'repair', lifecycle: 'running', phase: 'checking', run: { id: 'run-1', phase: 'checking', cycle: 1, maxCycles: 5, source: { sessionId: 'session-current' } } },
     editor: runtime.editor,
     entries: runtime.entries,
     eventLines: [],
@@ -389,7 +351,6 @@ test('Terlio view centers chat without reviving removed legacy workflow context'
   }, { width: 120, height: 34 });
   const rendered = renderToString(view, { width: 120, height: 34 });
   assert.match(rendered, /ChatGPT Bridge/);
-  assert.doesNotMatch(rendered, /repair: Running project checks/);
   assert.match(rendered, /Chat ·/);
   assert.match(rendered, /current response/);
   assert.match(rendered, /bridge ›|busy ›/);
@@ -444,7 +405,7 @@ test('header aligns runtime state to the right edge and adapts metadata to avail
   for (const width of [60, 90, 150]) {
     const rendered = renderToString(renderHeader({
       health,
-      state: { projectRoot: '/tmp/a-very-long-project-name', sessionId: 'session-very-long-identifier', model: 'long-model-name', effort: 'high', themeName: 'ocean', pendingAttachments: [1, 2] },
+      state: { sessionId: 'session-very-long-identifier', model: 'long-model-name', effort: 'high', themeName: 'ocean', pendingAttachments: [1, 2] },
       width,
     }), { width, height: 4 });
     const lines = rendered.split('\n');
@@ -452,17 +413,6 @@ test('header aligns runtime state to the right edge and adapts metadata to avail
     assert.match(stripAnsi(lines[1]), /idle\s*│$/);
     assert.ok(!stripAnsi(lines[2]).includes('undefined'));
   }
-});
-
-test('removed legacy workflow state no longer changes the header runtime status', () => {
-  const rendered = stripAnsi(renderToString(renderHeader({
-    health: { ok: true, clients: [{ id: 'client-1', title: 'ChatGPT' }], activeClient: { id: 'client-1', title: 'ChatGPT' } },
-    state: { projectRoot: '/tmp/project', sessionId: 'session-1', pendingAttachments: [] },
-    workflow: { id: 'apply-1', preset: 'apply-changes', lifecycle: 'ready', execution: { subscription: { enabled: true } }, run: { id: '', phase: 'none' } },
-    width: 100,
-  }), { width: 100, height: 4 }));
-  assert.doesNotMatch(rendered, /Watching the ChatGPT tab/);
-  assert.match(rendered, /\bidle\b/i);
 });
 
 test('plain transcript text keeps its normal color after wrapping and explicit newlines', () => {
@@ -582,7 +532,6 @@ test('narrow Terlio view shows only chat until the details panel is opened', () 
   const model = {
     state,
     health: { ok: true, clients: [{ id: 'client-1', title: 'ChatGPT' }], activeClient: { id: 'client-1', title: 'ChatGPT' } },
-    workflow: { id: 'repair', config: { automation: { maxCycles: 3 } }, automation: null },
     editor: new InputEditor(),
     entries: [{ id: 'entry-1', kind: 'assistant', title: 'Assistant', body: 'Hello' }],
     transcriptScroll: createTranscriptScrollState(),
@@ -595,7 +544,6 @@ test('narrow Terlio view shows only chat until the details panel is opened', () 
   const details = renderToString(renderInteractiveView({ ...model, detailsOpen: true }, { width: 80, height: 28 }), { width: 80, height: 28 });
   assert.match(details, /Details/);
   assert.match(details, /Connection and context/);
-  assert.doesNotMatch(details, /Workflow · repair/);
 });
 
 test('prepared Terlio view exposes transcript metrics used by keyboard scrolling', () => {
@@ -817,13 +765,13 @@ test('Shift+Up and Shift+Down scroll transcript before slash suggestion navigati
   runtime.running = true;
   runtime.invalidate = () => {};
   runtime.transcriptScroll = { scroll: 50, sticky: false, totalRows: 100, previousTotalRows: 100, visibleRows: 20 };
-  runtime.editor.set('/workflow');
+  runtime.editor.set('/theme');
   runtime.completionActive = true;
   runtime.suggestionIndex = 1;
   await runtime.handleKey(normalizeTerlioKey('\u001b[1;2A'));
   assert.equal(runtime.transcriptScroll.scroll, 49);
   assert.equal(runtime.suggestionIndex, 1);
-  assert.equal(runtime.editor.value, '/workflow');
+  assert.equal(runtime.editor.value, '/theme');
   await runtime.handleKey(normalizeTerlioKey('\u001b[1;2B'));
   assert.equal(runtime.transcriptScroll.scroll, 50);
   assert.equal(runtime.suggestionIndex, 1);
@@ -855,15 +803,15 @@ test('Escape-cancelled input is added to history and remains recallable', async 
   assert.equal(runtime.editor.value, 'cancelled multi-line\ndraft');
 });
 
-test('input history is scoped by project or fallback directory and preserves paste tokens', () => {
+test('input history is scoped by working directory and preserves paste tokens', () => {
   const state = makeDefaultState();
-  const projectScope = inputHistoryScopeKey({ projectRoot: '/tmp/project-a' }, '/tmp/fallback');
-  const fallbackScope = inputHistoryScopeKey({}, '/tmp/fallback');
-  assert.notEqual(projectScope, fallbackScope);
+  const firstScope = inputHistoryScopeKey('/tmp/first');
+  const fallbackScope = inputHistoryScopeKey('/tmp/second');
+  assert.notEqual(firstScope, fallbackScope);
   const record = { text: 'prefix ' + 'x'.repeat(300), pastes: [{ start: 7, end: 307, chars: 300 }] };
   let history = addInputHistoryRecord([], record);
-  writeInputHistory(state, projectScope, history);
-  history = readInputHistory(state, projectScope);
+  writeInputHistory(state, firstScope, history);
+  history = readInputHistory(state, firstScope);
   assert.deepEqual(history, [record]);
   assert.deepEqual(readInputHistory(state, fallbackScope), []);
 });
@@ -897,8 +845,7 @@ test('input history survives a real state save and a fresh Node process', () => 
       import { makeDefaultState, saveInteractiveState } from './src/interactive/state.js';
       import { writeInputHistory } from './src/interactive/terlioHistory.js';
       const state = makeDefaultState();
-      state.projectRoot = '/tmp/persisted-project';
-      writeInputHistory(state, '/tmp/persisted-project', [{ text: 'persist me', pastes: [] }]);
+      writeInputHistory(state, '/tmp/persisted-directory', [{ text: 'persist me', pastes: [] }]);
       await saveInteractiveState(state);
     `);
     assert.equal(save.status, 0, save.stderr);
@@ -906,7 +853,7 @@ test('input history survives a real state save and a fresh Node process', () => 
       import { loadInteractiveState } from './src/interactive/state.js';
       import { readInputHistory } from './src/interactive/terlioHistory.js';
       const state = await loadInteractiveState({ get: async () => null });
-      process.stdout.write(JSON.stringify(readInputHistory(state, '/tmp/persisted-project')));
+      process.stdout.write(JSON.stringify(readInputHistory(state, '/tmp/persisted-directory')));
     `);
     assert.equal(load.status, 0, load.stderr);
     assert.deepEqual(JSON.parse(load.stdout), [{ text: 'persist me', pastes: [] }]);
@@ -919,13 +866,13 @@ test('Enter executes an exact optional-argument command instead of completing fl
   const runtime = new TerlioInteractiveRuntime(runtimeOptions(), makeDefaultState());
   runtime.running = true;
   runtime.invalidate = () => {};
-  runtime.editor.set('/workflow report');
+  runtime.editor.set('/theme list');
   runtime.completionActive = true;
   runtime.suggestionIndex = 1;
   let submitted = null;
   runtime.submitLine = async (line) => { submitted = line; };
   await runtime.handleKey(parseKey('\r'));
-  assert.equal(submitted, '/workflow report');
+  assert.equal(submitted, '/theme list');
   assert.equal(runtime.editor.value, '');
 });
 

@@ -65,7 +65,7 @@ function runtimeFixture({
   return { runtime, calls };
 }
 
-test('intelligence helpers use only persisted project model and effort preferences', () => {
+test('intelligence helpers use only persisted console model and effort preferences', () => {
   const state = { model: 'project-model', effort: 'medium' };
   assert.deepEqual(desiredIntelligence({ state }), {
     model: 'project-model', effort: 'medium',
@@ -79,7 +79,7 @@ test('intelligence helpers use only persisted project model and effort preferenc
   assert.equal(intelligenceMatches('X-High', 'xhigh'), true);
 });
 
-test('connection intelligence sync reads model and effort and immediately applies the saved project effort', async () => {
+test('connection intelligence sync reads model and effort and immediately applies the saved console effort', async () => {
   const { runtime, calls } = runtimeFixture({ selectedEffort: 'high' });
   const sync = new InteractiveIntelligenceSync(runtime);
   const result = await sync.sync('browser connected', { force: true });
@@ -90,7 +90,7 @@ test('connection intelligence sync reads model and effort and immediately applie
   assert.deepEqual(calls.map((call) => call[0]), ['listModels', 'listEfforts', 'applyIntelligence']);
   assert.deepEqual(calls[2][1], { effort: 'medium' });
   assert.equal(calls[0][1].sourceClientId, 'client-1');
-  assert.match(runtime.entries[0].body, /Project setting applied/);
+  assert.match(runtime.entries[0].body, /Console preference applied/);
   assert.equal(runtime.saves, 1);
 });
 

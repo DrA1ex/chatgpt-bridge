@@ -2,31 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { COMMANDS, buildHelpText, commandSuggestions, normalizeCommand } from '../src/interactive/commands.js';
 
-test('server-backed workflow suggestions match the commands the runtime actually executes', () => {
-  const context = { zipflowWorkflowRuntime: {}, state: {} };
-  const values = commandSuggestions('/workflow ', context).map((item) => item.value);
-  assert.deepEqual(values, [
-    'history', 'plan', 'diff', 'report', 'checks', 'fix', 'preset',
-  ]);
-  assert.deepEqual(
-    commandSuggestions('/workflow preset ', context).map((item) => item.value),
-    ['apply-changes', 'fix-until-pass', 'guided-task'],
-  );
-});
-
-test('server-backed apply suggestions expose review modes but not unsupported --force', () => {
-  const serverValues = commandSuggestions('/apply ', { zipflowWorkflowRuntime: {}, state: {} })
-    .map((item) => item.value);
-  assert.deepEqual(serverValues, ['--plan', '--interactive']);
-
-  const valuesWithoutRuntime = commandSuggestions('/apply ', { state: {} }).map((item) => item.value);
-  assert.deepEqual(valuesWithoutRuntime, ['--plan', '--interactive']);
-});
-
 test('interactive commands expose one compact canonical surface', () => {
   assert.deepEqual(COMMANDS.map((item) => item.cmd), [
     '/help', '/chat', '/status', '/connect', '/tab', '/session', '/model', '/effort', '/events', '/theme',
-    '/workflow', '/project', '/task', '/resume', '/recover', '/apply', '/file', '/artifact', '/debug', '/stop',
+    '/resume', '/recover', '/file', '/artifact', '/debug', '/stop',
     '/reset', '/clear', '/quit',
   ]);
 
@@ -44,7 +23,7 @@ test('interactive commands expose one compact canonical surface', () => {
 
   for (const removed of [
     '/tabs', '/sessions', '/themes', '/state', '/info', '/files', '/artifacts', '/download', '/open',
-    '/result', '/responses', '/skills', '/agent', '/watch', '/watch-status', '/unwatch', '/exit',
+    '/project', '/workflow', '/task', '/apply', '/result', '/responses', '/skills', '/agent', '/watch', '/watch-status', '/unwatch', '/exit',
   ]) {
     assert.equal(commandSuggestions(removed).length, 0, `${removed} must not be advertised`);
   }

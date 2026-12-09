@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import http from 'node:http';
-import fs from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
@@ -18,7 +18,6 @@ import { TurnManager } from './turnManager.js';
 import { CodexRpcServer, runCodexStdio } from './codexRpcServer.js';
 import { ProjectService } from './projectService.js';
 import { WorkflowManager } from './workflow/workflowManager.js';
-import { createZipflowBridgeRuntime } from './workflow/server/zipflowBridgeRuntime.js';
 import { normalizeExtensionReloadPolicy } from './extensionStartup.js';
 import { runInteractiveStartupExtensionUpdate } from './interactive/startupExtensionUpdate.js';
 import { shutdownBridgeResources } from './shutdown.js';
@@ -47,7 +46,7 @@ const isExplicitInteractive = args.includes('--interact') || args.includes('-i')
 const isInteractive = !workflowCli && !isDebugClient && !isCodexStdio && !isServerOnly && (isExplicitInteractive || !args.includes('--server'));
 
 function printCliHelp() {
-  console.log(`ChatGPT Browser Bridge\n\nUsage:\n  bridge                         Start the interactive UI and local server\n  bridge workflow run [path]     Run validation/repair cycles and exit\n  bridge workflow serve [path]   Run the bridge and workflow observer without a TUI\n  bridge workflow init [path]    Create bridge.workflow.json\n  bridge workflow validate [path] Validate workflow configuration\n  bridge --server                Start only the HTTP/WebSocket server\n  bridge --debug                 Run debug client\n  bridge --codex-stdio           Run Codex-like stdio adapter\n\nOptions:\n  --project, -p <path>           Open a project for project-aware interactive prompts\n  --workflow <path>              Load a workflow JSON config\n  --auto-open-tab                Open an isolated ChatGPT tab when no safe prompt tab is available\n  --no-auto-open-tab             Disable AUTO_OPEN_TAB for this process\n  --help, -h                     Show this help\n  --version, -v                  Show package version`);
+  console.log(`ChatGPT Browser Bridge\n\nUsage:\n  bridge                         Start the interactive UI and local server\n  bridge workflow run [path]     Run validation/repair cycles and exit\n  bridge workflow serve [path]   Run the bridge and workflow observer without a TUI\n  bridge workflow init [path]    Create bridge.workflow.json\n  bridge workflow validate [path] Validate workflow configuration\n  bridge --server                Start only the HTTP/WebSocket server\n  bridge --debug                 Run debug client\n  bridge --codex-stdio           Run Codex-like stdio adapter\n\nOptions:\n  --workflow <path>              Load a workflow JSON config in server mode\n  --auto-open-tab                Open an isolated ChatGPT tab when no safe prompt tab is available\n  --no-auto-open-tab             Disable AUTO_OPEN_TAB for this process\n  --help, -h                     Show this help\n  --version, -v                  Show package version`);
 }
 
 function packageVersion() {
@@ -77,10 +76,28 @@ function argValue(name) {
   const index = process.argv.indexOf(name);
   return index >= 0 ? process.argv[index + 1] || '' : '';
 }
-const projectPath = argValue('--project') || argValue('-p');
-const workflowPathArg = workflowCli?.configPath
-  ? workflowConfigPath(workflowCli.configPath)
-  : argValue('--workflow') || process.env.WORKFLOW_CONFIG || (isWorkflowService ? workflowConfigPath('') : '');
+if (isInteractive && args.some((arg) => arg === '--project' || arg.startsWith('--project=') || arg === '-p')) {
+  console.error('Use bridge for interactive chat or bridge workflow run <path> with a workflow config.');
+  process.exit(2);
+}
+if (isInteractive && args.some((arg) => arg === '--workflow' || arg.startsWith('--workflow='))) {
+  console.error('Use bridge workflow run <path> or bridge --server --workflow <path>.');
+  process.exit(2);
+}
+function requestedWorkflowPath() {
+  if (isInteractive) return '';
+  if (workflowCli?.configPath) return workflowConfigPath(workflowCli.configPath);
+  const configured = argValue('--workflow') || process.env.WORKFLOW_CONFIG;
+  if (configured) return configured;
+  if (isWorkflowService) return workflowConfigPath('');
+
+  const projectPath = argValue('--project') || argValue('-p');
+  if (!projectPath) return '';
+  const configPath = path.resolve(projectPath, 'bridge.workflow.json');
+  return existsSync(configPath) ? configPath : '';
+}
+
+const workflowPathArg = requestedWorkflowPath();
 const autoOpenTab = args.includes('--auto-open-tab')
   ? true
   : args.includes('--no-auto-open-tab')
@@ -127,10 +144,6 @@ if (isDebugClient) {
   const eventBus = new EventBus({ limit: config.debugEventsLimit });
   const hub = new BrowserExtensionHub(eventBus);
   const fileStore = new FileStore();
-  const zipflowWorkflowRuntime = createZipflowBridgeRuntime({
-    dataDir: config.dataDir,
-    fileStore,
-  });
   const metadataStore = new MetadataStore();
   const bridge = new BrowserBridge(hub, fileStore, eventBus, {
     autoOpenTab,
@@ -191,17 +204,18 @@ if (isDebugClient) {
 
   server.listen(config.port, config.host, async () => {
     log(`HTTP server listening on http://${config.host}:${config.port}`);
-    try {
-      const restored = await workflowManager.restore();
-      if (restored.length) log(`[workflow] restored ${restored.length} persisted workflow(s)`);
-    } catch (err) {
-      logError('[workflow] failed to restore persisted workflows:', err);
-    }
-    const autoWorkflowPath = workflowPathArg || (projectPath && fs.existsSync(path.join(path.resolve(projectPath), 'bridge.workflow.json')) ? path.join(path.resolve(projectPath), 'bridge.workflow.json') : '');
-    let activeWorkflow = null;
-    if (autoWorkflowPath) {
+    if (!isInteractive) {
       try {
-        const absoluteWorkflowPath = path.resolve(autoWorkflowPath);
+        const restored = await workflowManager.restore();
+        if (restored.length) log(`[workflow] restored ${restored.length} persisted workflow(s)`);
+      } catch (err) {
+        logError('[workflow] failed to restore persisted workflows:', err);
+      }
+    }
+    let activeWorkflow = null;
+    if (workflowPathArg) {
+      try {
+        const absoluteWorkflowPath = path.resolve(workflowPathArg);
         const restoredWorkflow = workflowManager.list().find((item) => path.resolve(item.configPath || '') === absoluteWorkflowPath);
         if (restoredWorkflow) {
           activeWorkflow = restoredWorkflow;
@@ -215,7 +229,7 @@ if (isDebugClient) {
           log(`[workflow] loaded ${workflow.id} from ${absoluteWorkflowPath}`);
         }
       } catch (err) {
-        logError(`[workflow] failed to load ${autoWorkflowPath}:`, err);
+        logError(`[workflow] failed to load ${workflowPathArg}:`, err);
         if (isWorkflowService) await shutdown('workflow-load-error', 1);
       }
     }
@@ -247,7 +261,7 @@ if (isDebugClient) {
 
     if (workflowCli?.action === 'serve') {
       if (!activeWorkflow) {
-        logError(`No workflow config was loaded from ${autoWorkflowPath || '(none)'}`);
+        logError(`No workflow config was loaded from ${workflowPathArg || '(none)'}`);
         await shutdown('workflow-serve-config-missing', 1);
         return;
       }
@@ -257,7 +271,7 @@ if (isDebugClient) {
 
     if (workflowCli?.action === 'discard') {
       if (!activeWorkflow) {
-        logError(`No workflow config was loaded from ${autoWorkflowPath || '(none)'}`);
+        logError(`No workflow config was loaded from ${workflowPathArg || '(none)'}`);
         await shutdown('workflow-discard-config-missing', 1);
         return;
       }
@@ -274,7 +288,7 @@ if (isDebugClient) {
 
     if (workflowCli?.action === 'run' || workflowCli?.action === 'resume') {
       if (!activeWorkflow) {
-        logError(`No workflow config was loaded from ${autoWorkflowPath || '(none)'}`);
+        logError(`No workflow config was loaded from ${workflowPathArg || '(none)'}`);
         await shutdown('workflow-run-config-missing', 1);
         return;
       }
@@ -342,12 +356,8 @@ if (isDebugClient) {
         const interactiveResult = await runInteractive({
           bridge,
           fileStore,
-          turnManager,
-          projectService,
-          zipflowWorkflowRuntime,
-          projectPath,
         });
-        await shutdown('interactive-exit', 0, { preserveActiveWork: Boolean(interactiveResult?.preserveActiveWork) });
+        await shutdown('interactive-exit', interactiveResult?.code || 0, { preserveActiveWork: Boolean(interactiveResult?.preserveActiveWork) });
       } catch (err) {
         logError('Interactive mode failed:', err);
         await shutdown('interactive-error', 1);
@@ -365,7 +375,6 @@ if (isDebugClient) {
     const preserveActiveWork = Boolean(options.preserveActiveWork || options.preserveWorkflowRuns);
     await shutdownBridgeResources({
       workflowManager,
-      zipflowWorkflowRuntime,
       bridge,
       hub,
       codexRpcServer,

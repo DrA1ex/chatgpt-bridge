@@ -19,8 +19,6 @@ Authenticated live-browser verification remains a release activity. A new ChatGP
 
 Chrome tab identity is a background-owned transport fact. A content-generated base client ID may be cloned through `sessionStorage`, so it is never authoritative for hub ownership. The background derives the Protocol 5 source client ID from the base ID plus the real Chrome `tabId`; the hub routes by that envelope source and exposes the base value only as diagnostics. Reloading one tab retains its scoped identity, while another tab with cloned page storage remains a separate client.
 
-A workflow fresh-chat request is also a tab-creation operation, not a pseudo-session selection. The interactive wizard opens one Bridge-owned root ChatGPT tab, addresses initialization to that exact scoped client, and persists a workflow binding only after a concrete conversation ID is observed. `new` and temporary `WEB:*` values are not valid stored bindings.
-
 ## Ownership model
 
 | State domain | Sole owner | Other participants |
@@ -313,6 +311,10 @@ Artifact byte streams and layout captures carry a unique transfer ID, immutable 
 The extension refreshes unchanged tab facts every 10 seconds. Semantic-neutral freshness captures update observation recency without counting as request progress or moving the forced-snapshot deadline.
 
 A forced snapshot cannot resend a browser write. An exact active-request snapshot can reconcile generation to stopped without completing the request when its request, lease, owner, response epoch, conversation, and submitted-turn identity match and the page reports generation inactive. Forced snapshots never terminalize requests; canonical completion still requires the normal observation/event path. Deadline callbacks emit canonical events; they never resolve/reject a request directly.
+
+## Interactive console
+
+Terlio owns terminal input and renders the shared BrowserBridge request callbacks for answers, progress, and artifacts. Plain input and `/chat` send the same request shape with the selected conversation, model, effort, and explicitly queued files. The console stores preferences, attachment IDs, and input history per working directory. BrowserBridge handles request submission, resumption, response recovery, and tab ownership.
 
 ## Workflow v3
 

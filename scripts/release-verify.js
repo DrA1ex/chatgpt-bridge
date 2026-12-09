@@ -75,7 +75,6 @@ const FAULT_TESTS = Object.freeze([
   'test/mockTabIdentityParity.test.js',
   'test/workflowChatBootstrap.test.js',
   'test/extensionBackgroundAuth.test.js',
-  'test/workflowWizardNewChat.test.js',
 ]);
 
 const WORKFLOW_COVERAGE_ARGS = Object.freeze([
@@ -93,6 +92,8 @@ const WORKFLOW_COVERAGE_ARGS = Object.freeze([
   'test/workflowState.test.js',
   'test/workflowStoreV3.test.js',
   'test/workflowSurface.test.js',
+  'test/interactivePromptRouting.test.js',
+  'test/interactiveRecoveryFlow.test.js',
   'test/workflowV3Coverage.test.js',
   'test/workflowEffectFaultInjection.test.js',
   'test/workflowControlFaultMatrix.test.js',
@@ -139,7 +140,6 @@ const CAPTURED_FIXTURE_TESTS = Object.freeze([
   'test/mockTabIdentityParity.test.js',
   'test/workflowChatBootstrap.test.js',
   'test/extensionBackgroundAuth.test.js',
-  'test/workflowWizardNewChat.test.js',
 ]);
 
 const PARSER_FIXTURE_TESTS = Object.freeze([

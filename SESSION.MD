@@ -9,9 +9,11 @@
 - Background persistence schema: `6` only.
 - Workflow runtime schema: `3` only.
 - Interactive dependency: exact `terlio.js@1.2.1`.
-- npm packages use the public npm registry; Zipflow uses a pinned public GitHub codeload archive.
+- npm packages use the public npm registry.
 
 The WebUI and extension were exercised together in an isolated headed Chrome test window.
+
+The terminal UI sends direct ChatGPT prompts with explicitly queued files. Headless project workflows are documented in [Workflows](docs/WORKFLOWS.md).
 
 ## Historical session notes
 
@@ -79,7 +81,6 @@ The versioned entries below record earlier source changes and verification resul
 
 ## Workflow implementation
 
-- `/workflow` is the single normal interactive entry point and no workflow starts from an ordinary prompt.
 - The three presets share one workflow v3 reducer and one `nextAction` decision contract.
 - Workflow-owned Git aggregation is part of canonical v3 state, so checkpoint SHAs, base SHA, owned paths, expected path states, and the final commit message survive restart.
 - Passive observation is a subscription/capability, not a separate watcher lifecycle.

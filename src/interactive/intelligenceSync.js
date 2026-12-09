@@ -94,7 +94,7 @@ export class InteractiveIntelligenceSync {
     if (this.running) return await this.running;
     const bridge = this.runtime.options.bridge;
     const health = bridge.health();
-    const active = health.activeClient || health.clients?.[0] || null;
+    const active = health.activeClient;
     if (!active?.id) return null;
     const desired = desiredIntelligence({ state: this.runtime.state });
     const key = JSON.stringify([active.id, active.session?.id || '', desired.model, desired.effort]);
@@ -126,7 +126,7 @@ export class InteractiveIntelligenceSync {
           this.runtime.pushEntry({
             kind: 'system',
             title: 'ChatGPT effort synchronized',
-            body: `${snapshot.effort || 'unknown'} → ${desired.effort}\nProject setting applied`,
+            body: `${snapshot.effort || 'unknown'} → ${desired.effort}\nConsole preference applied`,
           });
         }
         if (recoveringFromWait) {

@@ -5,8 +5,8 @@ export const EXIT_COMMANDS = new Set(['/quit']);
 
 export const COMMANDS = [
   { cmd: '/help', category: 'System', usage: '/help', detail: '', description: 'Show command overview' },
-  { cmd: '/chat', category: 'Messages', usage: '/chat <text>', detail: '<text>', description: 'Send a direct prompt without project ZIP context' },
-  { cmd: '/status', category: 'Connection', usage: '/status', detail: '', description: 'Show bridge, tab, session, file and project state' },
+  { cmd: '/chat', category: 'Messages', usage: '/chat <text>', detail: '<text>', description: 'Send a prompt to ChatGPT' },
+  { cmd: '/status', category: 'Connection', usage: '/status', detail: '', description: 'Show connection, session, and queued files' },
   { cmd: '/connect', category: 'Connection', usage: '/connect', detail: '', description: 'Show setup URL and connection hint' },
   { cmd: '/tab', category: 'Connection', usage: '/tab [list|id|auto|drop id]', detail: '<action>', description: 'List, show, select, or drop a browser tab' },
   { cmd: '/session', category: 'Session', usage: '/session [list|id|new]', detail: '<action>', description: 'List, show, select, or create a ChatGPT session' },
@@ -14,17 +14,13 @@ export const COMMANDS = [
   { cmd: '/effort', category: 'Model', usage: '/effort [value|default|list]', detail: '<value>', description: 'Show or set reasoning effort' },
   { cmd: '/events', category: 'Model', usage: '/events [quiet|normal|verbose]', detail: '<level>', description: 'Show or set event verbosity' },
   { cmd: '/theme', category: 'Appearance', usage: '/theme [list|name]', detail: '<name>', description: 'Show, list, or apply a Terlio theme' },
-  { cmd: '/workflow', category: 'Workflow', usage: '/workflow [history|plan|diff|report|checks|fix|preset]', detail: '<action>', bareDetail: '(open workflow)', description: 'Open or inspect the current workflow' },
-  { cmd: '/project', category: 'Project', usage: '/project [open|scan|pack|sync|session|skills|agent]', detail: '<action>', description: 'Inspect or manage the current project' },
-  { cmd: '/task', category: 'Project', usage: '/task <text>', detail: '<text>', description: 'Run a project task that requires a ZIP result' },
-  { cmd: '/resume', category: 'Project', usage: '/resume', detail: '', description: 'Attach to a prompt already running in the active tab' },
-  { cmd: '/recover', category: 'Project', usage: '/recover [list|n] [--apply|--force]', detail: '<answer|flag>', description: 'Recover a recent visible ChatGPT answer' },
-  { cmd: '/apply', category: 'Project', usage: '/apply [zipPath] [--plan|--interactive]', detail: '<zip|flag>', description: 'Review and apply the selected result or local ZIP' },
-  { cmd: '/file', category: 'Files', usage: '/file [list|add|remove|clear|stored|delete]', detail: '<action>', description: 'Manage queued and locally stored files' },
+  { cmd: '/resume', category: 'Messages', usage: '/resume', detail: '', description: 'Attach to a prompt already running in the active tab' },
+  { cmd: '/recover', category: 'Messages', usage: '/recover [list|n]', detail: '<answer>', description: 'Recover a recent visible ChatGPT answer' },
+  { cmd: '/file', category: 'Files', usage: '/file [list|add|remove|clear|clear-ui|stored|delete]', detail: '<action>', description: 'Manage queued and locally stored files' },
   { cmd: '/artifact', category: 'Artifacts', usage: '/artifact [list|download|open]', detail: '<action>', description: 'List, download, or open answer artifacts' },
   { cmd: '/debug', category: 'System', usage: '/debug [n]', detail: '<count>', description: 'Show recent diagnostic events' },
   { cmd: '/stop', category: 'System', usage: '/stop', detail: '', description: 'Cancel the active request' },
-  { cmd: '/reset', category: 'System', usage: '/reset', detail: '', description: 'Reset local interactive scope state' },
+  { cmd: '/reset', category: 'System', usage: '/reset', detail: '', description: 'Reset local console settings and history' },
   { cmd: '/clear', category: 'System', usage: '/clear', detail: '', description: 'Clear the terminal transcript' },
   { cmd: '/quit', category: 'System', usage: '/quit', detail: '', description: 'Exit interactive mode' },
 ];
@@ -38,21 +34,16 @@ const BARE_COMMAND_HELP = new Map([
   ['/effort', 'Show the current reasoning effort'],
   ['/events', 'Show the current event verbosity'],
   ['/theme', 'Show the current terminal theme'],
-  ['/workflow', 'Open the current server-backed workflow'],
   ['/file', 'List queued attachments'],
   ['/artifact', 'List artifacts from recent answers'],
   ['/debug', 'Show the default recent diagnostic snapshot'],
-  ['/project', 'Show the current project status'],
   ['/recover', 'List recent recoverable ChatGPT answers'],
-  ['/apply', 'Apply the currently selected ZIP result'],
 ]);
 
 const COMMAND_PRIORITY = new Map([
   ['/session', 0],
-  ['/workflow', 1],
-  ['/project', 2],
-  ['/chat', 3],
-  ['/help', 4],
+  ['/chat', 1],
+  ['/help', 2],
 ]);
 
 export function normalizeCommand(line) {
@@ -71,19 +62,9 @@ export function normalizeCommand(line) {
     if (rest.startsWith('select ')) return raw;
     return `/session select ${rest}`;
   }
-  if (cmd === '/theme') {
-    if (!rest) return raw;
-    return raw;
-  }
-  if (cmd === '/project') {
-    if (!rest) return raw;
-    if (/^(open|scan|pack|sync|session|skills|agent)\b/.test(rest)) return raw;
-    return `/project open ${rest}`;
-  }
   if (cmd === '/file') {
     if (!rest) return '/file list';
-    if (/^(clear|clear-ui|list|stored)\b/.test(rest)) return raw;
-    if (/^(remove|delete|add)\s+/.test(rest)) return raw;
+    if (/^(clear-ui|clear|list|stored|remove|delete|add)(?:\s|$)/.test(rest)) return raw;
     return `/file add ${rest}`;
   }
   if (cmd === '/artifact') {
@@ -95,9 +76,9 @@ export function normalizeCommand(line) {
 
 export function parseInteractiveRequestCommand(line) {
   const normalized = normalizeCommand(line);
-  const match = normalized.match(/^\/(chat|task)(?:\s+([\s\S]+))?$/i);
+  const match = normalized.match(/^\/chat(?:\s+([\s\S]+))?$/i);
   if (!match) return null;
-  return { kind: match[1].toLowerCase(), prompt: String(match[2] || '').trim(), normalized };
+  return { prompt: String(match[1] || '').trim() };
 }
 
 export function buildHelpText() {
@@ -107,7 +88,7 @@ export function buildHelpText() {
     groups.get(item.category).push(item);
   }
   const lines = [
-    'Plain text uses the opened project as context and attaches a fresh project ZIP. Use /chat for a prompt without project ZIP context; /task requires an updated ZIP result.',
+    'Type a message or use /chat to send it to ChatGPT. Use /file add to attach local files.',
     'Type / to see commands. Complete a command to see its parameters. Ctrl+B opens full runtime details.',
     '',
     'Keyboard:',
@@ -147,13 +128,13 @@ export function commandSuggestions(input, context = {}) {
           ...item,
           kind: 'command-bare',
           label: item.cmd,
-          detail: item.bareDetail || '(no arguments)',
+          detail: '(no arguments)',
           description: bareDescription,
           insert: item.cmd,
           executeBare: true,
           appendSpace: false,
         });
-        if (item.cmd !== '/workflow' && item.detail) {
+        if (item.detail) {
           result.push({
             ...item,
             kind: 'command-options',
@@ -236,40 +217,12 @@ function argumentSuggestions(command, argumentsText, context) {
       choice('verbose', 'Include raw diagnostic events'),
     ], current, command, completed);
   }
-  if (command === '/workflow') return workflowSuggestions({ current, completed, context, command });
   if (command === '/file') return fileSuggestions({ current, completed, command });
   if (command === '/artifact') return artifactSuggestions({ current, completed, context, command });
-  if (command === '/project') return projectSuggestions({ current, completed, command });
-  if (command === '/recover') return filterChoices([
-    choice('list', 'List recent recoverable answers'),
-    choice('--apply', 'Apply the recovered ZIP after selection'),
-    choice('--force', 'Skip interactive apply confirmation'),
-  ], current, command, completed);
-  if (command === '/apply') return filterChoices([
-    choice('--plan', 'Open the apply review without dispatching an action'),
-    choice('--interactive', 'Open the interactive apply review'),
-  ], current, command, completed);
-  return [];
-}
-
-function workflowSuggestions({ current, completed, command }) {
-  if (completed[0] === 'preset' && completed.length === 1) {
-    return filterChoices([
-      choice('apply-changes', 'Apply ChatGPT project ZIP results through Zipflow'),
-      choice('fix-until-pass', 'Iterate on project checks until they pass'),
-      choice('guided-task', 'Configure a server-backed guided task workflow'),
-    ], current, command, completed);
+  if (command === '/recover' && !completed.length) {
+    return filterChoices([choice('list', 'List recent assistant answers')], current, command, completed);
   }
-  if (completed.length) return [];
-  return filterChoices([
-    choice('history', 'Show recent workflow history'),
-    choice('plan', 'Show the current workflow plan'),
-    choice('diff', 'Show a workflow diff for one path', { continue: true }),
-    choice('report', 'Print the current workflow report'),
-    choice('checks', 'Run configured project checks'),
-    choice('fix', 'Repair the project until checks pass'),
-    choice('preset', 'Configure a workflow preset', { continue: true }),
-  ], current, command, completed);
+  return [];
 }
 
 function tabSuggestions({ current, completed, context, command }) {
@@ -330,33 +283,6 @@ function artifactSuggestions({ current, completed, context, command }) {
     return filterChoices(artifactChoices(context), current, command, completed);
   }
   return [];
-}
-
-function projectSuggestions({ current, completed, command }) {
-  if (completed[0] === 'session' && completed.length === 1) {
-    return filterChoices([
-      choice('list', 'List local project threads'),
-      choice('new', 'Create a new local project thread'),
-      choice('use', 'Select a local project thread', { continue: true }),
-    ], current, command, completed);
-  }
-  if (completed[0] === 'skills' && completed.length === 1) {
-    return filterChoices([
-      choice('list', 'List available and enabled skills'),
-      choice('enable', 'Enable project skills', { continue: true }),
-      choice('disable', 'Disable project skills', { continue: true }),
-    ], current, command, completed);
-  }
-  if (completed.length) return [];
-  return filterChoices([
-    choice('open', 'Open or switch project root', { continue: true }),
-    choice('scan', 'Build project tree and symbol context'),
-    choice('pack', 'Create or reuse a project snapshot ZIP'),
-    choice('sync', 'Force-create the current snapshot ZIP'),
-    choice('session', 'Manage local project threads', { continue: true }),
-    choice('skills', 'Manage project skills', { continue: true }),
-    choice('agent', 'Show AGENT.md discovery status'),
-  ], current, command, completed);
 }
 
 function themeChoices(context = {}) {

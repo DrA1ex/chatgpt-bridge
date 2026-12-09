@@ -1,18 +1,3 @@
-export function shouldRouteToProjectChat(state = {}, options = {}, message = '') {
-  const text = String(message || '').trim();
-  return Boolean(
-    text &&
-    state?.projectRoot &&
-    options?.projectService &&
-    options?.turnManager
-  );
-}
-
-export function resolvePromptRoute(state = {}, options = {}, message = '') {
-  if (shouldRouteToProjectChat(state, options, message)) return { kind: 'project-chat' };
-  return { kind: 'chat' };
-}
-
 export function shouldNavigateCommandSuggestions(input = '', completionActive = false) {
   if (!completionActive) return false;
   return String(input || '').trimStart().startsWith('/');

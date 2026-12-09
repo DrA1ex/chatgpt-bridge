@@ -30,7 +30,6 @@ import {
   scrollbarForWindow,
   transcriptScrollLabel,
 } from './terlioScroll.js';
-import { renderWorkflowSurface } from './workflowSurfaces/index.js';
 
 export const INTERACTIVE_THEME = resolveInteractiveTheme(DEFAULT_INTERACTIVE_THEME_NAME);
 
@@ -51,19 +50,9 @@ export function prepareInteractiveView(model, viewport = {}) {
   const state = model.state || {};
   const editorDisplay = model.editor?.getDisplayModel?.() || { value: String(model.editor?.value || ''), cursor: Number(model.editor?.cursor) || 0 };
   const editorRows = Math.max(1, Math.min(5, model.editor?.visualLineCount?.(Math.max(4, width - 4)) || String(editorDisplay.value || '').split('\n').length));
-  const surfaceOpen = Boolean(model.workflowSurface?.opened);
-  const surfaceInputOpen = Boolean(model.workflowSurface?.input?.opened);
-  const suggestionCapacity = model.detailsOpen || surfaceOpen ? 0 : resolveSuggestionCapacity(width, height);
+  const suggestionCapacity = model.detailsOpen ? 0 : resolveSuggestionCapacity(width, height);
   const suggestions = suggestionRows(model, width, suggestionCapacity);
-  const visibleSuggestionRows = suggestions.length;
-  const surfaceEditor = model.workflowSurface?.input?.editor;
-  const surfaceEditorRows = Math.max(1, Math.min(
-    5,
-    surfaceEditor?.visualLineCount?.(Math.max(4, width - 4)) || 1,
-  ));
-  const inputHeight = surfaceInputOpen
-    ? surfaceEditorRows + 2
-    : model.detailsOpen || surfaceOpen ? 0 : editorRows + 2 + visibleSuggestionRows;
+  const inputHeight = model.detailsOpen ? 0 : editorRows + 2 + suggestions.length;
   const overlay = renderOverlay(model, theme);
   const overlayHeight = overlay ? 5 : 0;
   const layout = resolveInteractiveLayout({ width, height, inputHeight, overlayHeight });
@@ -77,33 +66,18 @@ export function prepareInteractiveView(model, viewport = {}) {
     ? resolveTranscriptScroll(model.detailsScroll || {}, { totalRows: detailsLines.length, visibleRows })
     : model.detailsScroll || null;
   const header = renderHeader({ health, state, busy: model.busy, phase: model.phase, tick: model.tick, width, theme });
-  const main = surfaceOpen
-    ? renderWorkflowSurfacePanel({ model, width, height: layout.mainHeight, theme })
-    : model.detailsOpen
+  const main = model.detailsOpen
     ? renderDetailsPanel({ model, lines: detailsLines, width, height: layout.mainHeight, details, theme })
     : renderMain({ model, layout, chatLines, transcript, theme });
-  const input = surfaceInputOpen ? renderInput({
-    model,
-    suggestions: [],
-    suggestionCapacity: 0,
-    width: layout.inputWidth,
-    height: inputHeight,
-    editorRows: surfaceEditorRows,
-    editorDisplay: surfaceEditor?.getDisplayModel?.(),
-    editor: surfaceEditor,
-    theme,
-    titleOverride: ' action input JSON › ',
-    placeholderOverride: '{}',
-  }) : model.detailsOpen || surfaceOpen ? null : renderInput({
+  const input = model.detailsOpen ? null : renderInput({
     model,
     suggestions,
-    suggestionCapacity: visibleSuggestionRows,
+    suggestionCapacity,
     width: layout.inputWidth,
     height: inputHeight,
     editorRows,
     editorDisplay,
     theme,
-    hint: '',
   });
   const footer = Text(fitInline(color(theme, 'muted', footerHint(model, layout, transcript, suggestions.length)), width), { wrap: false });
   const children = [header, main, overlay, input, footer].filter(Boolean);
@@ -121,14 +95,12 @@ export function renderHeader({ health = {}, state = {}, busy = false, phase = 'i
   const statusToken = health.ok ? 'success' : health.needsSelection ? 'warning' : 'danger';
   const runtime = deriveInteractiveRuntimeStatus(health, busy, phase);
   const spinner = runtime.active ? `${['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][tick % 10]} ${runtime.label}` : runtime.label;
-  const projectName = state.projectRoot ? state.projectRoot.split(/[\\/]/).filter(Boolean).at(-1) : 'none';
   const innerWidth = Math.max(12, width - 4);
   const left = `${color(theme, statusToken, status)}  ${compactTabLabel(activeClient)}${innerWidth >= 58 ? `  ·  tabs ${health.clients?.length || 0}` : ''}`;
   const requestRef = runtime.requestId ? shortRef(runtime.requestId, innerWidth >= 110 ? 18 : 10) : '';
   const rightText = requestRef ? `${spinner} · ${requestRef}` : spinner;
   const right = color(theme, runtimeToken(runtime.color), rightText);
   const metadata = packMetadataLine([
-    { long: `Project ${projectName}`, short: `P ${shortRef(projectName, 14)}`, required: true },
     { long: `Session ${state.sessionId || 'current tab'}`, short: `S ${shortRef(state.sessionId || 'current', 14)}`, required: true },
     { long: `Model ${state.currentModel || state.model || 'default'}`, short: `M ${shortRef(state.currentModel || state.model || 'default', 14)}` },
     { long: `Effort ${state.currentEffort || state.effort || 'default'}`, short: `E ${state.currentEffort || state.effort || 'default'}` },
@@ -165,11 +137,11 @@ export function renderMain({ model, layout, chatLines, transcript, theme = INTER
   return Row({ gap: 1, widths: [layout.leftWidth, layout.chatWidth, layout.rightWidth], height: layout.mainHeight }, left, chatPane, right);
 }
 
-export function renderInput({ model, suggestions = [], suggestionCapacity = 5, width = 100, height = 4, editorRows = 1, editorDisplay = null, editor = null, theme = INTERACTIVE_THEME, hint = '', titleOverride = '', placeholderOverride = '' } = {}) {
-  const activeEditor = editor || model.editor;
+export function renderInput({ model, suggestions = [], suggestionCapacity = 5, width = 100, height = 4, editorRows = 1, editorDisplay = null, theme = INTERACTIVE_THEME } = {}) {
+  const activeEditor = model.editor;
   const busy = Boolean(model.busy || model.confirmPrompt);
-  const placeholder = placeholderOverride || (busy ? 'request is running; type /stop or press Ctrl+C' : hint || 'type a message or /help');
-  const title = titleOverride || (busy ? ' busy › ' : ' bridge › ');
+  const placeholder = busy ? 'working…' : 'type a message or /help';
+  const title = busy ? ' busy › ' : ' bridge › ';
   const editorHeight = Math.max(1, Math.min(5, Number(editorRows) || 1));
   const display = editorDisplay || activeEditor?.getDisplayModel?.() || { value: activeEditor?.value || '', cursor: activeEditor?.cursor || 0 };
   const editorNode = TextEditorView({
@@ -183,55 +155,6 @@ export function renderInput({ model, suggestions = [], suggestionCapacity = 5, w
   });
   const rows = suggestions.map((item) => Text(item.selected ? color(theme, 'selected', item.text) : color(theme, 'suggestion', item.text), { wrap: false }));
   return Column({ height }, ...rows.slice(-suggestionCapacity), editorNode);
-}
-
-function renderWorkflowSurfacePanel({ model, width, height, theme }) {
-  const view = renderWorkflowSurface(model.workflowSurface?.surface || {});
-  const navigation = model.workflowSurface?.navigation || {};
-  const contentWidth = Math.max(12, width - 6);
-  const lines = [
-    color(theme, 'accent', view.title || 'Workflow'),
-    view.summary ? color(theme, 'muted', view.summary) : '',
-    ...view.lines,
-    '',
-    color(theme, 'accent', 'Actions'),
-    ...view.actions.map((action, index) => {
-      const selected = action.id === navigation.focusActionId;
-      const marker = selected ? '›' : ' ';
-      const detail = action.enabled ? action.description : action.disabledReason;
-      const token = !action.enabled
-        ? 'muted'
-        : selected
-          ? 'selected'
-          : action.role === 'destructive' ? 'danger' : 'suggestion';
-      return color(theme, token, `${marker} [${index + 1}] ${action.label}${detail ? ` · ${detail}` : ''}`);
-    }),
-  ];
-  const wrapped = lines.flatMap((line) => wrapText(line, contentWidth));
-  const visibleRows = Math.max(1, height - 2);
-  const scroll = resolveTranscriptScroll(model.workflowSurface?.scroll || {}, {
-    totalRows: wrapped.length,
-    visibleRows,
-  });
-  const window = visibleWindowLines(wrapped, { height: visibleRows, scroll: scroll.scroll });
-  const gutter = scrollbarForWindow({ totalRows: wrapped.length, visibleRows, scroll: window.scroll });
-  if (model.workflowSurface?.scroll) model.workflowSurface.scroll.scroll = window.scroll;
-  const rows = window.lines.map((line, index) => Text(
-    `${fitInline(line, contentWidth)} ${color(theme, 'muted', gutter[index])}`,
-    { wrap: false },
-  ));
-  const status = model.workflowSurface?.busy
-    ? ' · working'
-    : model.workflowSurface?.lastError?.message
-      ? ` · ${model.workflowSurface.lastError.message}`
-      : '';
-  return Box({
-    border: true,
-    borderColor: model.workflowSurface?.lastError ? theme.danger : theme.accent,
-    padding: { left: 1, right: 1 },
-    title: ` Workflow${status} · Esc close `,
-    height,
-  }, ...rows);
 }
 
 export function suggestionRows(model, width = 100, visibleCount = 5) {
@@ -261,7 +184,6 @@ function suggestionContext(model = {}) {
   return {
     state: model.state || {},
     health: model.health || {},
-    workflow: model.workflow || null,
   };
 }
 
@@ -417,7 +339,6 @@ function compactContextLines(model) {
   return [
     `Connection: ${health.ok ? 'connected' : health.needsSelection ? 'select tab' : 'offline'} · ${active?.title || active?.id || '(no tab)'}`,
     `Tab id: ${active?.id || '(none)'}`,
-    `Project: ${state.projectRoot || '(none)'}`,
     `Session: ${state.sessionId || 'current tab'}`,
     `Model: ${state.currentModel || state.model || 'default'} · Effort: ${state.currentEffort || state.effort || 'default'}`,
     `Files: ${state.pendingAttachments?.length || 0} · Theme: ${state.themeName || DEFAULT_INTERACTIVE_THEME_NAME}`,
@@ -432,7 +353,6 @@ function contextLines(model) {
   return [
     `Connection: ${health.ok ? 'connected' : health.needsSelection ? 'select tab' : 'offline'}`,
     `Tab: ${active?.title || active?.id || '(none)'}`,
-    `Project: ${state.projectRoot ? state.projectRoot.split(/[\\/]/).filter(Boolean).at(-1) : '(none)'}`,
     `Session: ${shortRef(state.sessionId || 'current tab', 24)}`,
     `Model: ${shortRef(state.currentModel || state.model || 'default', 22)}`,
     `Effort: ${state.currentEffort || state.effort || 'default'}`,
@@ -472,10 +392,6 @@ function panelFromLines(title, lines, { height, theme, token, tail = true }) {
 }
 
 function footerHint(model, layout, transcript, suggestionCount = 0) {
-  if (model.workflowSurface?.opened) {
-    if (model.workflowSurface.input?.opened) return 'Enter run  ·  Shift+Enter newline  ·  Esc cancel input';
-    return '↑/↓ choose action  ·  Enter run  ·  1–9 select  ·  PgUp/PgDn scroll  ·  Esc close';
-  }
   if (model.confirmPrompt) return 'y approve  ·  n/Esc cancel';
   if (model.interruptPrompt) return 'c cancel  ·  d detach  ·  Esc continue';
   if (model.detailsOpen) return 'Ctrl+B close details';

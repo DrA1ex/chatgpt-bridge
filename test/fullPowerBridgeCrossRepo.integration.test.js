@@ -126,7 +126,6 @@ test('direct Manager-to-Bridge execution works across the real Node and Python p
     ...process.env,
     ENV_FILE: envFile,
     DATA_DIR: dataDir,
-    ZIPFLOW_HOME: path.join(root, 'zipflow'),
     HOST: '127.0.0.1',
     PORT: String(nodePort),
     PUBLIC_BASE_URL: `http://127.0.0.1:${nodePort}`,

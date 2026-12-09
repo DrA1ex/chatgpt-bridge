@@ -5,8 +5,6 @@ import {
   listArtifacts,
   listFiles,
   openArtifact,
-  openProject,
-  printAgent,
   printAttachments,
   printClients,
   printCurrentClient,
@@ -14,27 +12,19 @@ import {
   printEfforts,
   printHealth,
   printModels,
-  printProjectStatus,
-  printProjectThreads,
   printSessions,
-  printSkills,
-  recoverLatestResponse,
   resolveClientSelector,
   resolveFromList,
   resolveModelToken,
-  runDirectPrompt,
-  runProjectTask,
-  runResume,
 } from './controller.js';
 import { bytes, shellSplit } from './format.js';
 import {
   EFFORTS,
   EVENT_LEVELS,
   makeDefaultState,
-  switchSessionScope,
 } from './state.js';
 import { INTERACTIVE_THEME_PROFILES, interactiveThemeProfile, isInteractiveThemeName } from './terlioThemes.js';
-import { runServerWorkflowCommand, startServerArchiveWorkflow } from './serverWorkflowCommands.js';
+import { recoverLatestResponse } from './recovery.js';
 
 function printHelp() {
   console.log(buildHelpText());
@@ -63,17 +53,8 @@ async function identifyInteractiveTab(bridge, client) {
 
 export async function handleCommand(message, context) {
   message = normalizeCommand(message);
-  const { bridge, fileStore, state, projectService, turnManager } = context;
+  const { bridge, fileStore, state } = context;
   const [command, ...tokens] = shellSplit(message);
-  const rest = message.slice(command.length).trim();
-  const serverCommand = (args) => runServerWorkflowCommand({
-    ...context,
-    requestProjectArtifact: (prompt) => runProjectTask(prompt, {
-      ...context,
-      autoHandoff: false,
-    }),
-  }, args);
-
   if (message === '/help') { printHelp(); return true; }
 
   if (message === '/connect') {
@@ -85,11 +66,6 @@ export async function handleCommand(message, context) {
     return true;
   }
   if (message === '/status') { printHealth(bridge, state); return true; }
-
-  if (command === '/workflow') {
-    await serverCommand(tokens);
-    return true;
-  }
 
   if (command === '/tab') {
     const sub = tokens[0] || 'current';
@@ -103,6 +79,8 @@ export async function handleCommand(message, context) {
     }
     if (sub === 'auto') {
       bridge.clearSelectedClient();
+      state.sessionId = '';
+      state.lastSessions = [];
       console.log('Client selection cleared. Auto-selection is used only when exactly one tab is connected.');
       return true;
     }
@@ -110,22 +88,23 @@ export async function handleCommand(message, context) {
       const selector = tokens.slice(1).join(' ').trim();
       if (!selector) { console.log('Usage: /tab drop <id|index>'); return true; }
       const target = resolveClientSelector(bridge, selector);
+      const wasSelected = bridge.health().activeClient?.id === target.id;
       const dropped = bridge.dropClient(target.id);
+      if (wasSelected) {
+        state.sessionId = '';
+        state.lastSessions = [];
+      }
       console.log(`Dropped client locally: ${dropped.id}`);
       return true;
     }
     const selector = tokens.join(' ').trim();
     const target = resolveClientSelector(bridge, selector);
     const selected = bridge.selectClient(target.id);
+    state.sessionId = '';
+    state.lastSessions = [];
     console.log(`Selected client: ${selected.id}`);
     if (selected.url) console.log(selected.url);
     await identifyInteractiveTab(bridge, selected);
-    return true;
-  }
-
-  if (message === '/stop') {
-    const cancelled = bridge.cancelActive('Cancelled from interactive /stop');
-    console.log(`Cancelled requests: ${cancelled}`);
     return true;
   }
 
@@ -134,7 +113,6 @@ export async function handleCommand(message, context) {
     console.log('Interactive state reset. Active ChatGPT tab was not modified.');
     return true;
   }
-
 
   if (command === '/theme') {
     const name = String(tokens[0] || '').trim().toLowerCase();
@@ -178,14 +156,14 @@ export async function handleCommand(message, context) {
   }
 
   if (message === '/session current') {
-    console.log(`Session: ${state.sessionId || '(current tab)'}`);
+    console.log(`Session: ${state.sessionId || bridge.health().activeClient?.session?.id || '(current tab)'}`);
     return true;
   }
 
   if (message === '/session new') {
     const result = await bridge.newSession();
     const session = result.session || result.current || null;
-    if (session?.id) switchSessionScope(state, session.id);
+    state.sessionId = session?.id === 'new' ? '' : session?.id || '';
     state.lastSessions = result.sessions || (session ? [session] : []);
     console.log('Created new interactive session');
     console.log(`Session: ${session?.id || session?.title || '(unknown)'}`);
@@ -201,7 +179,7 @@ export async function handleCommand(message, context) {
     const session = resolveFromList(target, state.lastSessions, 'session');
     const result = await bridge.selectSession(session.id);
     const selected = result.session || session;
-    switchSessionScope(state, selected.id || session.id);
+    state.sessionId = selected.id || session.id;
     state.lastSessions = result.sessions || state.lastSessions;
     console.log(`Selected session: ${selected.title || selected.id}`);
     if (selected.url) console.log(selected.url);
@@ -247,142 +225,14 @@ export async function handleCommand(message, context) {
     return true;
   }
 
-
-  if (command === '/project') {
-    const sub = tokens[0] || '';
-    if (!sub) { printProjectStatus(state); return true; }
-    if (sub === 'open') {
-      const projectPath = tokens.slice(1).join(' ');
-      if (!projectPath) { console.log('Usage: /project open <path>'); return true; }
-      const project = await openProject(projectService, turnManager, state, projectPath);
-      console.log(`[project] opened ${project.name} · ${project.root}`);
-      if (state.projectThreads.length) {
-        console.log('Existing local threads:');
-        printProjectThreads(state);
-      } else {
-        console.log('No local thread yet. Use /project session new.');
-      }
-      return true;
-    }
-    if (sub === 'scan') {
-      if (!state.projectRoot) { console.log('No project opened.'); return true; }
-      const scan = await projectService.scan(state.projectRoot, { skills: state.enabledSkills });
-      state.lastProjectScan = scan;
-      state.projectId = scan.project.id;
-      console.log(`[project] snapshot ${scan.snapshotId}`);
-      console.log(`[project] ${scan.files.length} files included · ${scan.ignored.length} ignored · ${bytes(scan.totalBytes)}`);
-      console.log(scan.agent.path ? `[agent] ${scan.agent.path}` : '[agent] not found');
-      if (scan.skills.length) console.log(`[skills] available: ${scan.skills.map((skill) => skill.name).join(', ')}`);
-      return true;
-    }
-    if (sub === 'pack' || sub === 'sync') {
-      if (!state.projectRoot) { console.log('No project opened.'); return true; }
-      const pack = await projectService.pack(state.projectRoot, { threadId: state.projectThreadId, skills: state.enabledSkills, force: sub === 'sync', snapshotPolicy: sub === 'sync' ? 'always' : 'reuse-if-unchanged' });
-      state.lastProjectPack = pack;
-      state.lastProjectScan = pack.scan;
-      state.projectId = pack.project.id;
-      console.log(`[project] packed ${pack.file.name} · ${pack.file.id} · ${bytes(pack.file.size)}`);
-      console.log(`[project] snapshot ${pack.snapshotId} · ${pack.shouldAttach ? 'will attach on next task' : 'already uploaded for this thread'}`);
-      return true;
-    }
-    if (sub === 'session') {
-      const action = tokens[1] || 'list';
-      if (action === 'list') {
-        if (!state.projectRoot) { console.log('No project opened.'); return true; }
-        state.projectThreads = await projectService.listThreadsForProject(state.projectRoot, turnManager);
-        printProjectThreads(state);
-        return true;
-      }
-      if (action === 'new') {
-        if (!state.projectRoot) { console.log('No project opened.'); return true; }
-        const title = state.projectRoot.split(/[\/]/).filter(Boolean).pop() || 'Project';
-        const thread = await turnManager.createThread({ title, cwd: state.projectRoot, metadata: { project: true, projectId: state.projectId } });
-        state.projectThreadId = thread.id;
-        await projectService.setCurrentThread(state.projectRoot, thread.id);
-        state.projectThreads = await projectService.listThreadsForProject(state.projectRoot, turnManager);
-        console.log(`[project] new thread: ${thread.title} · ${thread.id}`);
-        return true;
-      }
-      if (action === 'use' || action === 'select') {
-        if (!state.projectRoot) { console.log('No project opened.'); return true; }
-        const target = tokens.slice(2).join(' ');
-        if (!target) { console.log('Usage: /project session use <id|index>'); return true; }
-        if (!state.projectThreads.length) state.projectThreads = await projectService.listThreadsForProject(state.projectRoot, turnManager);
-        const thread = resolveFromList(target, state.projectThreads, 'thread');
-        state.projectThreadId = thread.id;
-        await projectService.setCurrentThread(state.projectRoot, thread.id);
-        console.log(`[project] using thread: ${thread.title || thread.id} · ${thread.id}`);
-        return true;
-      }
-      console.log('Usage: /project session [list|new|use <id|index>]');
-      return true;
-    }
-    if (sub === 'skills') {
-      const action = tokens[1] || 'list';
-      if (action === 'list' || action === 'reload') { await printSkills(projectService, state); return true; }
-      if (action === 'enable') {
-        const names = tokens.slice(2);
-        if (!names.length) { console.log('Usage: /project skills enable <name...>'); return true; }
-        state.enabledSkills = Array.from(new Set([...(state.enabledSkills || []), ...names])).sort();
-        if (state.projectRoot) await projectService.setEnabledSkills(state.projectRoot, state.enabledSkills);
-        console.log(`[skills] enabled: ${state.enabledSkills.join(', ')}`);
-        return true;
-      }
-      if (action === 'disable') {
-        const names = new Set(tokens.slice(2));
-        if (!names.size) { console.log('Usage: /project skills disable <name...>'); return true; }
-        state.enabledSkills = (state.enabledSkills || []).filter((name) => !names.has(name));
-        if (state.projectRoot) await projectService.setEnabledSkills(state.projectRoot, state.enabledSkills);
-        console.log(`[skills] enabled: ${state.enabledSkills.length ? state.enabledSkills.join(', ') : '(none)'}`);
-        return true;
-      }
-      console.log('Usage: /project skills [list|enable <name...>|disable <name...>]');
-      return true;
-    }
-    if (sub === 'agent') {
-      await printAgent(projectService, state);
-      return true;
-    }
-    console.log('Usage: /project | /project open <path> | /project scan | /project pack | /project sync | /project session [list|new|use <id|index>] | /project skills [list|enable|disable] | /project agent');
-    return true;
-  }
-
-  if (command === '/chat') {
-    const prompt = rest;
-    if (!prompt) { console.log('Usage: /chat <text>'); return true; }
-    await runDirectPrompt(prompt, context);
-    return true;
-  }
-
-  if (command === '/resume') {
-    await runResume(context);
-    return true;
-  }
-
-  if (command === '/task') {
-    const prompt = rest;
-    if (!prompt) { console.log('Usage: /task <prompt>'); return true; }
-    await runProjectTask(prompt, context);
-    return true;
-  }
-
-  if (command === '/apply') {
-    const pathArg = tokens.find((token) => !token.startsWith('--')) || '';
-    if (tokens.includes('--force')) {
-      throw Object.assign(new Error(
-        '`/apply --force` is unavailable; approve only actions advertised by Zipflow.',
-      ), { code: 'WORKFLOW_FORCE_UNSUPPORTED' });
-    }
-    const unknownFlag = tokens.find((token) => token.startsWith('--')
-      && !['--plan', '--interactive'].includes(token));
-    if (unknownFlag) throw new Error(`Unsupported /apply option: ${unknownFlag}`);
-    await startServerArchiveWorkflow(context, { explicitPath: pathArg });
-    return true;
-  }
-
   if (command === '/recover') {
-    const indexToken = tokens.find((token) => /^\d+$/.test(token));
-    await recoverLatestResponse(context, { force: tokens.includes('--force'), apply: tokens.includes('--apply'), list: tokens.includes('list') || tokens.includes('--list'), index: indexToken ? Number(indexToken) : 1 });
+    const [arg = 'list'] = tokens;
+    const index = Number(arg);
+    if (tokens.length > 1 || (arg !== 'list' && (!/^\d+$/.test(arg) || !Number.isSafeInteger(index) || index < 1))) {
+      console.log('Usage: /recover [list|n]');
+      return true;
+    }
+    await recoverLatestResponse(context, { list: arg === 'list', index });
     return true;
   }
 

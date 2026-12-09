@@ -3,12 +3,11 @@ import { normalizeHistoryRecord } from './terlioPromptEditor.js';
 
 export const MAX_INPUT_HISTORY = 100;
 
-export function inputHistoryScopeKey(state = {}, fallbackDirectory = process.cwd()) {
-  const root = String(state.projectRoot || fallbackDirectory || process.cwd());
-  return path.resolve(root);
+export function inputHistoryScopeKey(cwd = process.cwd()) {
+  return path.resolve(cwd);
 }
 
-export function readInputHistory(state = {}, scopeKey = inputHistoryScopeKey(state)) {
+export function readInputHistory(state = {}, scopeKey = inputHistoryScopeKey()) {
   const source = state.inputHistories?.[scopeKey];
   return Array.isArray(source)
     ? source.map(normalizeHistoryRecord).filter((item) => item.text).slice(0, MAX_INPUT_HISTORY)

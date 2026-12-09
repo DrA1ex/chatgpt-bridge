@@ -12,7 +12,6 @@ export async function handleRuntimeKey(runtime, key) {
 
   if (runtime.confirmPrompt) return runtime.handleConfirmKey(key, text);
   if (runtime.interruptPrompt) return runtime.handleInterruptKey(key, text);
-  if (runtime.workflowSurface?.controller?.opened) return runtime.handleWorkflowSurfaceKey(key);
 
   if (key.name === 'ctrl-c') return runtime.handleInterrupt();
   if (key.ctrl && key.name === 't') return runtime.togglePointerOverride();
@@ -206,7 +205,6 @@ function handleVerticalKey(runtime, keyName) {
 }
 
 function historyUp(runtime) {
-  runtime.ensureHistoryScope?.();
   if (!runtime.history.length) return;
   if (runtime.historyIndex == null) runtime.historyDraft = runtime.editor.serialize?.() || { text: runtime.editor.value, pastes: [] };
   runtime.historyIndex = runtime.historyIndex == null ? 0 : Math.min(runtime.historyIndex + 1, runtime.history.length - 1);
@@ -214,7 +212,6 @@ function historyUp(runtime) {
 }
 
 function historyDown(runtime) {
-  runtime.ensureHistoryScope?.();
   if (!runtime.history.length || runtime.historyIndex == null) return;
   const next = runtime.historyIndex - 1;
   if (next < 0) {

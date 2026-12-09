@@ -24,12 +24,12 @@ The workflow v3 and Protocol 5 atomic-publication hard cut is implemented. Core 
 - Keep checks, apply, rollback, commit, and squash in the durable local-effect ledger.
 - Keep independent workflow workers on the authenticated observed-turn stream with epoch, cursor, and explicit gap detection.
 
-## Workflow UX goals
+## Console and workflow goals
 
-- Keep `/workflow` as the single normal interactive entry point.
+- Keep the interactive console focused on chat, tabs, sessions, and files.
 - Treat a requested fresh workflow chat as a dedicated tab-creation flow; persist only a concrete conversation binding, never the pseudo-session `new`.
 - Keep browser-client ownership tab-scoped even when Chrome clones a content base ID through `sessionStorage`.
-- Present exactly three user-facing presets over one workflow v3 reducer and shared services.
+- Run project workflows through the headless CLI and HTTP API.
 - Treat passive observation as a subscription, not as a second watcher lifecycle.
 - Keep every required decision in one persisted `nextAction` contract.
 - Reuse unchanged project context and increment the binding epoch when a workflow moves to another chat.

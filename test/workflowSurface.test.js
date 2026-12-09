@@ -37,12 +37,10 @@ test('extension exposes passive turns, tab refresh, and self reload contracts', 
   assert.ok(typeof manifest.key === 'string' && manifest.key.length > 100, 'manifest has a stable public extension key');
 });
 
-test('workflow API and interactive commands are exposed', async () => {
+test('headless workflow API and launchers are exposed', async () => {
   const routes = await text('src/routes.js');
   const passivePromptRoutes = await text('src/http/passivePromptRoutes.js');
   const workflowRoutes = await text('src/http/workflowRoutes.js');
-  const commandHandler = await text('src/interactive/commandHandler.js');
-  const commands = await text('src/interactive/commands.js');
   const packageJson = JSON.parse(await text('package.json'));
   assert.match(workflowRoutes, /\/workflows\/:id\/commands/);
   assert.match(workflowRoutes, /commandId is required/);
@@ -50,11 +48,6 @@ test('workflow API and interactive commands are exposed', async () => {
   assert.match(workflowRoutes, /\/workflows\/:id\/transitions/);
   assert.match(passivePromptRoutes, /\/browser\/passive-prompt/);
   assert.doesNotMatch(workflowRoutes, /workflow-approvals|\/verify|\/run\/stop/);
-  assert.doesNotMatch(commandHandler, /openWorkflowWizard/);
-  assert.match(commandHandler, /runServerWorkflowCommand/);
-  assert.match(commands, /cmd: '\/workflow'/);
-  assert.match(commands, /current server-backed workflow/);
-  assert.doesNotMatch(commands, /cmd: '\/(?:watch|watch-status|unwatch)'/);
   assert.equal(packageJson.bin.bridge, 'bin/bridge.js');
   assert.equal(packageJson.bin['chatgpt-bridge'], 'bin/bridge.js');
   assert.ok(packageJson.scripts['workflow:init']);

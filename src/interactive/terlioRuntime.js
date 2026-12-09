@@ -1,5 +1,4 @@
 import { writeSync } from 'node:fs';
-import path from 'node:path';
 import {
   TerminalRenderer,
   ansi,
@@ -13,20 +12,14 @@ import {
 import { config } from '../config.js';
 import { captureConsoleLines } from './consoleCapture.js';
 import { EXIT_COMMANDS, buildHelpText, normalizeCommand, parseInteractiveRequestCommand } from './commands.js';
-import {
-  loadInteractiveState,
-  saveInteractiveState,
-  handleCommand,
-  reconcileVisibleProgressSnapshot,
-  renderEvent,
-  rememberResponse,
-} from './runtime.js';
+import { handleCommand } from './commandHandler.js';
+import { loadInteractiveState, saveInteractiveState } from './state.js';
+import { reconcileVisibleProgressSnapshot, renderEvent } from './progress.js';
 import {
   activityEntryForLine,
   compactActivityLine,
   isUserFacingActivity,
   nextPhaseFromEvent,
-  resolvePromptRoute,
   shouldShowDebugEvents,
   splitActivityMessages,
 } from './view.js';
@@ -61,10 +54,7 @@ import {
 } from './terlioKeyHandling.js';
 import { addInputHistoryRecord, inputHistoryScopeKey, readInputHistory, writeInputHistory } from './terlioHistory.js';
 import { InteractiveIntelligenceSync } from './intelligenceSync.js';
-import { InteractiveStartupTurnRecovery } from './startupTurnRecovery.js';
 import { handleConfirmationKey, handleInteractiveInterrupt, handleRequestInterruptKey } from './interruptControl.js';
-import { InteractiveWorkflowSurfaceRuntime } from './workflowSurfaceRuntime.js';
-import { runInteractiveProjectTurn } from './projectTurnRuntime.js';
 
 const MAX_ACTIVITY_LINES = 6;
 const MAX_EVENT_LINES = 10;
@@ -84,7 +74,7 @@ export class TerlioInteractiveRuntime {
     this.renderBatchDepth = 0;
     this.renderPending = false;
     this.entries = [{ id: 'entry-0', kind: 'system', title: 'Ready',
-      body: `Plain prompts attach the opened project ZIP. Use /chat to skip it or /task to require a ZIP result. Server: ${config.publicBaseUrl}` }];
+      body: `Type a message to chat or /help for commands. Server: ${config.publicBaseUrl}` }];
     this.eventLines = [];
     this.activityLines = [];
     this.answer = '';
@@ -97,15 +87,11 @@ export class TerlioInteractiveRuntime {
     this.completionActive = false;
     this.themePreviewName = '';
     this.interruptPrompt = false;
-    this.workflowSurface = options.zipflowWorkflowRuntime
-      ? new InteractiveWorkflowSurfaceRuntime(this, options.zipflowWorkflowRuntime)
-      : null;
     this.intelligenceSync = new InteractiveIntelligenceSync(this);
-    this.startupTurnRecovery = new InteractiveStartupTurnRecovery(this);
     this.confirmPrompt = '';
     this.confirmResolver = null;
     this.abortController = null;
-    this.historyScopeKey = inputHistoryScopeKey(state, options.projectPath || process.cwd());
+    this.historyScopeKey = inputHistoryScopeKey(options.cwd);
     this.history = readInputHistory(state, this.historyScopeKey);
     this.historyIndex = null;
     this.historyDraft = null;
@@ -134,20 +120,17 @@ export class TerlioInteractiveRuntime {
     this.boundResize = () => this.handleResize();
     this.statusTimer = null;
     this.unsubscribeLifecycle = () => {};
-    this.forceExitArmedAt = 0;
     this.context = this.createContext();
   }
 
   static async create(options) {
     const state = await loadInteractiveState(options.fileStore);
-    const root = String(options.projectPath || options.cwd || process.cwd()).trim() || '.';
-    state.projectRoot = path.resolve(root);
     return new TerlioInteractiveRuntime(options, state);
   }
 
   start() {
     if (this.running) return this;
-    if (!this.input.isTTY || !this.output.isTTY) throw new Error('Interactive mode requires a TTY. Use `bridge workflow run`, `bridge workflow serve`, or `bridge --server` for headless operation.');
+    if (!this.input.isTTY || !this.output.isTTY) throw new Error('Interactive mode requires a TTY. Use `bridge --server` for headless operation.');
     this.running = true;
     this.renderer.reset();
     this.output.write(ansi.altScreen + ansi.hideCursor + ansi.autoWrapOff + BRACKETED_PASTE_ENABLE + ansi.clear + ansi.home);
@@ -164,12 +147,10 @@ export class TerlioInteractiveRuntime {
     this.unsubscribeLifecycle = typeof this.options.bridge.onClientLifecycle === 'function'
       ? this.options.bridge.onClientLifecycle(() => {
         this.intelligenceSync.schedule('browser tab connected or changed');
-        this.startupTurnRecovery.schedule('browser tab connected or changed');
         this.invalidate();
       })
       : () => {};
     this.intelligenceSync.schedule('interactive startup', { force: true, delayMs: 0 });
-    this.startupTurnRecovery.schedule('interactive startup');
     this.invalidate();
     return this;
   }
@@ -193,8 +174,6 @@ export class TerlioInteractiveRuntime {
     this.unsubscribeLifecycle?.();
     this.unsubscribeLifecycle = () => {};
     this.intelligenceSync.close();
-    this.startupTurnRecovery.close();
-    this.workflowSurface?.closeRuntime();
     this.input.off('data', this.boundData);
     this.output.off?.('resize', this.boundResize);
     this.pointerActive = false;
@@ -237,12 +216,9 @@ export class TerlioInteractiveRuntime {
     this.renderPending = false;
     const width = Math.max(40, Number(this.output.columns) || 100);
     const height = Math.max(18, Number(this.output.rows) || 34);
-    const workflow = null;
     const prepared = prepareInteractiveView({
       state: this.state,
       health: this.options.bridge.health(),
-      workflow,
-      workflowActivity: null,
       editor: this.editor,
       entries: this.entries,
       eventLines: this.eventLines,
@@ -258,7 +234,6 @@ export class TerlioInteractiveRuntime {
       theme: resolveInteractiveTheme(this.themePreviewName || this.state.themeName),
       themePreviewName: this.themePreviewName,
       interruptPrompt: this.interruptPrompt,
-      workflowSurface: this.workflowSurface?.model() || null,
       confirmPrompt: this.confirmPrompt,
       detailsOpen: this.detailsOpen,
       transcriptScroll: this.transcriptScroll,
@@ -293,68 +268,11 @@ export class TerlioInteractiveRuntime {
       bridge: this.options.bridge,
       fileStore: this.options.fileStore,
       state: this.state,
-      projectService: this.options.projectService,
-      turnManager: this.options.turnManager,
-      zipflowWorkflowRuntime: this.options.zipflowWorkflowRuntime,
-      createConsoleStream: (label = 'Working') => this.createConsoleStream(label),
-      captureConsoleForStream: true,
       confirm: async (question) => new Promise((resolve) => {
         this.confirmResolver = resolve;
         this.confirmPrompt = String(question || 'Confirm? [y/N]');
         this.invalidate();
       }),
-      openWorkflowSurface: async (options = {}) => {
-        if (!this.workflowSurface) throw new Error('Workflow service is not available');
-        return await this.workflowSurface.open(options);
-      },
-    };
-  }
-
-  createConsoleStream(label = 'Working') {
-    let printedAnswer = '';
-    let printedThinking = '';
-    this.pushEventLine(`[command] ${label}`);
-    return {
-      status: (line) => {
-        if (!line) return;
-        this.pushEventLine(line);
-        this.pushActivityLine(line);
-      },
-      onThinkingUpdate: (text) => {
-        const value = String(text || '');
-        if (value === printedThinking) return;
-        printedThinking = value;
-        this.thinking = value;
-        this.invalidate();
-      },
-      onProgressUpdate: (text) => {
-        this.progress = String(text || '');
-        this.invalidate();
-      },
-      onAnswerUpdate: (text) => {
-        const value = String(text || '');
-        if (value === printedAnswer) return;
-        printedAnswer = value;
-        this.updateAssistantStream(value);
-      },
-      onArtifactUpdate: (artifacts = []) => {
-        if (!artifacts.length) return;
-        const line = `[artifact] discovered ${artifacts.length}`;
-        this.pushEventLine(line);
-        this.pushActivityLine(line);
-      },
-      finish: (finalAnswer = '') => {
-        const text = String(finalAnswer || printedAnswer || '').trim();
-        this.flushActivitySummary();
-        if (text || this.streamingEntryId) this.completeAssistantStream(text || '(empty answer)');
-        else this.pushEventLine('[answer] empty final answer');
-        this.clearLive();
-      },
-      fail: () => {
-        this.failAssistantStream('Assistant · interrupted');
-        this.clearLive();
-        this.flushActivitySummary();
-      },
     };
   }
 
@@ -477,10 +395,6 @@ export class TerlioInteractiveRuntime {
     return handleRuntimeKey(this, key);
   }
 
-  handleWorkflowSurfaceKey(key) {
-    return this.workflowSurface.handleKey(key);
-  }
-
   handleConfirmKey(key, text) { return handleConfirmationKey(this, key, text); }
 
   handleInterruptKey(key, text) { return handleRequestInterruptKey(this, key, text); }
@@ -547,25 +461,12 @@ export class TerlioInteractiveRuntime {
     return Math.max(4, (Number(this.output.columns) || 100) - 4);
   }
 
-  ensureHistoryScope() {
-    const next = inputHistoryScopeKey(this.state, this.options.projectPath || process.cwd());
-    if (next === this.historyScopeKey) return this.history;
-    writeInputHistory(this.state, this.historyScopeKey, this.history);
-    this.historyScopeKey = next;
-    this.history = readInputHistory(this.state, next);
-    this.historyIndex = null;
-    this.historyDraft = null;
-    this.historyBrowsing = false;
-    return this.history;
-  }
-
   rememberEditorDraft() {
     const record = this.editor.serialize?.() || { text: this.editor.value, pastes: [] };
     return this.rememberInputRecord(record);
   }
 
   rememberInputRecord(record) {
-    this.ensureHistoryScope();
     this.history = addInputHistoryRecord(this.history, record);
     writeInputHistory(this.state, this.historyScopeKey, this.history);
     this.queueStateSave();
@@ -608,33 +509,21 @@ export class TerlioInteractiveRuntime {
     if (command === '/help') return this.pushEntry({ kind: 'system', title: 'Help', body: buildHelpText() });
     if (command === '/stop') return this.stopActiveRequest();
 
-    const requestCommand = parseInteractiveRequestCommand(command);
-    if (requestCommand) {
-      if (this.busy) {
-        return this.pushEntry({
-          kind: 'system',
-          title: 'Request already running',
-          body: 'Use /stop or Ctrl+C to cancel before sending another prompt.',
-        });
-      }
-      if (!requestCommand.prompt) {
-        const direct = requestCommand.kind === 'chat';
-        return this.pushEntry({
-          kind: 'system',
-          title: direct ? 'Usage: /chat <text>' : 'Usage: /task <prompt>',
-          body: direct
-            ? 'Send a direct ChatGPT prompt without attaching the project ZIP.'
-            : 'Run a project edit turn that requires a complete ZIP result.',
-        });
-      }
-      if (requestCommand.kind === 'chat') return this.runChat(requestCommand.prompt);
-      return this.runProjectTurn(requestCommand.prompt, { requireZip: true });
+    if (this.busy) {
+      return this.pushEntry({
+        kind: 'system',
+        title: 'Bridge is busy',
+        body: this.abortController ? 'Use /stop to interrupt the current request.' : 'Wait for the current command to finish.',
+      });
     }
 
+    const requestCommand = parseInteractiveRequestCommand(command);
+    if (requestCommand) {
+      if (!requestCommand.prompt) return this.pushEntry({ kind: 'system', title: 'Usage: /chat <text>' });
+      return this.runChat(requestCommand.prompt);
+    }
+    if (command === '/resume') return this.runRequest();
     if (command.startsWith('/')) return this.runCommand(command);
-    if (this.busy) return this.pushEntry({ kind: 'system', title: 'Request already running', body: 'Use /stop or Ctrl+C to cancel before sending another prompt.' });
-    const route = resolvePromptRoute(this.state, this.options, raw);
-    if (route.kind === 'project-chat') return this.runProjectChat(raw);
     return this.runChat(raw);
   }
 
@@ -643,8 +532,7 @@ export class TerlioInteractiveRuntime {
       this.abortController.abort('Cancelled by /stop');
       return this.pushEntry({ kind: 'system', title: 'Cancelling', body: 'Active request cancellation requested.' });
     }
-    const output = await captureConsoleLines(() => handleCommand('/stop', this.context), (line) => this.pushEventLine(line));
-    this.pushEntry({ kind: 'command', title: '/stop', body: output || 'No active request.' });
+    this.pushEntry({ kind: 'command', title: '/stop', body: 'No active console request.' });
   }
 
   async runCommand(message) {
@@ -657,7 +545,8 @@ export class TerlioInteractiveRuntime {
       const output = await captureConsoleLines(async () => {
         const handled = await handleCommand(normalized, this.context);
         if (!handled) throw new Error(`Unknown command: ${normalized}. Type /help to see available commands.`);
-        await saveInteractiveState(this.state).catch(() => {});
+        if (normalized === '/reset') this.history = readInputHistory(this.state, this.historyScopeKey);
+        await this.queueStateSave();
       }, (line) => this.pushEventLine(line));
       this.pushEntry({ kind: 'command', title: normalized === message ? message : `${message}  →  ${normalized}`, body: output || 'OK' });
       if (/^\/(?:model|effort|tab|session)(?:\s|$)/i.test(normalized)) {
@@ -667,91 +556,88 @@ export class TerlioInteractiveRuntime {
       this.pushEntry({ kind: 'error', title: message, body: err.message });
     } finally {
       this.clearThemePreview();
-      this.ensureHistoryScope();
       this.busy = false;
       this.phase = 'idle';
       this.invalidate();
     }
   }
 
-  async runProjectChat(message) {
-    return runInteractiveProjectTurn(this, message, { requireZip: false });
-  }
-
-  async runProjectTurn(message, options = {}) {
-    return runInteractiveProjectTurn(this, message, options);
-  }
-
   async runChat(message) {
-    if (!this.options.bridge.health().ok && !this.options.bridge.canAutoOpenPromptTab?.()) {
+    const { bridge } = this.options;
+    const health = bridge.health();
+    if (!health.ok && !health.needsSelection && !bridge.canAutoOpenPromptTab?.()) {
       return this.pushEntry({ kind: 'error', title: 'Not connected', body: 'No ChatGPT browser extension is connected. Use /connect, or restart with --auto-open-tab.' });
     }
-    const attachments = this.state.pendingAttachments.map((file) => file.id);
+    return this.runRequest(message);
+  }
+
+  async runRequest(message) {
+    const { bridge } = this.options;
+    const { pendingAttachments, sessionId, model, effort } = this.state;
+    const resuming = message === undefined;
     const controller = new AbortController();
     this.abortController = controller;
     this.busy = true;
-    this.phase = 'starting';
+    this.phase = resuming ? 'resuming' : 'starting';
     this.clearLive();
     this.resetActivity();
     this.chatProgressState = { records: {} };
-    this.pushEntry({
-      kind: 'user',
-      title: 'You',
-      subtitle: attachments.length ? `files: ${this.state.pendingAttachments.map((file) => file.name).join(', ')}` : '',
-      body: message,
-    });
+    if (!resuming) {
+      this.pushEntry({
+        kind: 'user',
+        title: 'You',
+        subtitle: pendingAttachments.length ? `files: ${pendingAttachments.map((file) => file.name).join(', ')}` : '',
+        body: message,
+      });
+    }
+    const callbacks = {
+      onEvent: (event) => this.onChatEvent(event),
+      onThinkingUpdate: (text) => { this.thinking = text || ''; this.invalidate(); },
+      onProgressUpdate: (text) => { this.progress = text || ''; this.invalidate(); },
+      onAnswerUpdate: (text) => this.updateAssistantStream(text || ''),
+      onArtifactUpdate: (artifacts) => this.onArtifactUpdate(artifacts),
+    };
+    const options = { signal: controller.signal, fullResponse: true };
     try {
-      const response = await this.options.bridge.sendRequest({
-        message,
-        sessionId: this.state.sessionId,
-        model: this.state.model,
-        effort: this.state.effort,
-        attachments,
-      }, {
-        onEvent: (event) => this.onChatEvent(event),
-        onThinkingUpdate: (text) => { this.thinking = text || ''; this.invalidate(); },
-        onProgressUpdate: (text) => { this.progress = text || ''; this.invalidate(); },
-        onAnswerUpdate: (text) => this.updateAssistantStream(text || ''),
-        onArtifactUpdate: (artifacts) => this.onArtifactUpdate(artifacts),
-      }, {
-        signal: controller.signal,
-        fullResponse: true,
-        confirmClientSelection: ({ message: question }) => this.context.confirm(question),
-      });
-      if (response.session?.id) this.state.sessionId = response.session.id;
-      if (Array.isArray(response.artifacts) && response.artifacts.length) this.state.lastArtifacts = response.artifacts;
-      this.state.pendingAttachments = [];
+      const response = resuming
+        ? await bridge.resumeActiveRequest(callbacks, { ...options, sourceClientId: bridge.health().selectedClientId || '' })
+        : await bridge.sendRequest({
+          message,
+          sessionId,
+          model,
+          effort,
+          attachments: pendingAttachments.map((file) => file.id),
+        }, callbacks, {
+          ...options,
+          confirmClientSelection: ({ message: question }) => this.context.confirm(question),
+        });
+      if (response.session?.id && response.session.id !== 'new') this.state.sessionId = response.session.id;
+      if (!resuming) this.state.pendingAttachments = [];
+      const artifacts = response.artifacts || [];
+      this.state.lastArtifacts = artifacts;
       const finalAnswer = String(response.answer || response.response || '');
-      rememberResponse(this.state, {
-        id: response.requestId || response.id || '',
-        source: 'chat',
-        title: 'Assistant answer',
-        text: finalAnswer,
-        artifactCount: Array.isArray(response.artifacts) ? response.artifacts.length : 0,
-        createdAt: response.createdAt,
-      });
       this.flushActivitySummary();
-      this.completeAssistantStream(finalAnswer || '(empty answer)');
-      this.clearLive();
-      if (response.artifacts?.length) {
+      if (finalAnswer || this.streamingEntryId || !artifacts.length) this.completeAssistantStream(finalAnswer || '(empty answer)');
+      if (artifacts.length) {
         this.pushEntry({
           kind: 'artifact',
-          title: `Artifacts (${response.artifacts.length})`,
-          body: response.artifacts.map((artifact, index) => `[${index + 1}] ${artifact.name || artifact.filename || artifact.id || 'artifact'}`).join('\n'),
+          title: `Artifacts (${artifacts.length})`,
+          body: artifacts.map((artifact, index) => `[${index + 1}] ${artifact.name || artifact.filename || artifact.id || 'artifact'}`).join('\n'),
         });
       }
-      await saveInteractiveState(this.state).catch(() => {});
+      await this.queueStateSave();
     } catch (err) {
       this.failAssistantStream('Assistant · interrupted');
       this.flushActivitySummary();
-      this.pushEntry({ kind: 'error', title: 'Request failed', body: err.message });
-      this.pushEventLine('Queued attachments were kept for retry. Use /file clear to clear them.');
-      await saveInteractiveState(this.state).catch(() => {});
+      this.pushEntry({ kind: 'error', title: resuming ? 'Resume failed' : 'Request failed', body: err.message });
+      if (!resuming && pendingAttachments.length) {
+        this.pushEventLine('Queued attachments were kept for retry. Use /file clear to clear them.');
+      }
     } finally {
       this.abortController = null;
       this.busy = false;
       this.phase = 'idle';
-      this.invalidate();
+      this.clearLive();
     }
   }
 
@@ -896,7 +782,7 @@ export class TerlioInteractiveRuntime {
     this.invalidate();
   }
 
-  flushActivitySummary(title = 'Task activity') {
+  flushActivitySummary(title = 'Request activity') {
     if (!shouldShowDebugEvents(this.state)) {
       this.activitySummary = [];
       return;

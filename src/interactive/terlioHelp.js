@@ -9,7 +9,7 @@ export const INTERACTIVE_KEYBOARD_SHORTCUTS = [
   ['Mouse drag/click', 'select transcript text; click the selection to copy'],
   ['Scrollbar', 'click or drag to move through the current pane'],
   ['Ctrl+Home / End', 'jump to transcript start / follow the tail'],
-  ['Ctrl+B', 'open or close full connection, workflow, and key details'],
+  ['Ctrl+B', 'open or close connection and keyboard details'],
   ['Ctrl+T', 'toggle mouse capture for native terminal text selection'],
   ['Ctrl+A / E', 'move to the start / end of input'],
   ['Option+← / →', 'move one word in input'],

@@ -32,10 +32,7 @@ DOM behavior should remain locale-independent and fail closed when the expected 
 
 ## Workflows
 
-- [Workflows](../WORKFLOWS.md) — user-visible workflow model and headless commands.
-- [Zipflow integration](../ZIPFLOW_SERVER.md) — ownership boundary between Bridge and the local workflow service.
-
-Bridge owns ChatGPT orchestration. Zipflow owns local project mutation and related safety mechanisms.
+- [Headless workflows](../WORKFLOWS.md) — configuration and operator commands.
 
 ## Testing
 

@@ -24,7 +24,14 @@ npm run interact
 
 This starts the Terlio terminal UI and the local Bridge server in the same process.
 
-Use it when you want to work directly from a terminal, select ChatGPT sessions, choose models/effort, attach files, inspect artifacts, or work with a local project.
+Type a message and press Enter to send it to ChatGPT. Use Shift+Enter for a new line. Type `/` to see commands or use `/help` for the full list.
+
+- `/tab list` shows connected browser tabs. Use `/tab <id|index>` to select one.
+- `/session list` lists visible chats. Use `/session <id|index>` to switch chats or `/session new` to open a fresh chat.
+- `/model list` and `/effort list` show the options on the connected tab.
+- `/file add <path>` queues a local file for the next prompt. Use `/artifact list` and `/artifact download <id|index> [path]` for files from answers.
+- `/stop` interrupts the current console request. Use `/resume` to follow an active browser request or `/recover [list|n]` to read a recent answer.
+- `/quit` closes the terminal UI and its local Bridge server.
 
 ## Server mode
 
@@ -85,49 +92,6 @@ npm run interact -- --codex-stdio
 This still starts the local HTTP/WebSocket server for the browser extension, while JSON-RPC requests and responses use stdin/stdout.
 
 See [Codex-like app-server protocol](../developer/APP_SERVER.md) for supported methods and capabilities.
-
-## Project-aware interactive mode
-
-Open a project directly:
-
-```bash
-bridge --project /path/to/project
-# or
-npm run interact -- --project /path/to/project
-```
-
-Plain prompts become project-aware. Bridge scans the project, applies ignore rules, packages the current project context, and attaches it to the same ChatGPT turn.
-
-Useful commands include:
-
-```text
-/project
-/project open <path>
-/project scan
-/project pack
-/project sync
-/project session list
-/project session new
-/project session use <id|index>
-/task <prompt>
-/chat <prompt>
-/recover [list|n] [--force|--apply]
-/apply [--plan|--interactive|--force]
-```
-
-Use `/chat` for a direct chat turn without project packaging. Use `/task` when the result must contain a complete updated project ZIP.
-
-## Workflows
-
-Open the workflow surface with:
-
-```text
-/workflow
-```
-
-Interactive workflows use the authenticated local Zipflow service. Zipflow owns project mutation, checks, Git/deployment operations, backups, history, and rollback; Bridge owns ChatGPT orchestration and artifact selection.
-
-For the full workflow model see [Workflows](../WORKFLOWS.md) and [Zipflow integration](../ZIPFLOW_SERVER.md).
 
 ## Running as a service
 
