@@ -1274,8 +1274,13 @@
     .chat-feed .reasoning-step.active .reasoning-text { color:#d7dee7; }
     .composer-wrap { flex:0 0 auto; padding:8px 22px max(16px,env(safe-area-inset-bottom)); background:var(--bg); }
     .turn-activity { width:min(800px,100%); margin:0 auto 8px; padding:2px 6px; color:var(--muted); font-size:12px; }
-    .composer { width:min(800px,100%); margin:0 auto; border:1px solid var(--border); background:var(--panel); border-radius:17px; box-shadow:0 6px 24px rgba(0,0,0,.18); padding:10px 11px 8px; }
+    .composer { position:relative; width:min(800px,100%); margin:0 auto; border:1px solid var(--border); background:var(--panel); border-radius:17px; box-shadow:0 6px 24px rgba(0,0,0,.18); padding:10px 11px 8px; }
     .composer:focus-within { border-color:#6a948b; }
+    .composer.file-drop-active .file-drop-label {
+      display:grid; position:absolute; inset:0; z-index:1; place-items:center;
+      border:2px dashed var(--accent); border-radius:inherit; background:var(--panel);
+      color:var(--accent); pointer-events:none; font-weight:650;
+    }
     .composer textarea { width:100%; min-height:54px; max-height:220px; resize:none; border:0; background:transparent; padding:7px 8px; font:inherit; line-height:1.45; outline:none; box-shadow:none; }
     .composer textarea:focus { border:0; box-shadow:none; }
     .composer textarea::placeholder { color:var(--muted); }
@@ -1515,7 +1520,8 @@
           <div id="browserRateNotice" class="status-banner" data-tone="warn" role="status"></div>
         </div>
         <div id="attachments" class="attachments"></div>
-        <div class="composer">
+        <div id="composer" class="composer">
+          <div class="file-drop-label" hidden>Drop files to attach</div>
           <textarea id="prompt" aria-label="Message ChatGPT" placeholder="Message ChatGPT…" rows="1"></textarea>
           <div class="composer-tools">
             <input id="fileInput" type="file" multiple hidden>
@@ -1835,16 +1841,19 @@
               <div class="loop-field-group">
                 <label for="loopContextLimit">When ChatGPT reaches its conversation length limit</label>
                 <select id="loopContextLimit">
-                  <option value="stop">Stop as blocked (stay in one chat)</option>
+                  <option value="stop">Stop as blocked</option>
                   <option value="rollover">Continue automatically in a new chat</option>
                 </select>
-                <span class="loop-field-help">You can also trigger a new chat earlier using a custom Signal rule.</span>
+              </div>
+              <div class="loop-field-group">
+                <label for="loopMaxTurnsPerChat">Maximum completed turns per chat</label>
+                <input id="loopMaxTurnsPerChat" type="number" min="0" max="500" step="1" value="0" required>
+                <span class="loop-field-help">Open a fresh chat after this many Loop turns if work remains. Set to 0 to disable this trigger.</span>
               </div>
             </div>
 
             <div id="loopRolloverOffNote" class="loop-empty">
-              Rollover is inactive — this Loop will stay in the current conversation.<br>
-              Switch the option above to <strong>Continue automatically in a new chat</strong> (or add an "Open a new chat" rule in Signals) to configure rollover.
+              Enable a trigger above or add an “Open a new chat” rule in Signals to configure rollover.
             </div>
 
             <div id="loopRolloverOptions" hidden>
@@ -3195,6 +3204,7 @@ import katex from './vendor/katex.mjs';
       const selectedClient = $('browserClientSelect').value;
       const { sourceClientId } = await rpc('browser/tabs/open', {
         sourceClientId: browserClients.some(client => client.id === selectedClient) ? selectedClient : undefined,
+        active: true,
       });
       await loadBrowserClients({ quiet: true });
       if (!browserClients.some(client => client.id === sourceClientId)) throw new Error('The new ChatGPT tab disconnected');
@@ -3597,14 +3607,14 @@ import katex from './vendor/katex.mjs';
     while (selectedFiles.length) {
       const file = selectedFiles[0];
       toast(`Uploading ${file.name}`);
-      const contentBase64 = await fileToBase64(file);
-      const result = await rpc('file/upload', {
-        name: file.name,
-        mime: file.type || 'application/octet-stream',
-        contentBase64
+      const query = new URLSearchParams({ name: file.name, mime: file.type });
+      const response = await fetch(`/attachment/upload?${query}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
       });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(`${file.name}: ${result?.detail || result?.error || `Upload failed (HTTP ${response.status})`}`);
       const record = result?.file;
-      if (!record?.id) throw new Error(`file/upload returned no id for ${file.name}`);
+      if (!record?.id) throw new Error(`Bridge did not return an attachment ID for ${file.name}`);
       uploadedFiles.push({
         id: record.id,
         name: record.name || file.name,
@@ -3615,16 +3625,11 @@ import katex from './vendor/katex.mjs';
     }
   }
 
-  function fileToBase64(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(reader.error || new Error(`Cannot read ${file.name}`));
-      reader.onload = () => {
-        const value = String(reader.result || '');
-        resolve(value.includes(',') ? value.slice(value.indexOf(',') + 1) : value);
-      };
-      reader.readAsDataURL(file);
-    });
+  function queueAttachments(files) {
+    if (submittingTurn || !files.length) return;
+    selectedFiles.push(...files);
+    renderAttachments();
+    loopUi.renderAttachments();
   }
 
   function renderAttachments() {
@@ -5412,9 +5417,34 @@ import katex from './vendor/katex.mjs';
   });
   document.addEventListener('click', handleArtifactDownload);
   $('fileInput').addEventListener('change', () => {
-    selectedFiles.push(...$('fileInput').files);
+    queueAttachments($('fileInput').files);
     $('fileInput').value = '';
-    renderAttachments();
+  });
+  const composer = $('composer');
+  let fileDragDepth = 0;
+  const isFileDrag = event => event.dataTransfer?.types.includes('Files');
+  const clearFileDrag = () => {
+    fileDragDepth = 0;
+    composer.classList.remove('file-drop-active');
+  };
+  composer.addEventListener('dragenter', event => {
+    if (!isFileDrag(event) || submittingTurn) return;
+    fileDragDepth++;
+    composer.classList.add('file-drop-active');
+  });
+  composer.addEventListener('dragleave', () => {
+    if (fileDragDepth > 0 && --fileDragDepth === 0) clearFileDrag();
+  });
+  document.addEventListener('dragover', event => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = composer.contains(event.target) && !submittingTurn ? 'copy' : 'none';
+  });
+  document.addEventListener('drop', event => {
+    clearFileDrag();
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    if (composer.contains(event.target)) queueAttachments(event.dataTransfer.files);
   });
 
   $('copyAnswerBtn').addEventListener('click', async () => {

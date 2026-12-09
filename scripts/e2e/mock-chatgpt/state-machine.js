@@ -92,10 +92,15 @@ async function responseForPrompt(prompt, context = {}) {
   if (payload) return { answer: payload[1] };
 
   if (source.startsWith('Loop checkpoint sample')) {
-    const bytes = await zipBuffer([{ name: 'alpha.txt', data: 'LOOP_ALPHA' }]);
+    const entries = [{ name: 'alpha.txt', data: 'LOOP_ALPHA' }];
+    if (source.includes('mock saturation fixture')) {
+      for (let index = 1; index < 15_604; index++) entries.push({ name: `assets/file-${index}.txt`, data: '' });
+    }
+    const bytes = await zipBuffer(entries);
     const signal = source.match(/BRIDGESIGNAL-[a-f0-9]+/)?.[0];
     return {
-      answer: signal ? `[Checkpoint](sandbox:/mnt/data/bridge-loop-checkpoint.zip)\n\n${signal}` : 'Loop saturation sample saved.',
+      answer: signal ? `[Checkpoint](sandbox:/mnt/data/bridge-loop-checkpoint.zip)\n\n${signal}`
+        : source.includes('mock saturation fixture') ? 'Loop saturation sample saved.' : 'Loop checkpoint saved.',
       artifacts: [artifact(randomUUID(), 'bridge-loop-checkpoint.zip', 'application/zip', bytes,
         signal ? { kind: 'action', actionLabel: 'Download bridge-loop-checkpoint.zip' } : {})],
     };

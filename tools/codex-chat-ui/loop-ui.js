@@ -1,4 +1,5 @@
 import { browserRateNoticeText } from './ui-core.js';
+import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies } from './loop-policy.js';
 
 const outcomes = {
   running: 'Running', completed: 'Task completed', blocked: 'Unable to continue', limit: 'Turn limit reached',
@@ -23,70 +24,6 @@ const SIGNAL_TEMPLATES = {
   checkpoint: { name: 'Save checkpoint', action: 'checkpoint', instruction: 'Emit this marker after producing an updated deliverable file that should be saved as a checkpoint.' },
   rollover: { name: 'Continue in new chat', action: 'rollover', instruction: 'Emit this marker when the conversation is getting long and should continue in a fresh chat.' },
 };
-
-export const LOOP_PRESETS = {
-  simple: {
-    maxIterations: 25, maxErrors: 1, maxNoProgress: 0, maxMinutes: 60, contextLimitAction: 'stop',
-    rollover: { max: 1, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
-    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false }, signals: [],
-  },
-  rollover: {
-    maxIterations: 50, maxErrors: 1, maxNoProgress: 0, maxMinutes: 120, contextLimitAction: 'rollover',
-    rollover: { max: 2, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
-    checkpoint: { enabled: false, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false }, signals: [],
-  },
-  deliverable: {
-    maxIterations: 50, maxErrors: 1, maxNoProgress: 5, maxMinutes: 120, contextLimitAction: 'rollover',
-    rollover: { max: 3, unlimited: false, openerMode: 'original', template: '', checkpoint: 'optional' },
-    checkpoint: { enabled: true, selector: 'sole', filename: '', every: 0, checkArchiveLimits: false }, signals: [],
-  },
-};
-
-export function isRolloverActive(policy) {
-  return policy?.contextLimitAction === 'rollover'
-    || Boolean(policy?.signals?.some(signal => signal.action === 'rollover'));
-}
-
-export function detectLoopPreset(policy) {
-  if (!policy) return '';
-  const hasSignals = Boolean(policy.signals?.length);
-  if (hasSignals) return '';
-  const cpEnabled = Boolean(policy.checkpoint?.enabled);
-  const rolloverOn = isRolloverActive(policy);
-  if (!cpEnabled && !rolloverOn && !policy.maxNoProgress) return 'simple';
-  if (!cpEnabled && rolloverOn && !policy.maxNoProgress) return 'rollover';
-  if (cpEnabled && rolloverOn && (policy.rollover?.checkpoint || 'none') !== 'none') return 'deliverable';
-  return '';
-}
-
-export function describeLoopPolicy(policy) {
-  if (!policy) return '';
-  const parts = [];
-  const turns = Number(policy.maxIterations);
-  if (turns === 0) parts.push('Unlimited turns');
-  else if (Number.isFinite(turns) && turns > 0) parts.push(`Up to ${turns} ${turns === 1 ? 'turn' : 'turns'}`);
-  const mins = Number(policy.maxMinutes);
-  if (Number.isFinite(mins) && mins > 0) parts.push(`${mins} min limit`);
-  if (isRolloverActive(policy)) {
-    if (policy.rollover?.unlimited) {
-      parts.push('Unlimited rollovers');
-    } else {
-      const max = Number(policy.rollover?.max ?? 0);
-      parts.push(max > 0 ? `Rollover up to ${max} ${max === 1 ? 'chat' : 'chats'}` : 'Rollover (0 chats allowed)');
-    }
-  } else {
-    parts.push('Single chat');
-  }
-  if (policy.checkpoint?.enabled) {
-    const mode = policy.checkpoint.selector === 'sole'
-      ? 'sole file'
-      : (policy.checkpoint.filename?.trim() || policy.checkpoint.selector);
-    parts.push(`Checkpoints (${mode})`);
-  }
-  const signalCount = policy.signals?.length || 0;
-  if (signalCount) parts.push(`${signalCount} custom ${signalCount === 1 ? 'signal' : 'signals'}`);
-  return parts.join(' · ');
-}
 
 export function planResumeFiles(loop) {
   const base = (loop?.attachments || []).filter(file => file?.id);
@@ -119,17 +56,6 @@ export function buildResumeOpener(loop, checkpoint = loop?.checkpoints?.at(-1)) 
   }
   if (originalPrompt) return originalPrompt;
   return 'Continue the original task using the attached starting files and latest checkpoint.';
-}
-
-export function validateLoopDependencies(policy) {
-  if (!policy) return null;
-  if (isRolloverActive(policy) && policy.rollover?.checkpoint && policy.rollover.checkpoint !== 'none' && !policy.checkpoint?.enabled) {
-    return { tab: 'rollover', message: 'Enable Checkpoints to attach a checkpoint file on rollover.' };
-  }
-  if (policy.signals?.some(signal => signal.action === 'checkpoint') && !policy.checkpoint?.enabled) {
-    return { tab: 'signals', message: 'Enable Checkpoints to use a checkpoint signal rule.' };
-  }
-  return null;
 }
 
 export function loopOwnsThread(loop, threadId) {
@@ -280,7 +206,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   function readDraftPolicy() {
     const signalList = readSignalsDraft();
     const contextLimitAction = $('loopContextLimit').value;
-    const rolloverOn = contextLimitAction === 'rollover' || signalList.some(signal => signal.action === 'rollover');
+    const maxTurnsPerChat = $('loopMaxTurnsPerChat').valueAsNumber;
+    const rolloverOn = isRolloverActive({ contextLimitAction, signals: signalList, rollover: { maxTurnsPerChat } });
     const openerMode = $('loopOpenerMode').value;
     const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
     const rolloverMax = Number.isFinite($('loopRolloverMax').valueAsNumber) ? $('loopRolloverMax').valueAsNumber : 1;
@@ -291,8 +218,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       maxMinutes: $('loopMaxMinutesUnlimited').checked ? 0 : $('loopMaxMinutes').valueAsNumber,
       contextLimitAction,
       rollover: rolloverOn
-        ? { max: rolloverMax, unlimited: $('loopRolloverUnlimited').checked, openerMode, template: openerMode === 'template' ? $('loopOpenerTemplate').value : '', checkpoint: $('loopRolloverCheckpoint').value }
-        : { max: rolloverMax, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
+        ? { maxTurnsPerChat, max: rolloverMax, unlimited: $('loopRolloverUnlimited').checked, openerMode, template: openerMode === 'template' ? $('loopOpenerTemplate').value : '', checkpoint: $('loopRolloverCheckpoint').value }
+        : { maxTurnsPerChat, max: rolloverMax, unlimited: false, openerMode: 'original', template: '', checkpoint: 'none' },
       checkpoint: readCheckpoint(),
       signals: signalList,
     };
@@ -331,8 +258,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   function updateFields() {
     const cpEnabled = $('loopCheckpointEnabled').checked;
     const signalRows = Array.from(signals.children);
-    const hasRolloverSignal = signalRows.some(row => row.querySelector('[data-action]').value === 'rollover');
-    const rolloverOn = $('loopContextLimit').value === 'rollover' || hasRolloverSignal;
+    const draft = readDraftPolicy();
+    const rolloverOn = isRolloverActive(draft);
     const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
     const minutesUnlimited = $('loopMaxMinutesUnlimited').checked;
     const noProgressOff = $('loopNoProgressOff').checked;
@@ -422,7 +349,6 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     updatePill('loopBadgeSignals', String(signalRows.length), signalRows.length ? 'active' : '');
 
     // Preset highlight & live summary
-    const draft = readDraftPolicy();
     const matchedPreset = detectLoopPreset(draft);
     for (const card of presetCards) {
       card.setAttribute('aria-pressed', String(card.dataset.loopPreset === matchedPreset));
@@ -477,6 +403,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopNoProgressOff').checked = noProgressOff;
     $('loopNoProgress').value = noProgressOff ? 5 : source.maxNoProgress;
     $('loopContextLimit').value = source.contextLimitAction ?? 'stop';
+    $('loopMaxTurnsPerChat').value = source.rollover?.maxTurnsPerChat ?? 0;
     $('loopRolloverUnlimited').checked = source.rollover?.unlimited === true;
     $('loopRolloverMax').value = source.rollover?.max ?? 1;
     $('loopOpenerMode').value = source.rollover?.openerMode ?? 'original';

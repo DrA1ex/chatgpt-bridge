@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { sendWebSocketFrame } from '../../src/runtime/wsSend.js';
+import { fileUploadHeaders } from '../../src/http/fileUpload.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ENV_FILE = path.join(os.homedir(), '.bridge-data', '.env');
@@ -58,10 +59,10 @@ function rejectUpgrade(socket, status, message) {
   socket.end(`HTTP/1.1 ${status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
 }
 
-function proxyHttp({ bridgePort, apiToken, req, res, upstreamPath, inline = false, timeoutMs = 70_000 }) {
+function proxyHttp({ bridgePort, apiToken, req, res, upstreamPath, inline = false, timeoutMs = 70_000, uploadHeaders }) {
   const upstream = http.request({
-    host: '127.0.0.1', port: bridgePort, path: upstreamPath, method: 'GET',
-    headers: { authorization: `Bearer ${apiToken}` }, timeout: timeoutMs,
+    host: '127.0.0.1', port: bridgePort, path: upstreamPath, method: uploadHeaders ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${apiToken}`, ...uploadHeaders }, timeout: timeoutMs,
   }, (response) => {
     const type = response.headers['content-type'] || 'application/octet-stream';
     const inlineImage = inline && /^image\/(?:png|jpeg|gif|webp|avif)(?:\s*;|$)/i.test(type);
@@ -82,8 +83,10 @@ function proxyHttp({ bridgePort, apiToken, req, res, upstreamPath, inline = fals
     else res.destroy(error);
   });
   req.on('aborted', () => upstream.destroy());
+  req.on('error', () => upstream.destroy());
   res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
-  upstream.end();
+  if (uploadHeaders) req.pipe(upstream);
+  else upstream.end();
 }
 
 function injectToken(data, isBinary, apiToken) {
@@ -154,12 +157,21 @@ export async function startCodexChatUi(options = {}) {
         'content-security-policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
       });
     }
-    if (['/ui-core.js', '/markdown.js', '/file-preview.js', '/loop-ui.js'].includes(url.pathname)) return send(res, 200, 'text/javascript; charset=utf-8', fs.readFileSync(path.join(ROOT, url.pathname.slice(1))));
+    if (['/ui-core.js', '/markdown.js', '/file-preview.js', '/loop-ui.js', '/loop-policy.js'].includes(url.pathname)) {
+      return send(res, 200, 'text/javascript; charset=utf-8', fs.readFileSync(path.join(ROOT, url.pathname.slice(1))));
+    }
     if (url.pathname === '/vendor/katex.mjs') return send(res, 200, 'text/javascript; charset=utf-8', mathRenderer);
     if (url.pathname === '/favicon.ico') return send(res, 204, 'image/x-icon', Buffer.alloc(0));
     if (cookieValue(req, 'bridge_ui_session') !== session) return send(res, 403, 'application/json; charset=utf-8', '{"ok":false,"error":"invalid UI session"}');
     if (url.pathname === '/bootstrap') return send(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, wsUrl: `ws://${host}:${server.address().port}/codex/ws`, bridgePort, tokenLoaded: true }));
     if (url.pathname === '/setup/status') return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: '/setup/status', timeoutMs: 3_000 });
+    if (url.pathname === '/attachment/upload' && req.method === 'POST') {
+      try {
+        return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: `/files/upload${url.search}`, uploadHeaders: fileUploadHeaders(req) });
+      } catch (error) {
+        return send(res, error.statusCode, 'application/json; charset=utf-8', JSON.stringify({ detail: error.message }));
+      }
+    }
     const attachment = url.pathname.match(/^\/attachment\/(file_[a-zA-Z0-9_-]{1,180})$/);
     if (attachment) return proxyHttp({ bridgePort, apiToken, req, res, upstreamPath: `/files/${attachment[1]}/download` });
     if (url.pathname.startsWith('/artifact/')) {

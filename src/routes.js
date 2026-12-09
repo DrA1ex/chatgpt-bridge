@@ -22,6 +22,7 @@ import { extensionReloadTrampolineHtml, normalizeExtensionReloadDelay, normalize
 import { registerPassivePromptRoutes } from './http/passivePromptRoutes.js';
 import { registerFullPowerBridgeRoutes } from './http/fullPowerBridgeRoutes.js';
 import { registerLocalReleaseRoutes } from './http/localReleaseRoutes.js';
+import { uploadFile } from './http/fileUpload.js';
 import { fullPowerBridgeEnabled } from './fullPowerBridgeClient.js';
 import { secureTokenEqual } from './security/token.js';
 import { BRIDGE_VERSION, EXTENSION_COMPATIBILITY } from './extensionCompatibility.js';
@@ -616,6 +617,8 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
       res.status(201).json({ ok: true, file: record });
     } catch (err) { next(err); }
   });
+
+  router.post('/files/upload', (req, res, next) => uploadFile(req, res, next, fileStore));
 
   router.post('/files/from-path', async (req, res, next) => {
     try {

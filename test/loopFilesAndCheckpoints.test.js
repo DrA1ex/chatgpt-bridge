@@ -726,6 +726,7 @@ test('rollover accepts only an exact extension receipt and an empty tab', async 
   const bridge = { health: () => ({ clients: [source] }), openBrowserTab: async request => {
     assert.equal(request.allowSystemFallback, false);
     assert.equal(request.requireExactAdmission, true);
+    assert.equal(request.active, true);
     return receipt;
   } };
   assert.deepEqual(await openLoopRollover(bridge, options), { sourceClientId: 'new', browserTabId: 5 });

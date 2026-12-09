@@ -4,7 +4,7 @@ Codex WebUI is the bundled browser interface for ChatGPT Bridge. Use it to send 
 
 ![Development preview of Codex WebUI with a Markdown table, CSV download, and a Loop waiting to continue](../assets/codex-webui.png)
 
-The composer uses an English **Attach** button and displays the selected filenames before sending.
+The composer displays the selected filenames before sending.
 
 ## Start the WebUI
 
@@ -28,7 +28,7 @@ The launcher reads `API_TOKEN` from `~/.bridge-data/.env` by default. Export `AP
 1. In the header, select the ChatGPT tab to control. Use **Auto** when one compatible tab is connected.
 2. To start fresh, choose **New chat** in the sidebar. Use **+ Tab** to open and connect a dedicated ChatGPT tab. If no tab is connected, Bridge opens one when you send the first message.
 3. Use the model and reasoning effort selectors next to the composer to change the settings in the selected tab. WebUI also reflects changes made in ChatGPT.
-4. Click **Attach** to add local files. Type your message and press **Enter** or click **Send**. Use **Shift+Enter** to add a line break.
+4. Drop local files onto the composer or click **Attach**. WebUI uploads files of up to 512 MiB each to Bridge over HTTP. Type your message and press **Enter** or click **Send**. Use **Shift+Enter** to add a line break.
 5. Follow the status above the composer, ChatGPT's visible Thinking and tool updates, and the streamed response in the conversation. Replies can include Markdown formatting, tables, code, links, equations, read-only task lists, and ChatGPT summary cards, including in history. For answers with web citations, verified links appear under **Sources** when available. Imported messages show those links inline. Generated files and images appear as artifact cards. Keep the source tab available until Bridge captures those artifacts.
 
 Use **Preview** on a CSV or text artifact to inspect its contents in WebUI. **Download** prepares the complete file, then starts the browser download. WebUI reports an error if Bridge cannot retrieve the file from the source tab. Links to files in ChatGPT Library or Space open the original preview in your signed-in browser.
@@ -75,7 +75,9 @@ Configure a checkpoint to measure progress through a deliverable. A verified fil
 
 ### Rollover and checkpoints
 
-Choose **Start a new chat** for the conversation length limit to let a Loop continue in one newly admitted tab. Choose the initiating prompt or provide an opener template. Templates can insert `{{originalPrompt}}`, `{{previousSessionId}}` and `{{checkpointName}}`. Preview the opener and files before the run. Bridge retains the original attachment identities and can add a verified checkpoint. The old conversation stays available in Loop history.
+Under **Rollover**, choose **Continue automatically in a new chat** to recover from ChatGPT's conversation length limit. Set **Maximum completed turns per chat** to open a fresh chat after that many completed Loop turns while work remains. The count resets in each replacement chat. Set it to zero to disable this trigger. The total turn and new-chat limits still apply.
+
+Bridge makes the replacement tab active in its Chrome window. Choose the initiating prompt or provide an opener template. Templates can insert `{{originalPrompt}}`, `{{previousSessionId}}` and `{{checkpointName}}`. Preview the opener and files before the run. Bridge retains the original attachment identities and can add a verified checkpoint. The old conversation stays available in Loop history.
 
 Choose a literal filename, a glob using `*` and `?`, or the sole eligible file in the newest completed turn with a match. **Preview rollover** shows the opener, expected files, and whether the current selection would stop rollover. **Test file matching** checks the selected chat's history for matching filenames without downloading files. A checkpoint can be saved on a signal, every N completed turns, or during rollover. Required checkpoints stop rollover if no file can be selected. An optional checkpoint can proceed when no file matches. Ambiguous or invalid matches stop rollover. Checkpoint history shows the saved name, byte count and digest.
 

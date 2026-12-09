@@ -38,7 +38,7 @@ export async function openLoopRollover(bridge, { launchToken, sourceClientId, se
     });
   }
   const opened = await bridge.openBrowserTab({ launchToken, sourceClientId, signal, requireExactAdmission: true, onTabCreated,
-    expectedSourceSessionId: sessionId, url: 'https://chatgpt.com/', active: false, allowSystemFallback: false });
+    expectedSourceSessionId: sessionId, url: 'https://chatgpt.com/', active: true, allowSystemFallback: false });
   const client = opened.client;
   if (!client?.id || client.id === sourceClientId || opened.openedBy !== 'extension'
     || opened.launchToken !== launchToken || opened.sourceClientId !== sourceClientId

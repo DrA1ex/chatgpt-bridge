@@ -60,6 +60,7 @@ export function normalizeLoopRules(value, legacyMaxIterations) {
     maxMinutes: integer(policy.maxMinutes, value == null ? 0 : 60, 0, 1440, 'Run time limit in minutes'),
     contextLimitAction,
     rollover: {
+      maxTurnsPerChat: integer(policy.rollover?.maxTurnsPerChat, 0, 0, 500, 'Turns per chat'),
       max: maxRollovers,
       unlimited: rolloverUnlimited,
       openerMode: mode,
@@ -127,7 +128,7 @@ export function loopCompletesTask(answer, completion, custom = []) {
   return hasCompletionMarker(answer, completion) || matchedSignal(answer, custom)?.action === 'complete';
 }
 
-export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, errors, noProgress, rollovers }) {
+export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, errors, noProgress, rollovers, completedTurnsInChat }) {
   const errorCode = turn.error?.code || '';
   const decision = (rule, action, reason) => ({ rule, action, reason, ...(errorCode ? { errorCode } : {}) });
   const iterationLimit = () => decision('Iteration limit', 'limit', 'Iteration limit reached');
@@ -150,6 +151,14 @@ export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, err
   }
   if (selected && ['complete', 'blocked'].includes(selected.action)) return selected;
   if (policy.maxIterations > 0 && iteration >= policy.maxIterations) return iterationLimit();
+  const { maxTurnsPerChat } = policy.rollover;
+  if (turn.status === 'completed' && selected?.action !== 'rollover'
+    && maxTurnsPerChat > 0 && completedTurnsInChat >= maxTurnsPerChat) {
+    selected = {
+      ...decision('Turns per chat', 'rollover', `Reached the ${maxTurnsPerChat}-turn limit for this chat`),
+      ...(selected?.action === 'checkpoint' && policy.rollover.checkpoint === 'none' ? { saveCheckpoint: true } : {}),
+    };
+  }
   if (selected?.action === 'rollover' && !policy.rollover.unlimited && rollovers >= policy.rollover.max) {
     return decision('Rollover limit', 'blocked', 'Rollover limit reached');
   }

@@ -425,7 +425,7 @@ export class CodexRpcServer extends EventEmitter {
     const opened = await this.bridge.openBrowserTab({
       sourceClientId: String(params.sourceClientId || '').trim(),
       allowSystemFallback: true,
-      active: false,
+      active: params.active === true,
     });
     return { sourceClientId: opened.client.id, browserTabId: opened.tabId ?? opened.client.browserTabId ?? null };
   }

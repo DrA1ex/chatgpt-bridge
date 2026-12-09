@@ -77,7 +77,7 @@ export class FileStore {
     return this.#mutations.runExclusive(operation);
   }
 
-  putUpload(options) { return this.#mutate(() => this.#putUpload(options)); }
+  putUpload(options) { return this.#putUpload(options); }
   importLocalPath(options) { return this.#mutate(() => this.#importLocalPath(options)); }
   importArtifactPath(options) { return this.#mutate(() => this.#importArtifactPath(options)); }
   putArtifact(options) { return this.#mutate(() => this.#putArtifact(options)); }
@@ -116,30 +116,31 @@ export class FileStore {
     return this.#publicRecord(committed);
   }
 
-  async #putUpload({ name, mime = 'application/octet-stream', contentBase64 = '', content = '', source = 'api' }) {
+  async #putUpload({ name, mime = 'application/octet-stream', contentBase64 = '', content = '', stream, source = 'api' }) {
     await this.ready;
     const fileName = safeName(name);
-    const buffer = decodeContent({ contentBase64, content });
     const id = `file_${crypto.randomBytes(10).toString('hex')}`;
     const ext = extensionFromName(fileName);
     const storedName = `${safeStoredId(id)}${ext}`;
     const absolutePath = path.join(this.filesDir, storedName);
-    const facts = await this.#storeBytes(absolutePath, () => fs.writeFile(absolutePath, buffer, { flag: 'wx' }));
+    const facts = await this.#storeBytes(absolutePath, () => stream
+      ? pipeline(stream, createWriteStream(absolutePath, { flags: 'wx' }))
+      : fs.writeFile(absolutePath, decodeContent({ contentBase64, content }), { flag: 'wx' }));
 
     const record = {
       id,
       kind: 'upload',
       name: fileName,
       mime: mime || 'application/octet-stream',
-      size: buffer.length,
+      size: Number(facts.fileIdentity.size),
       path: absolutePath,
-      sha256: sha256Buffer(buffer),
+      sha256: facts.sha256,
       fileIdentity: facts.fileIdentity,
       createdAt: new Date().toISOString(),
       source,
     };
 
-    return this.#commitRecord(record);
+    return this.#mutate(() => this.#commitRecord(record));
   }
 
   async #importLocalPath({ filePath, name, mime = 'application/octet-stream', source = 'local-path' }) {

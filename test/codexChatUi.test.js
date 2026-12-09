@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -22,17 +23,16 @@ import {
 } from '../tools/codex-chat-ui/ui-core.js';
 import { readApiToken, startCodexChatUi } from '../tools/codex-chat-ui/server.js';
 import { sendWebSocketFrame } from '../src/runtime/wsSend.js';
+import { createApp } from '../src/server.js';
+import { FileStore } from '../src/fileStore.js';
+import { config } from '../src/config.js';
+import { LOOP_PRESETS, describeLoopPolicy, detectLoopPreset, isRolloverActive, validateLoopDependencies } from '../tools/codex-chat-ui/loop-policy.js';
 import {
-  LOOP_PRESETS,
   buildResumeOpener,
   checkpointSummary,
-  describeLoopPolicy,
-  detectLoopPreset,
-  isRolloverActive,
   loopOwnsThread,
   loopSummary,
   planResumeFiles,
-  validateLoopDependencies,
 } from '../tools/codex-chat-ui/loop-ui.js';
 import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
 
@@ -140,10 +140,19 @@ test('integrated page eagerly requests historical image previews and keeps faile
 
 test('Node launcher keeps API_TOKEN server-side while proxying Codex RPC and artifacts', async (t) => {
   const apiToken = 'codex-ui-secret';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-webui-upload-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const fileStore = new FileStore(root);
+  const app = createApp({}, fileStore);
   const upstreamMessages = [];
   const upstreamAuth = [];
   const upstreamWss = new WebSocketServer({ noServer: true });
   const bridge = http.createServer((req, res) => {
+    if (req.url.startsWith('/files/upload?')) {
+      assert.equal(req.headers.authorization, `Bearer ${apiToken}`);
+      req.headers.authorization = `Bearer ${config.apiToken || apiToken}`;
+      return app(req, res);
+    }
     if (req.url === '/setup/status') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true,"clients":[]}');
@@ -222,6 +231,32 @@ test('Node launcher keeps API_TOKEN server-side while proxying Codex RPC and art
   browser.on('message', (raw) => browserResponses.push(String(raw)));
   await once(browser, 'open');
   browser.send(JSON.stringify({ id: 1, method: 'initialize', params: {} }));
+  await waitFor(() => browserResponses.length === 1);
+  const zipBytes = Buffer.alloc(76 * 1024 * 1024, 0x5a);
+  const uploadUrl = `${runtime.url}attachment/upload?${new URLSearchParams({ name: 'Чекпойнт + files.zip', mime: 'application/zip' })}`;
+  const uploadRequest = { method: 'POST', headers: { 'content-type': 'application/octet-stream' } };
+  const unauthorized = await fetch(uploadUrl, { ...uploadRequest, body: 'test' });
+  assert.equal(unauthorized.status, 403);
+  const uploaded = await fetch(uploadUrl, { ...uploadRequest, headers: { ...uploadRequest.headers, cookie }, body: zipBytes });
+  assert.equal(uploaded.status, 201);
+  const { file } = await uploaded.json();
+  assert.equal(file.name, 'Чекпойнт + files.zip');
+  assert.equal(file.mime, 'application/zip');
+  assert.equal(file.size, zipBytes.length);
+  assert.equal(file.sha256, createHash('sha256').update(zipBytes).digest('hex'));
+  assert.deepEqual((await fileStore.listFiles()).map(record => record.id), [file.id]);
+
+  const oversized = await new Promise((resolve, reject) => {
+    const request = http.request(uploadUrl, {
+      method: 'POST', headers: { ...uploadRequest.headers, cookie, 'content-length': 512 * 1024 * 1024 + 1 },
+    }, response => {
+      response.resume();
+      response.once('end', () => { resolve(response.statusCode); request.destroy(); });
+    });
+    request.on('error', reject);
+    request.flushHeaders();
+  });
+  assert.equal(oversized, 413);
   browser.send(JSON.stringify({ id: 2, method: 'thread/list', params: {} }));
   await waitFor(() => browserResponses.length === 2);
   assert.deepEqual(upstreamAuth, [`Bearer ${apiToken}`]);
@@ -622,6 +657,22 @@ test('unlimited turns and rollovers normalize, evaluate, and format cleanly', ()
     rollovers: 50,
   });
   assert.equal(rolledOver.action, 'rollover');
+});
+
+test('completed turns per chat trigger rollover within Loop budgets', () => {
+  const policy = normalizeLoopRules({ maxIterations: 4, rollover: { max: 1, maxTurnsPerChat: 2 } });
+  const state = {
+    policy, signals: { completion: 'DONE', custom: [] },
+    turn: { status: 'completed' }, answer: 'Still working', iteration: 2,
+    noProgress: 0, rollovers: 0, completedTurnsInChat: 2,
+  };
+  assert.equal(isRolloverActive(policy), true);
+  assert.match(describeLoopPolicy(policy), /2 turns per chat/);
+  assert.equal(evaluateLoopTurn(state).action, 'rollover');
+  assert.equal(evaluateLoopTurn({ ...state, completedTurnsInChat: 1, rollovers: 1 }).action, 'continue');
+  assert.equal(evaluateLoopTurn({ ...state, rollovers: 1 }).rule, 'Rollover limit');
+  assert.equal(evaluateLoopTurn({ ...state, iteration: 4 }).action, 'limit');
+  assert.equal(evaluateLoopTurn({ ...state, answer: 'DONE' }).action, 'complete');
 });
 
 test('resume helpers preserve starting attachments, latest checkpoint, and opener template', () => {

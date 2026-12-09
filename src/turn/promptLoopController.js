@@ -213,7 +213,7 @@ export class PromptLoopController {
         iteration: 0, maxIterations: policy.maxIterations, turnId: '', nextIterationAt: 0,
         startKey, scenario: scenario?.name || '', policy, signals: makeLoopSignals(policy),
         errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
-        checkpoints: [], checkpointDigests: [], checkpointFailures: [], chats: [{ threadId: thread.id, sessionId }],
+        checkpoints: [], checkpointDigests: [], checkpointFailures: [], chats: [{ threadId: thread.id, sessionId, completedTurns: 0 }],
         attachments, abort: new AbortController(),
         params: structuredClone(turnOptions(params, prompt, !this.files)),
       };
@@ -321,6 +321,7 @@ export class PromptLoopController {
       }
       loop.errors = 0;
       loop.completedTurns++;
+      loop.chats.at(-1).completedTurns++;
       loop.noProgress++;
       const interval = loop.policy.checkpoint.every;
       const save = interval > 0 && loop.completedTurns % interval === 0;
@@ -331,7 +332,7 @@ export class PromptLoopController {
       loop.errors++;
     }
     if (loop.status !== 'running') return;
-    let decision = evaluateLoopTurn({ ...loop, turn, answer });
+    let decision = evaluateLoopTurn({ ...loop, turn, answer, completedTurnsInChat: loop.chats.at(-1).completedTurns });
     const limit = turn.status === 'failed' && turn.error?.code === CONVERSATION_LIMIT;
     const hasCompletedBinding = turn.status === 'completed' && (loop.attempt.rollover || !loop.sessionId
       || (turn.output?.response?.session?.id || turn.output?.sessionId));
@@ -351,8 +352,8 @@ export class PromptLoopController {
     if (decision.action === 'complete') return this.#finish(loop, 'completed', decision.reason);
     if (['blocked', 'failed', 'stopped', 'limit'].includes(decision.action)) return this.#finish(loop, decision.action, decision.reason);
     if (!bound) await this.#bindConversation(loop, turn, decision);
+    if (decision.action === 'checkpoint' || decision.saveCheckpoint) await this.#snapshot(loop, 'Signal');
     if (decision.action === 'rollover') return this.#rollover(loop);
-    if (decision.action === 'checkpoint') await this.#snapshot(loop, 'Signal');
     if (loop.status !== 'running') return;
     loop.phase = 'waiting';
     loop.nextIterationAt = Math.max(Date.now() + this.continuationDelayMs,
@@ -479,7 +480,7 @@ export class PromptLoopController {
     loop.currentThreadId = thread.id;
     loop.sourceClientId = target.sourceClientId;
     loop.sessionId = '';
-    loop.chats.push({ threadId: thread.id, sessionId: '', browserTabId: target.browserTabId });
+    loop.chats.push({ threadId: thread.id, sessionId: '', browserTabId: target.browserTabId, completedTurns: 0 });
     await this.#submit(loop, { task, attachments, project: null, rollover: true });
   }
 
