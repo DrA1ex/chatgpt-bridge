@@ -8,6 +8,7 @@ import { ExistingChatConnector } from './turn/existingChatConnector.js';
 import { createPromptLoopRpc } from './turn/promptLoopRpc.js';
 import { loopPrompt } from './turn/promptLoopRules.js';
 import { canResolveUnsent } from './turn/conversationHistoryView.js';
+import { publicThread } from './turn/turnManagerSupport.js';
 import { AsyncMutex } from './mutex.js';
 import { isConcreteChatSessionId } from './browserLaunch.js';
 
@@ -174,6 +175,7 @@ export class CodexRpcServer extends EventEmitter {
       });
       case 'thread/get': return this.#threadGet(params);
       case 'thread/reconcile': return this.#threadReconcile(params);
+      case 'thread/rename': return this.#threadRename(params);
       case 'thread/archive': return this.#threadArchive(params, true);
       case 'thread/delete': return this.#threadArchive(params, true);
       case 'turn/start': return this.#turnStart(params);
@@ -407,6 +409,18 @@ export class CodexRpcServer extends EventEmitter {
       this.broadcast('thread/updated', { thread });
       return { thread };
     });
+  }
+
+  async #threadRename({ threadId, title }) {
+    if (!threadId) throw new Error('No threadId provided');
+    const name = typeof title === 'string' ? title.trim() : '';
+    if (!name || name.length > 160 || /[\r\n]/.test(name)) {
+      throw new Error('Enter a single-line chat name of up to 160 characters.');
+    }
+    const thread = publicThread(await this.metadataStore.updateThread(threadId, { title: name }));
+    if (!thread) throw new Error(`Thread not found: ${threadId}`);
+    this.broadcast('thread/updated', { thread });
+    return { thread };
   }
 
   async #loopStart(params) {

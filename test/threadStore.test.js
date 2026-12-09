@@ -1111,6 +1111,33 @@ test('a Loop that could not select a tab retries in the same local chat with sav
   assert.equal((await call('thread/list', {})).result.threads.length, 1);
 });
 
+test('renaming a linked chat updates its local title and preserves its conversation binding', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-rename-chat-'));
+  const metadataStore = new MetadataStore(dir);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const bridge = fakeBridge();
+  const manager = new TurnManager({ bridge, metadataStore });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  const { id: threadId } = await manager.createThread({
+    title: 'Imported chat', sessionId: 'original-conversation', metadata: { importedChat: true },
+  });
+
+  const renamed = await call('thread/rename', { threadId, title: '  Orbital totals  ' });
+  assert.equal(renamed.result.thread.title, 'Orbital totals');
+  for (const title of ['', '   ', 'Two\nlines', 'x'.repeat(161), 42]) {
+    assert.match((await call('thread/rename', { threadId, title })).error.message, /single-line chat name/);
+  }
+  assert.match((await call('thread/rename', { threadId: 'missing', title: 'Valid title' })).error.message, /Thread not found/);
+  const [stored] = (await call('thread/list', {})).result.threads;
+  assert.equal(stored.title, 'Orbital totals');
+  assert.equal(stored.sessionId, 'original-conversation');
+  assert.equal(stored.metadata.importedChat, true);
+});
+
 test('removing a local chat archives it and prevents new turns while keeping its history', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-remove-chat-'));
   const metadataStore = new MetadataStore(dir);

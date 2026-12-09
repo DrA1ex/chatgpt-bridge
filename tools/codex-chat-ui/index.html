@@ -1225,17 +1225,34 @@
     .markdown-body .assistant-card hr { margin:0; }
     @media (max-width:560px) { .card-grid { grid-template-columns:minmax(0,1fr); } }
     .chat-sidebar .thread-list { flex:1; min-height:0; max-height:none; border:0; overflow-y:auto; background:transparent; }
+    .thread-entry { position:relative; margin-bottom:3px; border:1px solid transparent; border-radius:8px; }
+    .thread-entry:hover, .thread-entry:focus-within { background:var(--panel); }
+    .thread-entry.active { background:#20302f; border-color:#344b47; color:#d5f3ed; }
     .chat-sidebar .thread-row {
-      display:block; width:100%; margin:0 0 3px; padding:9px 10px; background:transparent;
-      border:1px solid transparent; border-radius:8px; text-align:start; font-size:13px;
+      display:block; width:100%; margin:0; padding:8px 40px 8px 9px; background:transparent;
+      border:0; border-radius:7px; color:inherit; text-align:start; font-size:13px;
       font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     }
-    .chat-sidebar .thread-row:hover { background:var(--panel); }
-    .chat-sidebar .thread-row.active { background:#20302f; border-color:#344b47; color:#d5f3ed; }
     .chat-sidebar .thread-row:focus-visible { outline-offset:-2px; }
-    .thread-entry { display:grid; grid-template-columns:minmax(0,1fr) 32px; align-items:center; gap:3px; }
-    .thread-remove { min-height:32px; padding:0; color:var(--muted); font-size:17px; }
-    .thread-remove:hover:not(:disabled) { color:var(--bad); }
+    .thread-entry .thread-actions-toggle {
+      position:absolute; inset-inline-end:3px; top:50%; transform:translateY(-50%);
+      width:30px; min-height:28px; padding:0; border:0; background:transparent;
+      color:var(--muted); font-size:19px; line-height:1; opacity:0; pointer-events:none;
+    }
+    .thread-entry:is(:hover,:focus-within) .thread-actions-toggle,
+    .thread-entry .thread-actions-toggle[aria-expanded=true] { opacity:1; pointer-events:auto; }
+    .thread-entry .thread-actions-toggle:is(:hover,[aria-expanded=true]) { background:rgba(255,255,255,.08); color:var(--text); }
+    @media (hover:none) { .thread-entry .thread-actions-toggle { opacity:1; pointer-events:auto; } }
+    #threadActions {
+      position:fixed; inset:auto; margin:0; padding:4px; min-width:174px;
+      color:var(--text); background:var(--panel); border:1px solid var(--border);
+      border-radius:10px; box-shadow:0 10px 24px rgba(0,0,0,.4);
+    }
+    #threadActions:popover-open { display:grid; gap:2px; }
+    #threadActions button { background:transparent; border-color:transparent; padding:7px 10px; text-align:start; }
+    #threadActions button:is(:hover,:focus-visible) { background:var(--input); outline-offset:-2px; }
+    #deleteThreadAction { color:#ff7b72; }
+    #renameThreadInput { display:block; width:100%; margin-top:5px; }
     .sidebar-bottom {
       flex:0 1 auto; max-height:58%; min-height:0; overflow-y:auto; padding-top:8px; border-top:1px solid var(--border);
       scrollbar-width:thin; scrollbar-color:#3a424c transparent;
@@ -1553,6 +1570,24 @@
 </div>
 <div id="browserClientHint" class="hint" style="display:none"></div>
 <div id="toast" class="toast" role="status"></div>
+<div id="threadActions" popover="auto" role="group" aria-label="Chat actions">
+  <button id="renameThreadAction" type="button">Rename</button>
+  <button id="copyThreadLinkAction" type="button" hidden>Copy ChatGPT link</button>
+  <button id="deleteThreadAction" type="button">Delete chat</button>
+</div>
+<dialog id="renameThreadDialog" aria-labelledby="renameThreadTitle">
+  <h3 id="renameThreadTitle">Rename chat</h3>
+  <p>The name appears in this WebUI.</p>
+  <form id="renameThreadForm">
+    <label for="renameThreadInput">Chat name</label>
+    <input id="renameThreadInput" type="text" maxlength="160" required>
+    <div id="renameThreadStatus" class="dialog-message error" role="alert"></div>
+    <div class="dialog-actions">
+      <button id="cancelThreadRename" type="button" class="ghost">Cancel</button>
+      <button id="saveThreadName" type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="promptTabDialog" aria-labelledby="promptTabTitle" aria-describedby="promptTabStatus">
   <h3 id="promptTabTitle">Choose a ChatGPT tab</h3>
   <p id="promptTabStatus"></p>
@@ -2936,7 +2971,7 @@ import katex from './vendor/katex.mjs';
       return;
     }
 
-    if (method.startsWith('thread/')) debounceLoadThreads();
+    if (method.startsWith('thread/') || method.startsWith('turn/completed')) debounceLoadThreads();
 
     if (method === 'request.error' && params.code === 'CLIENT_SELECTION_REQUIRED') {
       loadBrowserClients({ quiet: true });
@@ -3459,11 +3494,60 @@ import katex from './vendor/katex.mjs';
     if (!isOpen()) return;
     const result = await rpc('thread/list', {});
     const threads = Array.isArray(result?.threads) ? result.threads : [];
+    const active = threads.find(thread => thread.id === currentThreadId);
+    if (active) $('conversationTitle').textContent = active.title || active.name || 'Chat';
     renderThreads(threads);
+  }
+
+  const threadActions = $('threadActions');
+  let actionThread = null;
+  let actionTrigger = null;
+  let renamingThread = null;
+
+  function showThreadActions(thread, trigger) {
+    if (threadActions.matches(':popover-open')) {
+      threadActions.hidePopover();
+      if (actionTrigger === trigger) return;
+    }
+    actionTrigger?.setAttribute('aria-expanded', 'false');
+    actionTrigger = trigger;
+    actionThread = thread;
+    $('copyThreadLinkAction').hidden = !thread.sessionId || thread.sessionId === 'new';
+    trigger.setAttribute('aria-expanded', 'true');
+    threadActions.showPopover({ source: trigger });
+    const anchor = trigger.getBoundingClientRect();
+    const { width, height } = threadActions.getBoundingClientRect();
+    threadActions.style.left = `${Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8))}px`;
+    const below = anchor.bottom + 5;
+    threadActions.style.top = `${below + height + 8 <= innerHeight ? below : Math.max(8, anchor.top - height - 5)}px`;
+    $('renameThreadAction').focus({ preventScroll: true });
+  }
+
+  async function deleteSidebarThread(thread) {
+    if (submittingTurn || !isOpen()) return;
+    const title = thread.title || thread.name || 'Untitled';
+    if (thread.sessionId && !window.confirm(`Remove “${title}” from the WebUI sidebar? The conversation remains available in ChatGPT.`)) return;
+    try {
+      await rpc('thread/delete', { threadId: thread.id });
+      browserTabByThread.delete(thread.id);
+      if (currentThreadId === thread.id) {
+        loopUi.disarm();
+        await selectConversation(null);
+      }
+      draftAttachmentsByThread.delete(thread.id);
+      sessionStorage.removeItem(draftStorageKey(thread.id));
+      await loadThreads();
+      toast('Chat removed from the sidebar');
+    } catch (error) {
+      toast(error.message, true);
+    }
   }
 
   function renderThreads(threads) {
     const host = $('threadList');
+    threadActions.hidePopover();
+    const focusedThread = document.activeElement?.closest('.thread-entry');
+    const focusedAction = document.activeElement?.classList.contains('thread-actions-toggle');
     host.replaceChildren();
     if (!threads.length) {
       host.innerHTML = '<div class="empty">No threads.</div>';
@@ -3472,46 +3556,101 @@ import katex from './vendor/katex.mjs';
 
     for (const thread of threads) {
       const entry = document.createElement('div');
-      entry.className = 'thread-entry';
+      entry.dataset.threadId = thread.id;
+      const active = thread.id === currentThreadId;
+      entry.className = 'thread-entry' + (active ? ' active' : '');
       const row = document.createElement('button');
       row.type = 'button';
-      const active = thread.id === currentThreadId;
-      row.className = 'thread-row' + (active ? ' active' : '');
+      row.className = 'thread-row';
       row.textContent = thread.title || thread.name || 'Untitled';
       row.title = row.textContent;
       if (active) row.setAttribute('aria-current', 'true');
       row.addEventListener('click', () => void selectConversation(thread, threads));
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'ghost thread-remove';
-      remove.textContent = '×';
-      remove.title = 'Remove chat from the WebUI sidebar';
-      remove.setAttribute('aria-label', `Remove chat ${row.textContent}`);
-      remove.addEventListener('click', async () => {
-        if (submittingTurn || !isOpen()) return;
-        if (thread.sessionId && !window.confirm(`Remove “${row.textContent}” from the WebUI sidebar? The conversation remains available in ChatGPT.`)) return;
-        remove.disabled = true;
-        try {
-          await rpc('thread/delete', { threadId: thread.id });
-          browserTabByThread.delete(thread.id);
-          if (currentThreadId === thread.id) {
-            loopUi.disarm();
-            await selectConversation(null);
-          }
-          draftAttachmentsByThread.delete(thread.id);
-          sessionStorage.removeItem(draftStorageKey(thread.id));
-          await loadThreads();
-          toast('Chat removed from the sidebar');
-        } catch (error) {
-          toast(error.message, true);
-        } finally {
-          remove.disabled = false;
-        }
-      });
-      entry.append(row, remove);
+      const actions = document.createElement('button');
+      actions.type = 'button';
+      actions.className = 'ghost thread-actions-toggle';
+      actions.textContent = '⋯';
+      actions.setAttribute('aria-label', `Actions for ${row.textContent}`);
+      actions.setAttribute('aria-controls', threadActions.id);
+      actions.setAttribute('aria-expanded', 'false');
+      actions.addEventListener('click', () => showThreadActions(thread, actions));
+      entry.append(row, actions);
       host.appendChild(entry);
+      if (focusedThread?.dataset.threadId === thread.id) (focusedAction ? actions : row).focus({ preventScroll: true });
     }
   }
+
+  threadActions.addEventListener('toggle', event => {
+    if (event.newState !== 'closed') return;
+    actionTrigger?.setAttribute('aria-expanded', 'false');
+    actionTrigger = null;
+    actionThread = null;
+  });
+  $('threadList').addEventListener('scroll', () => threadActions.hidePopover(), { passive: true });
+  window.addEventListener('resize', () => threadActions.hidePopover());
+
+  $('copyThreadLinkAction').addEventListener('click', async () => {
+    const sessionId = actionThread?.sessionId;
+    threadActions.hidePopover();
+    if (!sessionId) return;
+    try {
+      await navigator.clipboard.writeText(`https://chatgpt.com/c/${encodeURIComponent(sessionId)}`);
+      toast('ChatGPT link copied');
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+  $('deleteThreadAction').addEventListener('click', () => {
+    const thread = actionThread;
+    threadActions.hidePopover();
+    if (thread) void deleteSidebarThread(thread);
+  });
+  $('renameThreadAction').addEventListener('click', () => {
+    const thread = actionThread;
+    threadActions.hidePopover();
+    if (!thread) return;
+    renamingThread = thread.id;
+    const input = $('renameThreadInput');
+    input.value = thread.title || thread.name || '';
+    $('renameThreadStatus').textContent = '';
+    $('renameThreadDialog').showModal();
+    input.select();
+  });
+  $('cancelThreadRename').addEventListener('click', () => $('renameThreadDialog').close());
+  $('renameThreadDialog').addEventListener('cancel', event => {
+    if ($('saveThreadName').disabled) event.preventDefault();
+  });
+  $('renameThreadForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const input = $('renameThreadInput');
+    const save = $('saveThreadName');
+    const cancel = $('cancelThreadRename');
+    if (save.disabled) return;
+    const threadId = renamingThread;
+    const title = input.value.trim();
+    if (!title) {
+      $('renameThreadStatus').textContent = 'Enter a chat name.';
+      input.focus();
+      return;
+    }
+    save.disabled = true;
+    cancel.disabled = true;
+    input.readOnly = true;
+    $('renameThreadStatus').textContent = '';
+    try {
+      const { thread } = await rpc('thread/rename', { threadId, title });
+      if (threadId === currentThreadId) $('conversationTitle').textContent = thread.title;
+      $('renameThreadDialog').close();
+      debounceLoadThreads();
+      toast('Chat renamed');
+    } catch (error) {
+      $('renameThreadStatus').textContent = error.message;
+    } finally {
+      save.disabled = false;
+      cancel.disabled = false;
+      input.readOnly = false;
+    }
+  });
 
   async function selectConversation(thread, threads = null) {
     if (submittingTurn) return;

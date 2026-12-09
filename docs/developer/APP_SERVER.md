@@ -69,6 +69,7 @@ thread/list
 thread/create
 thread/get
 thread/reconcile
+thread/rename
 thread/archive
 thread/delete
 turn/start
@@ -86,6 +87,7 @@ project/scan
 project/pack
 ```
 
+- `thread/rename` takes `{ threadId, title }`, updates the Bridge-local title, and returns `{ thread }`. The name must fit on one line and contain at most 160 characters after trimming.
 - `turn/start` accepts `newSession: true` to submit to a new ChatGPT chat. Set `autoOpenTab: true` to let the server open the target ChatGPT tab if no eligible tab is connected.
 - `browser/tabs/open` opens ChatGPT and waits for that exact tab to connect. An optional `sourceClientId` selects which connected extension client opens the tab. When there is no connected client, Bridge uses the system browser. The result contains `sourceClientId` for the newly connected tab and its `browserTabId`.
 - `turn/steer` takes `{ turnId, message }` for a running local turn. It uses that request's existing browser lease and adds a `steering_message` item after ChatGPT confirms the correction. The turn ID remains the same.
