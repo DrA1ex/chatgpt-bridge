@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncMutex } from '../mutex.js';
 import { log } from '../logger.js';
-import { CONVERSATION_LIMIT, evaluateLoopTurn, loopDeadline, loopPrompt, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
+import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, loopPrompt, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRolloverAttachments } from './loopRollover.js';
@@ -19,7 +19,7 @@ function turnOptions(params, message, keepAttachmentIds) {
 }
 
 function runRecord(loop) {
-  const { timer, abort, deadlineTimer, checking, ...record } = loop;
+  const { timer, abort, deadlineTimer, checking, transitions, ...record } = loop;
   return structuredClone(record);
 }
 
@@ -85,6 +85,44 @@ export class PromptLoopController {
 
   list(threadId) { return this.#forThread(threadId).slice(0, 30).map(publicLoop); }
 
+  activity() {
+    const activity = new Map();
+    for (const loop of [...this.#loops.values()].reverse()) {
+      if (!activity.has(loop.currentThreadId)) {
+        activity.set(loop.currentThreadId, { turnId: loop.turnId, status: loop.status, at: loop.finishedAt ?? loop.startedAt });
+      }
+    }
+    return activity;
+  }
+
+  async update({ threadId, loopId, expectedRevision, limits, instruction }) {
+    await this.ready;
+    const loop = this.#forThread(threadId).find(item => item.id === loopId && item.status === 'running');
+    if (!loop) throw new Error('This Loop is no longer running');
+    return loop.transitions.runExclusive(async () => {
+      if (loop.status !== 'running') throw new Error('This Loop is no longer running');
+      if (expectedRevision !== loop.settingsRevision) throw new Error('Loop settings changed. Reopen Edit run to load the latest settings.');
+      const { policy, changes, instruction: nextInstruction } = editLoopSettings(loop.policy, limits, instruction);
+      if (nextInstruction?.text !== loop.instruction?.text || nextInstruction?.scope !== loop.instruction?.scope) {
+        if (nextInstruction !== undefined) changes.instruction = nextInstruction?.scope ?? 'cleared';
+      }
+      const effectiveFrom = loop.iteration + 1;
+      if (!Object.keys(changes).length) return { loop: publicLoop(loop), effectiveFrom, changed: false };
+      const revision = loop.settingsRevision + 1;
+      const edit = { at: Date.now(), effectiveFrom, changes, revision };
+      const updated = {
+        policy, maxIterations: policy.maxIterations, settingsRevision: revision,
+        instruction: nextInstruction === undefined ? loop.instruction : nextInstruction,
+        settingsHistory: [...loop.settingsHistory, edit],
+      };
+      await this.store.saveRun(runRecord({ ...loop, ...updated }));
+      if (loop.status !== 'running') throw new Error('This Loop is no longer running');
+      Object.assign(loop, updated);
+      this.#notify(loop);
+      return { loop: publicLoop(loop), effectiveFrom, changed: true };
+    });
+  }
+
   async #scenario(params) {
     if (!params.scenarioId) return null;
     const scenario = (await this.store.scenarios()).find(item => item.id === params.scenarioId);
@@ -120,6 +158,10 @@ export class PromptLoopController {
 
   async #publish(loop) {
     await this.store.saveRun(runRecord(loop));
+    this.#notify(loop);
+  }
+
+  #notify(loop) {
     try { this.notify(publicLoop(loop)); }
     catch (error) { log('Loop status notification failed', { loopId: loop.id, message: error.message }); }
   }
@@ -138,7 +180,7 @@ export class PromptLoopController {
   async #check(loop) {
     if (loop.checking || loop.status !== 'running') return;
     loop.checking = true;
-    try { await this.#advance(loop); }
+    try { await loop.transitions.runExclusive(() => loop.status === 'running' && this.#advance(loop)); }
     catch (error) {
       if (loop.status === 'running') {
         await this.#finish(loop, 'failed', error.message || String(error)).catch(saveError => {
@@ -212,6 +254,7 @@ export class PromptLoopController {
         sessionId, sourceClientId, status: 'running', phase: 'preparing', startedAt,
         iteration: 0, maxIterations: policy.maxIterations, turnId: '', nextIterationAt: 0,
         startKey, scenario: scenario?.name || '', policy, signals: makeLoopSignals(policy),
+        settingsRevision: 0, settingsHistory: [], transitions: new AsyncMutex(),
         errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
         checkpoints: [], checkpointDigests: [], checkpointFailures: [], chats: [{ threadId: thread.id, sessionId, completedTurns: 0 }],
         attachments, abort: new AbortController(),
@@ -227,8 +270,10 @@ export class PromptLoopController {
         loop.deadlineTimer.unref?.();
       }
       try {
-        await this.#publish(loop);
-        const turn = await this.#submit(loop, this.#initialAttempt(loop));
+        const turn = await loop.transitions.runExclusive(async () => {
+          await this.#publish(loop);
+          return this.#submit(loop, this.#initialAttempt(loop));
+        });
         return { loop: publicLoop(loop), turn };
       } catch (error) {
         await this.#finish(loop, 'failed', error.message || String(error));
@@ -241,7 +286,7 @@ export class PromptLoopController {
     return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : loop.params.attachments, project: loop.params.project };
   }
 
-  async #submit(loop, attempt = { task: continuation, attachments: [], project: null }) {
+  async #submit(loop, attempt = { task: continuation, attachments: [], project: null }, { retry = false } = {}) {
     const { signal } = loop.abort;
     signal.throwIfAborted();
     const thread = await this.turnManager.getThread(loop.currentThreadId);
@@ -252,6 +297,8 @@ export class PromptLoopController {
     if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
     signal.throwIfAborted();
     const iteration = loop.iteration + 1;
+    const instruction = !retry && iteration > 1 ? loop.instruction : null;
+    if (instruction) attempt = { ...attempt, task: `${attempt.task}\n\n${instruction.text}` };
     const effective = attempt.effective;
     const message = effective?.message || loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
     loop.phase = 'submitting';
@@ -290,6 +337,7 @@ export class PromptLoopController {
       } } : {}),
     });
     loop.iteration = iteration;
+    if (instruction?.scope === 'next') loop.instruction = null;
     loop.turnId = turn.id;
     loop.pendingTurnId = '';
     if (loop.status !== 'running') {
@@ -304,7 +352,20 @@ export class PromptLoopController {
   async #advance(loop) {
     if (!loop.turnId) return;
     if (loop.nextIterationAt) {
-      if (Date.now() >= loop.nextIterationAt) await this.#submit(loop, loop.decision.action === 'retry' ? loop.attempt : undefined);
+      if (Date.now() < loop.nextIterationAt) return;
+      const retry = loop.decision.action === 'retry';
+      const last = loop.history.at(-1);
+      const decision = evaluateLoopAdmission({
+        ...loop, completedTurnsInChat: loop.chats.at(-1).completedTurns, turnStatus: last.turnStatus, errorCode: last.errorCode,
+      }, loop.decision);
+      if (decision.action !== loop.decision.action) {
+        loop.nextIterationAt = 0;
+        loop.decision = decision;
+        loop.history.push({ ...last, at: Date.now(), ...decision });
+        if (decision.action === 'rollover') return this.#rollover(loop);
+        return this.#finish(loop, decision.action, decision.reason);
+      }
+      await this.#submit(loop, retry ? loop.attempt : undefined, { retry });
       return;
     }
     const turn = await this.turnManager.getTurn(loop.turnId);
@@ -473,8 +534,9 @@ export class PromptLoopController {
     signal.throwIfAborted();
     const previous = await this.turnManager.getThread(loop.currentThreadId);
     signal.throwIfAborted();
+    const previousTitle = previous?.title || 'Loop';
     const thread = await this.turnManager.createThread({ id: `thread_loop_${loop.id}_${loop.rollovers}`,
-      title: `${previous?.title || 'Loop'} (continued)`, cwd: previous?.cwd,
+      title: /(?: \(continued\)| · Continued)$/i.test(previousTitle) ? previousTitle : `${previousTitle} (continued)`, cwd: previous?.cwd,
       metadata: { sourceClientId: target.sourceClientId, promptLoopId: loop.id, previousThreadId: loop.currentThreadId } });
     signal.throwIfAborted();
     loop.currentThreadId = thread.id;

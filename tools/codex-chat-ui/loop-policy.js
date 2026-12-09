@@ -75,3 +75,70 @@ export function validateLoopDependencies(policy) {
   }
   return null;
 }
+
+export function continuationChatTitle(title, prompt) {
+  const previous = String(title || '').replace(/(?:(?: · Continued| \(continued\)))+$/i, '').trim();
+  const firstLine = String(prompt || '').trim().split(/\r?\n/, 1)[0].trim();
+  const base = !previous || /^(?:new chat|new thread|chat|untitled)$/i.test(previous)
+    ? firstLine || 'Loop'
+    : previous;
+  const letters = Array.from(base);
+  return `${letters.length > 54 ? letters.slice(0, 53).join('').trimEnd() + '…' : base} · Continued`;
+}
+
+export function describeLoopEdit({ changes }) {
+  const parts = [];
+  if ('maxIterations' in changes) parts.push(changes.maxIterations ? `${changes.maxIterations} total turns` : 'unlimited total turns');
+  if ('maxTurnsPerChat' in changes) parts.push(changes.maxTurnsPerChat ? `${changes.maxTurnsPerChat} turns per chat` : 'per-chat turn limit off');
+  if ('maxRollovers' in changes) parts.push(changes.maxRollovers === 'unlimited' ? 'unlimited new chats' : `up to ${changes.maxRollovers} new chats`);
+  if (changes.instruction) parts.push({
+    next: 'instruction for the next new turn', remaining: 'instruction for all remaining turns', cleared: 'continuation instruction cleared',
+  }[changes.instruction]);
+  return parts.join(' · ');
+}
+
+export function setupLoopRunEdit({ $, rpc, getContext, selectStepTab }) {
+  const dialog = $('loopDialog');
+  const text = $('loopContinuationText');
+  const scope = $('loopContinuationScope');
+  let editingLoop;
+
+  function load(loop) {
+    editingLoop = loop;
+    text.value = loop.instruction?.text || '';
+    scope.value = loop.instruction?.scope || 'next';
+  }
+
+  function setMode(editing) {
+    dialog.toggleAttribute('data-run-edit', editing);
+    for (const fieldset of dialog.querySelectorAll('fieldset[data-run-fixed]')) fieldset.disabled = editing;
+    $('loopClose').textContent = editing ? 'Cancel' : 'Close';
+    $('loopSaveRun').textContent = editing ? 'Save changes' : 'Use for next message';
+  }
+
+  async function save() {
+    for (const id of ['loopMaxTurns', 'loopMaxTurnsPerChat', 'loopRolloverMax']) {
+      const input = $(id);
+      if (input.checkValidity()) continue;
+      selectStepTab(input.closest('[data-loop-panel]').dataset.loopPanel);
+      input.reportValidity();
+      input.focus();
+      return null;
+    }
+    const instruction = text.value.trim();
+    const before = editingLoop.instruction;
+    const edited = instruction !== (before?.text || '') || (instruction && scope.value !== before?.scope);
+    return rpc('loop/update', {
+      threadId: getContext().threadId, loopId: editingLoop.id, expectedRevision: editingLoop.settingsRevision,
+      limits: {
+        maxIterations: $('loopMaxTurnsUnlimited').checked ? 0 : $('loopMaxTurns').valueAsNumber,
+        maxTurnsPerChat: $('loopMaxTurnsPerChat').valueAsNumber,
+        maxRollovers: $('loopRolloverMax').valueAsNumber,
+        unlimitedRollovers: $('loopRolloverUnlimited').checked,
+      },
+      ...(edited ? { instruction: instruction ? { text: instruction, scope: scope.value } : null } : {}),
+    });
+  }
+
+  return { load, save, setMode };
+}

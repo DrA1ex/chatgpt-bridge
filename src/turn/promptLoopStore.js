@@ -16,6 +16,7 @@ async function readJson(file, fallback) {
 export class PromptLoopStore {
   #scenarios = [];
   #scenarioWrites = new AsyncMutex();
+  #runWrites = new AsyncMutex();
 
   constructor(root) {
     this.directory = root ? path.join(root, 'prompt-loops') : '';
@@ -69,7 +70,7 @@ export class PromptLoopStore {
   }
 
   async saveRun(run) {
-    if (this.directory) await writeJsonFile(path.join(this.directory, 'runs', `${run.id}.json`), run);
+    if (this.directory) await this.#runWrites.runExclusive(() => writeJsonFile(path.join(this.directory, 'runs', `${run.id}.json`), run));
   }
 
   async loadRuns() {

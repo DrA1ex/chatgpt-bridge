@@ -1,5 +1,6 @@
 import { browserRateNoticeText } from './ui-core.js';
-import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies } from './loop-policy.js';
+import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies,
+  continuationChatTitle, describeLoopEdit, setupLoopRunEdit } from './loop-policy.js';
 
 const outcomes = {
   running: 'Running', completed: 'Task completed', blocked: 'Unable to continue', limit: 'Turn limit reached',
@@ -133,6 +134,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   const stepTabs = Array.from(dialog.querySelectorAll('[data-loop-tab]'));
   const stepPanels = Array.from(dialog.querySelectorAll('[data-loop-panel]'));
   const presetCards = Array.from(dialog.querySelectorAll('[data-loop-preset]'));
+  const runEditor = setupLoopRunEdit({ $, rpc, getContext, selectStepTab });
 
   let scenarios = [];
   let detectedChatFiles = [];
@@ -222,7 +224,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const signalList = readSignalsDraft();
     const contextLimitAction = $('loopContextLimit').value;
     const maxTurnsPerChat = $('loopMaxTurnsPerChat').valueAsNumber;
-    const rolloverOn = isRolloverActive({ contextLimitAction, signals: signalList, rollover: { maxTurnsPerChat } });
+    const rolloverOn = activeView === 'edit' || isRolloverActive({ contextLimitAction, signals: signalList, rollover: { maxTurnsPerChat } });
     const openerMode = $('loopOpenerMode').value;
     const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
     const rolloverMax = Number.isFinite($('loopRolloverMax').valueAsNumber) ? $('loopRolloverMax').valueAsNumber : 1;
@@ -274,7 +276,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const cpEnabled = $('loopCheckpointEnabled').checked;
     const signalRows = Array.from(signals.children);
     const draft = readDraftPolicy();
-    const rolloverOn = isRolloverActive(draft);
+    const rolloverOn = activeView === 'edit' || isRolloverActive(draft);
     const turnsUnlimited = $('loopMaxTurnsUnlimited').checked;
     const minutesUnlimited = $('loopMaxMinutesUnlimited').checked;
     const noProgressOff = $('loopNoProgressOff').checked;
@@ -585,15 +587,18 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     activeView = view;
     hideTooltip();
     const isConfig = view === 'config', isRunning = current?.status === 'running';
-    $('loopConfigPane').hidden = !isConfig;
+    const editing = view === 'edit';
+    runEditor.setMode(editing);
+    $('loopConfigPane').hidden = !isConfig && !editing;
     $('loopManagePane').hidden = view !== 'manage';
     $('loopHistoryPane').hidden = view !== 'history';
     $('loopHeaderWorkflow').hidden = !isConfig;
     $('loopHeaderModeLabel').hidden = isConfig;
-    $('loopHeaderModeLabel').textContent = view === 'manage' ? 'Manage workflows' : 'Run history';
+    $('loopHeaderModeLabel').textContent = editing ? 'Edit run' : view === 'manage' ? 'Manage workflows' : 'Run history';
     $('loopToggleSaveDrawer').hidden = !isConfig;
     $('loopHistoryTab').hidden = !isConfig;
     $('loopConfigTab').hidden = isConfig || isRunning;
+    $('loopEditRun').hidden = view !== 'history' || !isRunning || !Number.isInteger(current.settingsRevision);
     $('loopToggleSaveDrawer').setAttribute('aria-pressed', String(view === 'manage'));
     $('loopConfigTab').setAttribute('aria-pressed', String(isConfig));
     $('loopHistoryTab').setAttribute('aria-pressed', String(view === 'history'));
@@ -603,7 +608,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     if (!loop?.policy || !createNewChat) return;
     try {
       if (dialog.open) dialog.close();
-      if (!(await createNewChat())) return;
+      if (!(await createNewChat({ title: continuationChatTitle(getContext().title, loop.prompt) }))) return;
       const { files, skippedCheckpoint } = planResumeFiles(loop);
       if (replaceAttachments) replaceAttachments(files);
       else for (const file of files) addAttachment?.(file);
@@ -748,6 +753,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         marks.append(mSum, mBody);
         body.append(marks);
       }
+      if (loop.settingsHistory?.length) body.append(runLog('Run edits', [...loop.settingsHistory].reverse().map(edit => [edit.effectiveFrom, describeLoopEdit(edit), ''])));
       if (loop.history?.length) body.append(runLog('Turn decisions', [...loop.history].reverse().map(e => [e.iteration, decisionDescription(e), ''])));
       card.append(body);
       return card;
@@ -766,7 +772,10 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const isRunning = loop?.status === 'running';
     $('loopConfigTab').disabled = isRunning;
     $('loopConfigTab').hidden = activeView === 'config' || isRunning;
-    if (isRunning) renderView('history');
+    if (activeView === 'edit' && !isRunning) {
+      renderView('history');
+      setMessage('loopHistoryStatus', 'This Loop has ended.');
+    } else if (activeView !== 'edit' && (isRunning || activeView === 'history')) renderView('history');
     renderHistory(loop ? [loop, ...history.filter(record => record.id !== loop.id)] : history);
   }
 
@@ -902,12 +911,13 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   }
 
   // Tab switching + arrow-key navigation
-  for (const [index, tab] of stepTabs.entries()) {
+  for (const tab of stepTabs) {
     tab.addEventListener('click', () => selectStepTab(tab.dataset.loopTab));
     tab.addEventListener('keydown', event => {
       if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
       event.preventDefault();
-      const next = stepTabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + stepTabs.length) % stepTabs.length];
+      const visible = stepTabs.filter(item => item.getClientRects().length);
+      const next = visible[(visible.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : -1) + visible.length) % visible.length];
       selectStepTab(next.dataset.loopTab);
       next.focus();
     });
@@ -1036,6 +1046,16 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (busy) return;
+    if (activeView === 'edit') {
+      void perform(async stillOpen => {
+        const result = await runEditor.save();
+        if (!result || !stillOpen()) return;
+        if (activeView === 'edit') renderView('history');
+        setMessage('loopHistoryStatus', result.changed ? `Changes saved for turn ${result.effectiveFrom} onward.` : 'Settings are already up to date.');
+        $('loopEditRun').focus();
+      });
+      return;
+    }
     const rules = readPolicy();
     if (!rules) return;
     const dependencyError = validateLoopDependencies(rules);
@@ -1051,7 +1071,21 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   $('loopConfigTab').addEventListener('click', () => renderView('config'));
   $('loopHistoryTab').addEventListener('click', () => renderView('history'));
   $('loopManageBack').addEventListener('click', () => renderView('config'));
-  $('loopClose').addEventListener('click', () => dialog.close());
+  $('loopEditRun').addEventListener('click', () => {
+    if (current?.status !== 'running') return;
+    runEditor.load(current);
+    renderView('edit');
+    selectStepTab('basics');
+    fillPolicy(current.policy);
+    setMessage('loopConfigStatus', '');
+    $('loopTabBasics').focus();
+  });
+  $('loopClose').addEventListener('click', () => {
+    if (activeView === 'edit') {
+      renderView('history');
+      $('loopEditRun').focus();
+    } else dialog.close();
+  });
   $('loopManageClose').addEventListener('click', () => dialog.close());
   $('loopHistoryClose').addEventListener('click', () => dialog.close());
   $('loopAddSignal').addEventListener('click', () => addSignal().querySelector('[data-name]').focus());

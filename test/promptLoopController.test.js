@@ -71,6 +71,60 @@ test('loop stops at limit, failure, and manual cancellation', async () => {
   }
 });
 
+test('active Loop edits raise the next-turn limit and append a one-shot instruction without changing the current turn', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });
+  const { loop } = await controller.start({ threadId: 'thread', message: 'Original task', maxIterations: 1 });
+  const first = manager.sent[0].params.message;
+  const update = changes => controller.update({ threadId: 'thread', loopId: loop.id, expectedRevision: 0, ...changes });
+  const edited = await update({ limits: { maxIterations: 3 }, instruction: { text: 'Check the totals', scope: 'next' } });
+  assert.equal(edited.effectiveFrom, 2);
+  assert.deepEqual(edited.loop.settingsHistory[0].changes, { maxIterations: 3, instruction: 'next' });
+  assert.equal(manager.sent[0].params.message, first);
+  await assert.rejects(() => update({ limits: { maxIterations: 4 } }), /settings changed/);
+  assert.equal(manager.sent.length, 1);
+  manager.finish('completed', 'More work');
+  await until(() => manager.sent.length === 2);
+  assert.match(manager.sent[1].params.message, /Check the totals/);
+  manager.finish('completed', 'Still working');
+  await until(() => manager.sent.length === 3);
+  assert.doesNotMatch(manager.sent[2].params.message, /Check the totals/);
+  manager.finish('completed', 'Still working');
+  await until(() => controller.get('thread').status === 'limit');
+  assert.equal(controller.get('thread').completedTurns, 3);
+});
+
+test('edits saved during the continuation delay can stop the next turn', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 40 });
+  const { loop } = await controller.start({ threadId: 'thread', message: 'Original task', maxIterations: 3 });
+  manager.finish('completed', 'First step');
+  await until(() => controller.get('thread').phase === 'waiting');
+  await controller.update({ threadId: 'thread', loopId: loop.id, expectedRevision: 0, limits: { maxIterations: 1 } });
+  await until(() => controller.get('thread').status === 'limit');
+  assert.equal(manager.sent.length, 1);
+  assert.deepEqual(manager.cancelled, []);
+});
+
+test('proved-unsent retries keep their original message and leave pending instructions for a new prompt', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });
+  const { loop } = await controller.start({ threadId: 'thread', message: 'Original task', rules: { maxErrors: 2 } });
+  await controller.update({ threadId: 'thread', loopId: loop.id, expectedRevision: 0,
+    instruction: { text: 'Check the totals', scope: 'remaining' } });
+  manager.turns[0].error = { delivery: 'proved_not_started', message: 'Not sent' };
+  manager.finish('failed', '');
+  await until(() => manager.sent.length === 2);
+  assert.equal(manager.sent[1].params.message, manager.sent[0].params.message);
+  manager.finish('completed', 'First step');
+  await until(() => manager.sent.length === 3);
+  assert.match(manager.sent[2].params.message, /Check the totals/);
+  manager.finish('completed', 'Second step');
+  await until(() => manager.sent.length === 4);
+  assert.match(manager.sent[3].params.message, /Check the totals/);
+  await controller.stop('thread');
+});
+
 test('history extension prepends only a uniquely aligned prefix', () => {
   const old = [{ id: 'old', role: 'user', text: 'Previous question' }];
   const earlier = { id: 'new', role: 'assistant', text: 'Older answer' };

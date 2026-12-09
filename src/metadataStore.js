@@ -271,6 +271,7 @@ export class MetadataStore {
   getTurnByIdempotencyKey(key) { return this.turnStore.getTurnByIdempotencyKey(key); }
 
   listTurns(options = {}) { return this.turnStore.listTurns(options); }
+  listThreadActivity(threadIds) { return this.turnStore.listThreadActivity(threadIds); }
 
   updateTurn(id, patch = {}) { return this.turnStore.updateTurn(id, patch); }
 

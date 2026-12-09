@@ -149,7 +149,7 @@ export class CodexRpcServer extends EventEmitter {
     if (loopMethod) return loopMethod(params);
     switch (method) {
       case 'initialize': return this.#initialize();
-      case 'thread/list': return { threads: await this.turnManager.listThreads(params) };
+      case 'thread/list': return this.#threadList(params);
       case 'thread/create': return { thread: await this.turnManager.createThread(params) };
       case 'thread/existing/list': return this.existingChats.list(params);
       case 'thread/attach': return this.existingChats.attach(params);
@@ -391,6 +391,27 @@ export class CodexRpcServer extends EventEmitter {
       timeoutMs: Math.max(2_000, Math.min(30_000, Number(params.timeoutMs) || 15_000)),
     });
     return { available: true, sessionId, sourceClientId: source.id, candidates };
+  }
+
+  async #threadList(params) {
+    const threads = await this.turnManager.listThreads(params);
+    if (!params.includeActivity) return { threads };
+    const turns = await this.metadataStore.listThreadActivity(threads.map(thread => thread.id));
+    const loops = this.promptLoops.activity();
+    const latest = new Map(), active = new Set();
+    for (const turn of turns) {
+      if (!latest.has(turn.threadId)) latest.set(turn.threadId, turn);
+      if (['queued', 'running'].includes(turn.status) && this.turnManager.isTurnActive(turn.id)) active.add(turn.threadId);
+    }
+    return { threads: threads.map(thread => {
+      const loop = loops.get(thread.id);
+      if (loop?.status === 'running' || active.has(thread.id)) return { ...thread, activity: 'running' };
+      const turn = latest.get(thread.id);
+      const useLoop = loop && (!turn || loop.turnId === turn.id || loop.at > Date.parse(turn.updatedAt));
+      const status = useLoop ? loop.status : turn?.status;
+      if (status === 'completed_without_artifact') return { ...thread, activity: 'failed' };
+      return ['failed', 'blocked', 'limit', 'interrupted'].includes(status) ? { ...thread, activity: status } : thread;
+    }) };
   }
 
   async #threadArchive(params, archived) {

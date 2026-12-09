@@ -39,6 +39,8 @@ If the last ChatGPT tab disconnects, Bridge can open a tab again when you send a
 
 Hover over a chat or tab to its **⋯** menu. **Rename** updates the WebUI title, **Copy ChatGPT link** copies the linked conversation URL, and **Delete chat** archives the local chat and removes it from the sidebar. You can still open a linked conversation in ChatGPT.
 
+A ring beside a chat means a Loop or turn is active there. An exclamation mark identifies a failed or interrupted run, a blocker, or a turn limit.
+
 ![Chat sidebar with the Rename, Copy ChatGPT link, and Delete chat actions open](../assets/codex-webui-chat-actions.png)
 
 ## Steer a running answer
@@ -95,11 +97,15 @@ To verify a file from imported history, keep the selected chat open in a connect
 
 Use the attachment picker for uploaded Bridge files, recorded packages for the composer's project and eligible earlier uploads from the selected chat. You can choose a project package before creating a chat. For an earlier upload, keep its conversation connected in the selected tab. If the file is absent from the picker, refresh the chat with extension `2.9.9` or newer so Bridge can identify the original upload. Bridge checks the identity before saving a reusable local copy. Personal ChatGPT Library and remote Project Files listing are unavailable in Bridge.
 
-**Stop** cancels the active turn or prevents a pending continuation. Closing WebUI leaves the run active. Restarting Bridge records an interrupted run with its last known state for inspection. When delivery or tab creation is uncertain, Bridge stops the run and retains the available diagnostic.
+Open **Details**, then choose **Edit run** in the **Run history** header to change the total turn limit, completed turns per chat, or maximum new chats for a running Loop. You can add an instruction for the next new turn or all remaining turns, including a rollover opener. Each saved edit records the earliest turn it can affect. Bridge applies the new limits before another turn, keeps the accumulated counts, and resends an identical message when a technical retry is required. The current turn can still finish the task.
+
+**Stop** cancels the active turn or prevents a pending continuation. Reloading the page or restarting the WebUI launcher leaves the run active on Bridge. The page reconnects and restores the selected chat on reload. Restarting Bridge records an interrupted run with its last known state for inspection. When delivery or tab creation is uncertain, Bridge stops the run and retains the available diagnostic.
 
 ### Recover a message
 
 For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery of an ordinary prompt was uncertain, verify the conversation before confirming the retry. If a Loop stopped because it needed a tab, **Continue Loop** lets you choose one and starts a fresh Loop in the same sidebar chat with the saved prompt, rules, and attachments. This action is available when Bridge has proof the prompt never reached ChatGPT. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
+
+**Resume in new chat** creates a titled continuation and prepares the prompt and any retained files for review before you start the Loop.
 
 ![ChatGPT tab chooser with a selected tab and options to continue or open a new tab](../assets/codex-webui-tab-picker.png)
 

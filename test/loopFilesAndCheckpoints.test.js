@@ -312,6 +312,26 @@ async function until(predicate) {
 const limit = { status: 'failed', error: { code: 'CHATGPT_CONVERSATION_LIMIT', message: 'Maximum length',
   extra: { conversationLimit: { sessionId: 'original', sourceClientId: 'source' } } } };
 
+test('lowering the per-chat limit while waiting applies to the next rollover opener', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 40,
+    rollover: { open: async () => ({ sourceClientId: 'replacement', browserTabId: 31 }) } });
+  const { loop } = await controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Original prompt', rules: {
+    rollover: { openerMode: 'template', template: 'Continue from {{previousSessionId}}' },
+  } });
+  manager.finish({ status: 'completed', output: { answer: 'First step' } });
+  await until(() => controller.get('target').phase === 'waiting');
+  await controller.update({ loopId: loop.id, threadId: 'target', expectedRevision: 0,
+    limits: { maxTurnsPerChat: 1 }, instruction: { text: 'Verify the totals', scope: 'next' } });
+  await until(() => manager.sends.length === 2);
+  const { input } = manager.sends[1];
+  assert.notEqual(input.threadId, 'target');
+  assert.equal(input.sourceClientId, 'replacement');
+  assert.match(input.message, /^Continue from original\n\nVerify the totals/);
+  assert.deepEqual(controller.get('target').chats.map(chat => chat.completedTurns), [1, 0]);
+  await controller.stop('target');
+});
+
 test('rollover preview distinguishes a required file from optional fallback and ambiguity', async () => {
   const manager = new Manager();
   const checkpoint = { state: 'none', message: 'No eligible checkpoint' };

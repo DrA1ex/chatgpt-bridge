@@ -1138,6 +1138,33 @@ test('renaming a linked chat updates its local title and preserves its conversat
   assert.equal(stored.metadata.importedChat, true);
 });
 
+test('thread activity distinguishes active requests, failed turns and idle chats', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-thread-activity-'));
+  const metadataStore = new MetadataStore(dir);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const bridge = {
+    ...fakeBridge(),
+    findActiveRequest: ({ expectedRequestId }) => expectedRequestId === 'executing' ? { activeRequest: { requestId: 'executing' } } : null,
+  };
+  const manager = new TurnManager({ bridge, metadataStore });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  for (const id of ['active', 'failure', 'idle', 'older-error']) await manager.createThread({ id });
+  await metadataStore.createTurn({ id: 'executing', threadId: 'active', status: 'running' });
+  await metadataStore.createTurn({ id: 'stale', threadId: 'idle', status: 'running' });
+  await metadataStore.createTurn({ id: 'error', threadId: 'failure', status: 'failed' });
+  await metadataStore.createTurn({ id: 'earlier-error', threadId: 'older-error', status: 'failed', createdAt: '2025-01-01T00:00:00.000Z' });
+  await metadataStore.createTurn({ id: 'newer-success', threadId: 'older-error', status: 'completed' });
+  const { result } = await call('thread/list', { includeActivity: true });
+  assert.deepEqual(Object.fromEntries(result.threads.map(thread => [thread.id, thread.activity])), {
+    active: 'running', failure: 'failed', idle: undefined, 'older-error': undefined,
+  });
+  assert.ok((await call('thread/list', {})).result.threads.every(thread => !('activity' in thread)));
+});
+
 test('removing a local chat archives it and prevents new turns while keeping its history', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-remove-chat-'));
   const metadataStore = new MetadataStore(dir);

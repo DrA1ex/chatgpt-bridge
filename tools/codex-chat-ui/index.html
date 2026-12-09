@@ -1234,6 +1234,15 @@
       font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     }
     .chat-sidebar .thread-row:focus-visible { outline-offset:-2px; }
+    .thread-activity {
+      display:inline-grid; place-items:center; width:12px; height:12px; margin-inline-end:6px;
+      vertical-align:-1px; border-radius:50%; font-size:9px; font-weight:700; color:var(--warn);
+    }
+    .thread-activity.running { width:10px; height:10px; border:2px solid var(--accent); border-inline-end-color:transparent; }
+    .thread-activity.failed, .thread-activity.interrupted { background:rgba(248,81,73,.16); color:#ff7b72; }
+    #loopDialog[data-run-edit] [data-run-setup], #loopDialog:not([data-run-edit]) [data-run-edit-only] { display:none !important; }
+    #loopDialog[data-run-edit] .loop-step-num { display:none; }
+    #loopDialog fieldset[data-run-fixed] { margin:0; padding:0; border:0; min-width:0; }
     .thread-entry .thread-actions-toggle {
       position:absolute; inset-inline-end:3px; top:50%; transform:translateY(-50%);
       width:30px; min-height:28px; padding:0; border:0; background:transparent;
@@ -1628,6 +1637,7 @@
     <div class="loop-header-controls">
       <button id="loopToggleSaveDrawer" type="button" class="ghost loop-mode-btn" aria-controls="loopManagePane" aria-pressed="false">Save / Manage</button>
       <button id="loopConfigTab" type="button" class="ghost loop-mode-btn" aria-controls="loopConfigPane" aria-pressed="true" hidden>← Back to Setup</button>
+      <button id="loopEditRun" type="button" class="ghost loop-mode-btn" aria-controls="loopConfigPane" hidden>Edit run</button>
       <button id="loopHistoryTab" type="button" class="ghost loop-mode-btn" aria-controls="loopHistoryPane" aria-pressed="false">History <span id="loopHistoryBadge" class="loop-pill" hidden>0</span></button>
     </div>
   </div>
@@ -1635,7 +1645,7 @@
     <form id="loopForm" novalidate>
       <div id="loopEditor">
         <div class="loop-topbar">
-          <div id="loopScenarioPromptBar" class="loop-callout" hidden>
+          <div id="loopScenarioPromptBar" data-run-setup class="loop-callout" hidden>
             <span id="loopScenarioPromptInfo">This workflow includes a saved prompt template.</span>
             <div class="loop-callout-actions">
               <button id="loopApplyScenarioPrompt" type="button" class="ghost">Load template into composer</button>
@@ -1645,13 +1655,13 @@
             <button id="loopTabBasics" type="button" role="tab" class="loop-step-tab" data-loop-tab="basics" aria-controls="loopPanelBasics" aria-selected="true">
               <span class="loop-step-num">1</span> Basics
             </button>
-            <button id="loopTabCheckpoints" type="button" role="tab" class="loop-step-tab" data-loop-tab="checkpoints" aria-controls="loopPanelCheckpoints" aria-selected="false">
+            <button id="loopTabCheckpoints" data-run-setup type="button" role="tab" class="loop-step-tab" data-loop-tab="checkpoints" aria-controls="loopPanelCheckpoints" aria-selected="false">
               <span class="loop-step-num">2</span> Checkpoints <span id="loopBadgeCheckpoints" class="loop-pill">Off</span>
             </button>
             <button id="loopTabRollover" type="button" role="tab" class="loop-step-tab" data-loop-tab="rollover" aria-controls="loopPanelRollover" aria-selected="false">
               <span class="loop-step-num">3</span> Rollover <span id="loopBadgeRollover" class="loop-pill">Off</span>
             </button>
-            <button id="loopTabSignals" type="button" role="tab" class="loop-step-tab" data-loop-tab="signals" aria-controls="loopPanelSignals" aria-selected="false">
+            <button id="loopTabSignals" data-run-setup type="button" role="tab" class="loop-step-tab" data-loop-tab="signals" aria-controls="loopPanelSignals" aria-selected="false">
               <span class="loop-step-num">4</span> Signals <span id="loopBadgeSignals" class="loop-pill">0</span>
             </button>
           </div>
@@ -1659,7 +1669,7 @@
 
         <div class="loop-body">
           <section id="loopPanelBasics" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabBasics" data-loop-panel="basics">
-            <div class="loop-presets" role="group" aria-label="Quick-start templates">
+            <div class="loop-presets" data-run-setup role="group" aria-label="Quick-start templates">
               <button type="button" class="loop-preset-card" data-loop-preset="deliverable" aria-pressed="false" data-tip="Continues in a new chat on context limit, carrying your opening prompt, starting files, and latest verified ZIP or deliverable artifact.">
                 <span class="loop-preset-head">ZIP + Rollover <span class="loop-pill active">Recommended</span></span>
                 <span class="loop-preset-tags"><span class="loop-preset-tag">≤50t</span><span class="loop-preset-tag">Rollover</span><span class="loop-preset-tag">Sole file</span></span>
@@ -1674,13 +1684,13 @@
               </button>
             </div>
 
-            <div id="loopFlowPreview" class="loop-flow" aria-label="Loop execution preview"></div>
+            <div id="loopFlowPreview" data-run-setup class="loop-flow" aria-label="Loop execution preview"></div>
 
             <div class="loop-card">
               <div class="loop-card-head">
                 <div>
                   <h4 class="loop-card-title">Safety limits</h4>
-                  <p class="loop-card-sub">Stops the Loop automatically if it hits the turn cap, time budget, or repeated send errors.</p>
+                  <p class="loop-card-sub" data-run-setup>Stops the Loop automatically if it hits the turn cap, time budget, or repeated send errors.</p>
                 </div>
               </div>
               <div class="loop-grid">
@@ -1706,7 +1716,7 @@
                     <button type="button" class="loop-quick-num" data-set-input="loopMaxTurns" data-set-val="100">100</button>
                   </div>
                 </div>
-                <div class="loop-field-group">
+                <fieldset class="loop-field-group" data-run-fixed>
                   <div class="loop-label-row">
                     <label for="loopMaxMinutes">Time limit (min) <span class="loop-tip-dot" data-tip="Total wall-clock time budget for the entire Loop run, including across rolled-over chats. Stops cleanly when time expires.">?</span></label>
                     <input id="loopMaxMinutesUnlimited" type="checkbox" hidden>
@@ -1721,7 +1731,7 @@
                     <button type="button" class="loop-step-btn" data-step-input="loopMaxMinutes" data-step="15" aria-label="Increase time limit">+</button>
                   </div>
                   <div id="loopMaxMinutesUnlimitedBadge" class="loop-unlimited-badge" hidden>∞ Unlimited time <span>Entire run · incl. rollovers</span></div>
-                  <div id="loopMaxMinutesQuick" class="loop-quick-nums">
+                  <div id="loopMaxMinutesQuick" class="loop-quick-nums" data-run-setup>
                     <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="30">30m</button>
                     <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="60">1h</button>
                     <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="120">2h</button>
@@ -1729,8 +1739,9 @@
                     <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="720">12h</button>
                     <button type="button" class="loop-quick-num" data-set-input="loopMaxMinutes" data-set-val="1440">24h</button>
                   </div>
-                </div>
-                <div class="loop-field-group">
+                  <span class="loop-field-help" data-run-edit-only>Time limit was set when this run started.</span>
+                </fieldset>
+                <div class="loop-field-group" data-run-setup>
                   <div class="loop-label-row">
                     <label for="loopMaxErrors">Consecutive send errors <span class="loop-tip-dot" data-tip="How many consecutive delivery errors Bridge retries before stopping. Retries only when Bridge proves a message did not start.">?</span></label>
                   </div>
@@ -1741,7 +1752,7 @@
                   </div>
                   <span class="loop-field-help">Retries only when Bridge proves a send did not start.</span>
                 </div>
-                <div class="loop-field-group">
+                <div class="loop-field-group" data-run-setup>
                   <div class="loop-label-row">
                     <label for="loopNoProgress">Turns without new file <span class="loop-tip-dot" data-tip="Stops the Loop if this many consecutive turns finish without producing a new verified checkpoint file. Resets on every new verified file.">?</span></label>
                     <input id="loopNoProgressOff" type="checkbox" hidden>
@@ -1759,7 +1770,7 @@
                   <span class="loop-field-help">Resets whenever a new verified checkpoint file arrives.</span>
                 </div>
               </div>
-              <div id="loopNoProgressWarn" class="loop-callout warn" hidden>
+              <div id="loopNoProgressWarn" data-run-setup class="loop-callout warn" hidden>
                 <span id="loopNoProgressWarnText"></span>
                 <div class="loop-callout-actions">
                   <button id="loopFixNoProgressZero" type="button" class="ghost">Turn off</button>
@@ -1767,7 +1778,7 @@
                   <button id="loopFixNoProgressEnableCp" type="button" class="ghost">Enable Checkpoints →</button>
                 </div>
               </div>
-              <div id="loopModelStallBox" class="loop-model-stall">
+              <div id="loopModelStallBox" data-run-setup class="loop-model-stall">
                 <label class="loop-check-row">
                   <span class="loop-switch">
                     <input id="loopModelNoProgressEnabled" type="checkbox">
@@ -1785,7 +1796,17 @@
               </div>
             </div>
 
-            <div class="loop-card">
+            <div class="loop-card loop-field-group" data-run-edit-only>
+              <label for="loopContinuationText">Continuation instruction</label>
+              <textarea id="loopContinuationText" rows="3" maxlength="4000" placeholder="Add guidance for the next new Loop message"></textarea>
+              <label for="loopContinuationScope">Apply instruction to</label>
+              <select id="loopContinuationScope">
+                <option value="next">Next new turn only</option>
+                <option value="remaining">All remaining turns</option>
+              </select>
+              <span class="loop-field-help">Includes the opening message on rollover. Clear the instruction to remove it.</span>
+            </div>
+            <div class="loop-card" data-run-setup>
               <div class="loop-card-head">
                 <div>
                   <h4 class="loop-card-title">Starting prompt &amp; files</h4>
@@ -1896,13 +1917,13 @@
 
           <section id="loopPanelRollover" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabRollover" data-loop-panel="rollover" hidden>
             <div class="loop-card">
-              <div class="loop-field-group">
+              <fieldset class="loop-field-group" data-run-fixed>
                 <label for="loopContextLimit">When ChatGPT reaches its conversation length limit</label>
                 <select id="loopContextLimit">
                   <option value="stop">Stop as blocked</option>
                   <option value="rollover">Continue automatically in a new chat</option>
                 </select>
-              </div>
+              </fieldset>
               <div class="loop-field-group">
                 <label for="loopMaxTurnsPerChat">Maximum completed turns per chat</label>
                 <input id="loopMaxTurnsPerChat" type="number" min="0" max="500" step="1" value="0" required>
@@ -1940,7 +1961,7 @@
                     <div id="loopRolloverUnlimitedBadge" class="loop-unlimited-badge" hidden>∞ Unlimited rollovers <span>Rate budgets still apply</span></div>
                     <span id="loopRolloverMaxHelp" class="loop-field-help">Upper limit on rollover tabs for this run (0–5).</span>
                   </div>
-                  <div class="loop-field-group">
+                  <fieldset class="loop-field-group" data-run-fixed>
                     <div class="loop-label-row">
                       <label for="loopOpenerMode">Opening message</label>
                     </div>
@@ -1949,8 +1970,8 @@
                       <option value="template">Use a custom text template</option>
                     </select>
                     <span class="loop-field-help">Sent as the first message in each rolled-over chat.</span>
-                  </div>
-                  <div class="loop-field-group loop-wide">
+                  </fieldset>
+                  <div class="loop-field-group loop-wide" data-run-setup>
                     <label for="loopRolloverCheckpoint">Carry latest checkpoint file</label>
                     <select id="loopRolloverCheckpoint">
                       <option value="none">No checkpoint file</option>
@@ -1959,27 +1980,27 @@
                     </select>
                     <span class="loop-field-help">Starting attachments are always carried automatically; this adds the latest verified deliverable.</span>
                   </div>
-                  <div id="loopRolloverCheckpointWarn" class="loop-callout warn loop-wide" hidden>
+                  <div id="loopRolloverCheckpointWarn" data-run-setup class="loop-callout warn loop-wide" hidden>
                     <span>Checkpoints must be enabled to attach a checkpoint file on rollover.</span>
                     <div class="loop-callout-actions">
                       <button id="loopEnableCpForRollover" type="button" class="ghost">Enable Checkpoints</button>
                     </div>
                   </div>
-                  <div id="loopOpenerTemplateField" class="loop-field-group loop-wide" hidden>
+                  <fieldset id="loopOpenerTemplateField" class="loop-field-group loop-wide" data-run-fixed hidden>
                     <label for="loopOpenerTemplate">Opening text template</label>
                     <textarea id="loopOpenerTemplate" rows="3" maxlength="20000" placeholder="Continue from chat {{previousSessionId}} using {{checkpointName}}.&#10;&#10;Original task: {{originalPrompt}}"></textarea>
-                    <div class="loop-chip-row">
+                    <div class="loop-chip-row" data-run-setup>
                       <span class="loop-field-help">Insert variable:</span>
                       <button type="button" class="loop-chip" data-insert-var="{{originalPrompt}}"><code>{{originalPrompt}}</code></button>
                       <button type="button" class="loop-chip" data-insert-var="{{previousSessionId}}"><code>{{previousSessionId}}</code></button>
                       <button type="button" class="loop-chip" data-insert-var="{{checkpointName}}"><code>{{checkpointName}}</code></button>
                       <button id="loopSeedOpenerFromChat" type="button" class="loop-chip" hidden>Seed from chat's 1st message</button>
                     </div>
-                  </div>
+                  </fieldset>
                 </div>
               </div>
 
-              <details class="loop-details-card">
+              <details class="loop-details-card" data-run-setup>
                 <summary>Diagnostics: Preview rollover prompt &amp; files</summary>
                 <div class="loop-details-body">
                   <div class="loop-card-head">
@@ -2074,10 +2095,10 @@
           <div id="loopLiveSummary" class="loop-summary-bar" aria-live="polite"></div>
           <div id="loopConfigStatus" class="dialog-message" role="status"></div>
           <div class="loop-footer-actions">
-            <button id="loopDisarm" type="button" class="ghost" hidden>Switch to ordinary send</button>
+            <button id="loopDisarm" data-run-setup type="button" class="ghost" hidden>Switch to ordinary send</button>
             <div class="dialog-actions">
               <button id="loopClose" type="button" class="ghost">Close</button>
-              <button type="submit" class="primary">Use for next message</button>
+              <button id="loopSaveRun" type="submit" class="primary">Use for next message</button>
             </div>
           </div>
         </div>
@@ -2310,6 +2331,7 @@ import katex from './vendor/katex.mjs';
 
   const $ = (id) => document.getElementById(id);
   const terminalStatuses = new Set(['completed', 'completed_without_artifact', 'failed', 'interrupted', 'cancelled']);
+  const selectedChatKey = 'bridge.codex.selectedChat';
   const draftStorageKey = (threadId = currentThreadId) => threadId ? `bridge.codex.promptDraft:${threadId}` : 'bridge.codex.promptDraft';
 
   let ws = null;
@@ -2751,7 +2773,11 @@ import katex from './vendor/katex.mjs';
         await loadBrowserClients();
         startBrowserClientPolling();
         if (currentThreadId) await loadThreadConversation({ id: currentThreadId }, { quiet: true });
-        void loadThreads();
+        const threads = await loadThreads();
+        if (!currentThreadId) {
+          const previous = threads.find(thread => thread.id === sessionStorage.getItem(selectedChatKey));
+          if (previous) await selectConversation(previous, threads);
+        }
       } catch (err) {
         toast(err.message, true);
       }
@@ -2846,6 +2872,7 @@ import katex from './vendor/katex.mjs';
     });
   }
 
+  const knownLoopActivities = new Map();
   function handleNotification(msg) {
     const method = String(msg?.method || '');
     const params = msg?.params || {};
@@ -2855,6 +2882,13 @@ import katex from './vendor/katex.mjs';
     }
     if (method === 'loop/updated') {
       const loop = params.loop;
+      if (loop?.id) {
+        const state = `${loop.currentThreadId}:${loop.status}`;
+        if (knownLoopActivities.get(loop.id) !== state) {
+          knownLoopActivities.set(loop.id, state);
+          debounceLoadThreads();
+        }
+      }
       if (loopOwnsThread(loop, currentThreadId)) {
         showLoop(loop);
         if (!submittingTurn && (loop.currentThreadId || loop.threadId) === currentThreadId
@@ -2971,7 +3005,8 @@ import katex from './vendor/katex.mjs';
       return;
     }
 
-    if (method.startsWith('thread/') || method.startsWith('turn/completed')) debounceLoadThreads();
+    if (method.startsWith('thread/') || (method.startsWith('turn/')
+      && (terminalStatuses.has(method.slice(5)) || method === 'turn/queued' || method === 'turn/started'))) debounceLoadThreads();
 
     if (method === 'request.error' && params.code === 'CLIENT_SELECTION_REQUIRED') {
       loadBrowserClients({ quiet: true });
@@ -3491,18 +3526,23 @@ import katex from './vendor/katex.mjs';
   }
 
   async function loadThreads() {
-    if (!isOpen()) return;
-    const result = await rpc('thread/list', {});
+    if (!isOpen()) return [];
+    const result = await rpc('thread/list', { includeActivity: true });
     const threads = Array.isArray(result?.threads) ? result.threads : [];
     const active = threads.find(thread => thread.id === currentThreadId);
     if (active) $('conversationTitle').textContent = active.title || active.name || 'Chat';
     renderThreads(threads);
+    return threads;
   }
 
   const threadActions = $('threadActions');
   let actionThread = null;
   let actionTrigger = null;
   let renamingThread = null;
+  const threadActivityLabels = {
+    running: 'Running', failed: 'Failed', blocked: 'Blocked', limit: 'Turn limit reached', interrupted: 'Interrupted',
+  };
+  let renderedThreadListKey = '';
 
   function showThreadActions(thread, trigger) {
     if (threadActions.matches(':popover-open')) {
@@ -3544,6 +3584,9 @@ import katex from './vendor/katex.mjs';
   }
 
   function renderThreads(threads) {
+    const key = JSON.stringify([currentThreadId, threads.map(({ id, title, name, sessionId, activity }) => [id, title, name, sessionId, activity])]);
+    if (key === renderedThreadListKey) return;
+    renderedThreadListKey = key;
     const host = $('threadList');
     threadActions.hidePopover();
     const focusedThread = document.activeElement?.closest('.thread-entry');
@@ -3562,15 +3605,26 @@ import katex from './vendor/katex.mjs';
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'thread-row';
-      row.textContent = thread.title || thread.name || 'Untitled';
-      row.title = row.textContent;
+      const title = thread.title || thread.name || 'Untitled';
+      row.title = title;
+      const activityLabel = threadActivityLabels[thread.activity];
+      if (typeof activityLabel === 'string') {
+        const indicator = document.createElement('span');
+        indicator.className = `thread-activity ${thread.activity}`;
+        indicator.title = activityLabel;
+        indicator.setAttribute('aria-hidden', 'true');
+        if (thread.activity !== 'running') indicator.textContent = '!';
+        row.appendChild(indicator);
+        row.setAttribute('aria-label', `${title}, ${activityLabel}`);
+      }
+      row.append(title);
       if (active) row.setAttribute('aria-current', 'true');
       row.addEventListener('click', () => void selectConversation(thread, threads));
       const actions = document.createElement('button');
       actions.type = 'button';
       actions.className = 'ghost thread-actions-toggle';
       actions.textContent = '⋯';
-      actions.setAttribute('aria-label', `Actions for ${row.textContent}`);
+      actions.setAttribute('aria-label', `Actions for ${title}`);
       actions.setAttribute('aria-controls', threadActions.id);
       actions.setAttribute('aria-expanded', 'false');
       actions.addEventListener('click', () => showThreadActions(thread, actions));
@@ -3837,12 +3891,12 @@ import katex from './vendor/katex.mjs';
   }
 
   let creatingThread = false;
-  async function createThread() {
+  async function createThread({ title: requestedTitle } = {}) {
     if (submittingTurn || creatingThread) return null;
     creatingThread = true;
     const chosenTab = browserTabByThread.get(currentThreadId);
     try {
-      const title = $('threadTitle').value.trim() || 'New chat';
+      const title = requestedTitle || $('threadTitle').value.trim() || 'New chat';
       const cwd = $('threadCwd').value.trim();
       const { thread } = await rpc('thread/create', { title, cwd });
       if (!thread?.id) throw new Error('thread/create returned no thread id');
@@ -3917,6 +3971,8 @@ import katex from './vendor/katex.mjs';
       draftAttachmentsByThread.set(currentThreadId, { selectedFiles, uploadedFiles });
     }
     currentThreadId = threadId;
+    if (threadId) sessionStorage.setItem(selectedChatKey, threadId);
+    else sessionStorage.removeItem(selectedChatKey);
     const saved = draftAttachmentsByThread.get(threadId);
     draftAttachmentsByThread.delete(threadId);
     selectedFiles = saved?.selectedFiles || [];
@@ -5490,6 +5546,7 @@ import katex from './vendor/katex.mjs';
       const firstUser = items.find(item => item.type === 'user_message' && itemText(item).trim());
       return {
         threadId: $('threadId').value.trim(),
+        title: $('conversationTitle').textContent,
         sourceClientId: $('browserClientSelect').value,
         cwd: $('cwd').value.trim(),
         message: $('prompt').value,
@@ -5519,7 +5576,7 @@ import katex from './vendor/katex.mjs';
     },
     onArmedChange: updateInterruptButton,
     navigate: (chat) => selectConversation(chat),
-    createNewChat: () => createThread(),
+    createNewChat: createThread,
     retryLoop: retryLoopInPlace,
     notify: (message, isError = false) => toast(message, isError),
     stop: () => void interruptTurn(),

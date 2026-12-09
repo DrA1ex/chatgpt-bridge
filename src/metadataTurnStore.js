@@ -176,6 +176,35 @@ export class MetadataTurnStore {
       .map(turn => clone(projectTurnOutput(turn, outputView)));
   }
 
+  async listThreadActivity(threadIds) {
+    const store = this.store;
+    await store.ready;
+    if (!threadIds.length) return [];
+    if (store.mode === 'sqlite') {
+      return store.db.all(`
+        WITH selected AS (SELECT value AS threadId FROM json_each(?))
+        SELECT id, thread_id AS threadId, status, created_at AS createdAt, updated_at AS updatedAt
+        FROM turns WHERE id IN (
+          SELECT (SELECT id FROM turns WHERE thread_id = selected.threadId ORDER BY created_at DESC, rowid DESC LIMIT 1)
+          FROM selected
+        )
+        UNION
+        SELECT id, thread_id AS threadId, status, created_at AS createdAt, updated_at AS updatedAt
+        FROM turns WHERE status IN ('queued', 'running') AND thread_id IN (SELECT threadId FROM selected)
+        ORDER BY createdAt DESC`, JSON.stringify(threadIds));
+    }
+    const selected = new Set(threadIds);
+    const seen = new Set();
+    return Object.values(store.state.turns || {}).filter(turn => selected.has(turn?.threadId))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b.id).localeCompare(String(a.id)))
+      .filter(turn => {
+        const latest = !seen.has(turn.threadId);
+        seen.add(turn.threadId);
+        return latest || turn.status === 'queued' || turn.status === 'running';
+      })
+      .map(({ id, threadId, status, createdAt, updatedAt }) => ({ id, threadId, status, createdAt, updatedAt }));
+  }
+
   async updateTurn(id, patch = {}) {
     const store = this.store;
     await store.ready;

@@ -131,7 +131,6 @@ export function loopCompletesTask(answer, completion, custom = []) {
 export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, errors, noProgress, rollovers, completedTurnsInChat }) {
   const errorCode = turn.error?.code || '';
   const decision = (rule, action, reason) => ({ rule, action, reason, ...(errorCode ? { errorCode } : {}) });
-  const iterationLimit = () => decision('Iteration limit', 'limit', 'Iteration limit reached');
   let selected;
   if (['cancelled', 'interrupted'].includes(turn.status)) return decision('Cancellation', 'stopped', turn.error?.message || turn.status);
   if (turn.status === 'failed' && errorCode === CONVERSATION_LIMIT) {
@@ -152,9 +151,14 @@ export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, err
     if (rule) selected = decision(rule.name, rule.action, `Signal received: ${rule.name}`);
   }
   if (selected && ['complete', 'blocked'].includes(selected.action)) return selected;
-  if (policy.maxIterations > 0 && iteration >= policy.maxIterations) return iterationLimit();
+  return evaluateLoopAdmission({ policy, iteration, noProgress, rollovers, completedTurnsInChat, turnStatus: turn.status, errorCode }, selected);
+}
+
+export function evaluateLoopAdmission({ policy, iteration, noProgress, rollovers, completedTurnsInChat, turnStatus, errorCode }, selected) {
+  const decision = (rule, action, reason) => ({ rule, action, reason, ...(errorCode ? { errorCode } : {}) });
+  if (policy.maxIterations > 0 && iteration >= policy.maxIterations) return decision('Iteration limit', 'limit', 'Iteration limit reached');
   const { maxTurnsPerChat } = policy.rollover;
-  if (turn.status === 'completed' && selected?.action !== 'rollover'
+  if (turnStatus === 'completed' && selected?.action !== 'rollover'
     && maxTurnsPerChat > 0 && completedTurnsInChat >= maxTurnsPerChat) {
     selected = {
       ...decision('Turns per chat', 'rollover', `Reached the ${maxTurnsPerChat}-turn limit for this chat`),
@@ -164,10 +168,34 @@ export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, err
   if (selected?.action === 'rollover' && !policy.rollover.unlimited && rollovers >= policy.rollover.max) {
     return decision('Rollover limit', 'blocked', 'Rollover limit reached');
   }
-  if (turn.status === 'completed' && policy.maxNoProgress && noProgress >= policy.maxNoProgress) {
+  if (turnStatus === 'completed' && policy.maxNoProgress && noProgress >= policy.maxNoProgress) {
     return decision('No-progress limit', 'blocked', 'No new verified deliverable within the configured turn limit');
   }
   return selected || decision('Continue', 'continue', 'Continue in the verified conversation');
+}
+
+export function editLoopSettings(policy, limits, instruction) {
+  if (limits != null && (typeof limits !== 'object' || Array.isArray(limits))) throw new Error('Loop limits must be an object');
+  const { maxIterations, maxTurnsPerChat, maxRollovers, unlimitedRollovers } = limits ?? {};
+  if (unlimitedRollovers !== undefined && typeof unlimitedRollovers !== 'boolean') throw new Error('Invalid new-chat limit mode');
+  const rollover = {
+    ...policy.rollover,
+    max: integer(maxRollovers, policy.rollover.max, 0, 5, 'Rollover limit'),
+    maxTurnsPerChat: integer(maxTurnsPerChat, policy.rollover.maxTurnsPerChat, 0, 500, 'Turns per chat'),
+    unlimited: unlimitedRollovers ?? policy.rollover.unlimited,
+  };
+  const nextPolicy = { ...policy, maxIterations: integer(maxIterations, policy.maxIterations, 0, 500, 'Loop limit'), rollover };
+  const changes = {};
+  if (nextPolicy.maxIterations !== policy.maxIterations) changes.maxIterations = nextPolicy.maxIterations;
+  if (rollover.maxTurnsPerChat !== policy.rollover.maxTurnsPerChat) changes.maxTurnsPerChat = rollover.maxTurnsPerChat;
+  if (rollover.max !== policy.rollover.max || rollover.unlimited !== policy.rollover.unlimited) {
+    changes.maxRollovers = rollover.unlimited ? 'unlimited' : rollover.max;
+  }
+  if (instruction === undefined || instruction === null) return { policy: nextPolicy, changes, instruction };
+  return { policy: nextPolicy, changes, instruction: {
+    text: shortText(instruction.text, 4000, 'Continuation instruction'),
+    scope: choice(instruction.scope, ['next', 'remaining'], 'next', 'continuation instruction scope'),
+  } };
 }
 
 export function loopDeadline(policy, startedAt) {
