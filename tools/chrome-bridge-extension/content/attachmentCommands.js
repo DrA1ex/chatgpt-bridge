@@ -18,7 +18,7 @@
       visibleText,
     } = deps;
 
-async function attachFiles(attachments, request) {
+async function attachFiles(attachments, request, { timeoutMs, beforeUpload } = {}) {
   emitChatEvent(request, 'files.attach.started', { count: attachments.length, files: attachments.map(stripAttachmentContent) });
   const files = [];
 
@@ -32,7 +32,9 @@ async function attachFiles(attachments, request) {
     }
   }
 
+  beforeUpload?.();
   const input = await waitForFileInput(request);
+  beforeUpload?.();
   const dataTransfer = new DataTransfer();
   for (const file of files) dataTransfer.items.add(file);
   input.files = dataTransfer.files;
@@ -41,7 +43,7 @@ async function attachFiles(attachments, request) {
   diagnostic('file.input.changed', { requestId: request.requestId, count: files.length, names: files.map((file) => file.name) });
   emitChatEvent(request, 'files.attach.changed', { count: files.length, names: files.map((file) => file.name) });
 
-  await waitForAttachmentChips(files, request);
+  await waitForAttachmentChips(files, request, timeoutMs ?? CONFIG.attachmentUploadTimeoutMs);
   emitChatEvent(request, 'files.attach.done', { count: files.length, names: files.map((file) => file.name) });
 }
 
@@ -159,22 +161,21 @@ function findAttachButton() {
   }) || null;
 }
 
-function waitForAttachmentChips(files, request) {
+function waitForAttachmentChips(files, request, timeoutMs) {
   const started = Date.now();
   const names = files.map((file) => file.name);
   return new Promise((resolve, reject) => {
-    let lastVisibleCount = -1;
-    let lastBusy = null;
+    let lastProgress = '';
     const observer = new MutationObserver(() => inspect());
-    const timer = setTimeout(() => inspect(true), CONFIG.attachmentUploadTimeoutMs);
+    const timer = setTimeout(() => inspect(true), timeoutMs);
     observer.observe(document.body, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['aria-busy', 'role', 'hidden', 'class', 'style', 'data-testid'],
+      attributeFilter: ['aria-busy', 'aria-label', 'role', 'hidden', 'class', 'style', 'data-testid'],
     });
 
     function inspect(timedOut = false) {
       try {
-        const { ready, visibleNames, busy, error } = readAttachmentUploadState(names);
+        const { ready, visibleNames, readyCount, busy, error } = readAttachmentUploadState(names);
         const visible = visibleNames.length;
         if (error) {
           diagnostic('file.upload_error', { requestId: request.requestId, message: error });
@@ -184,14 +185,14 @@ function waitForAttachmentChips(files, request) {
           diagnostic('file.upload.complete', { requestId: request.requestId, names, elapsedMs: Date.now() - started });
           resolve();
         } else if (timedOut) {
-          throw Object.assign(new Error(`Timed out confirming ChatGPT attachments (${visible}/${names.length} visible)`), {
+          throw Object.assign(new Error(`ChatGPT did not finish uploading the attachments within ${Math.ceil(timeoutMs / 1000)} seconds (${visible}/${names.length} files visible). The prompt was not sent.`), {
             code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
           });
         } else {
-          if (visible !== lastVisibleCount || busy !== lastBusy) {
-            lastVisibleCount = visible;
-            lastBusy = busy;
-            emitChatEvent(request, 'files.attach.progress', { visible, total: names.length, busy });
+          const progress = `${visible}:${readyCount}:${busy}`;
+          if (progress !== lastProgress) {
+            lastProgress = progress;
+            emitChatEvent(request, 'files.attach.progress', { visible, ready: readyCount, total: names.length, busy });
           }
           return;
         }
@@ -208,7 +209,7 @@ function waitForAttachmentChips(files, request) {
 function readAttachmentUploadState(names) {
   const root = findComposerRoot();
   const known = Boolean(root && root !== document.body);
-  if (!known) return { known, ready: false, visibleNames: [], busy: false, error: '' };
+  if (!known) return { known, ready: false, visibleNames: [], readyCount: 0, busy: false, error: '' };
   const composer = findComposer?.();
   const textParts = [];
   if (composer && root.contains(composer)) {
@@ -223,15 +224,19 @@ function readAttachmentUploadState(names) {
   const text = textParts.join('\n');
   const visibleNames = names.filter((name) => text.includes(name));
   const error = text.match(/(upload failed|failed to upload|could not upload|unsupported file|file too large|ошибка загрузки|не удалось загрузить|файл слишком большой)/i)?.[0] || '';
-  const busy = isAttachmentUploadBusy(root);
+  const indicators = visibleUploadIndicators(root);
+  const busy = root.getAttribute('aria-busy') === 'true' || indicators.length > 0;
   const ready = names.length > 0 && visibleNames.length === names.length && !busy && !error;
-  return { known, ready, visibleNames, busy, error };
+  const labels = indicators.map(element => element.getAttribute('aria-label') || '');
+  const pendingNames = visibleNames.filter(name => labels.some(label => label === name || label.endsWith(` ${name}`)));
+  const namedProgress = labels.length > 0 && pendingNames.length === labels.length && !error;
+  const readyCount = ready ? names.length : namedProgress ? visibleNames.length - pendingNames.length : 0;
+  return { known, ready, visibleNames, readyCount, busy, error };
 }
 
-function isAttachmentUploadBusy(root) {
-  if (root.getAttribute('aria-busy') === 'true') return true;
+function visibleUploadIndicators(root) {
   const candidates = Array.from(root.querySelectorAll('[aria-busy="true"], [role="progressbar"], progress, [data-testid*="progress" i], [data-testid*="uploading" i], svg[class*="spinner" i], div[class*="spinner" i]'));
-  return candidates.some((element) => isVisible(element) && !/send|submit/i.test(element.getAttribute('data-testid') || ''));
+  return candidates.filter((element) => isVisible(element) && !/send|submit/i.test(element.getAttribute('data-testid') || ''));
 }
 
 

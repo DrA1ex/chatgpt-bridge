@@ -597,7 +597,7 @@
     .chat-shell { position:relative; flex:1; min-height:0; display:grid; grid-template-columns:var(--sidebar-width, 256px) minmax(0,1fr); }
     .chat-sidebar { position:relative; min-width:0; display:flex; flex-direction:column; border-right:1px solid var(--border); background:var(--panel2); padding:14px 12px 10px; overflow:hidden; }
     .sidebar-resizer {
-      position:absolute; top:0; right:-4px; bottom:0; width:8px; cursor:col-resize; z-index:6;
+      position:absolute; top:0; left:calc(var(--sidebar-width, 256px) - 4px); bottom:0; width:8px; cursor:col-resize; z-index:6;
       touch-action:none;
     }
     .sidebar-resizer::after {
@@ -1158,6 +1158,9 @@
       background:var(--panel); border:1px solid var(--border); border-radius:7px; color:var(--text); font:inherit;
     }
     .library-search:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
+    #libraryMore { align-self:center; flex:none; margin:6px 0; }
+    #libraryFallback { flex:none; max-height:34dvh; overflow:auto; margin-top:8px; }
+    #libraryFallback summary { color:var(--muted); font-size:12px; cursor:pointer; padding:4px 0 6px; }
     .library-import { display:grid; gap:8px; min-height:0; overflow-y:auto; padding:2px 0 8px; }
     .library-import label { margin:0; }
     .library-import p { margin:0; color:var(--muted); font-size:13px; }
@@ -1596,10 +1599,10 @@
           </div>
         </details>
       </div>
-      <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · Double-click to reset"></div>
     </aside>
 
     <button id="sidebarBackdrop" class="sidebar-backdrop" type="button" aria-label="Close chats" tabindex="-1"></button>
+    <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · Double-click to reset"></div>
     <main class="chat-main">
       <div class="conversation-head">
         <div id="conversationTitle" class="conversation-title">New chat</div>
@@ -2294,20 +2297,24 @@
     </div>
     <div id="libraryList" class="library-list" role="group" aria-label="Available attachments"></div>
     <div id="libraryEmpty" class="loop-empty" hidden></div>
-    <div id="libraryImport" class="library-import" hidden>
-      <label for="libraryReference">ChatGPT file reference</label>
-      <input id="libraryReference" type="text" placeholder="Paste a ChatGPT @file mention or its link" maxlength="2048" autocomplete="off" spellcheck="false">
-      <label for="libraryReferenceName">File name</label>
-      <input id="libraryReferenceName" type="text" placeholder="File name" maxlength="180" autocomplete="off">
-      <button id="libraryReferenceButton" type="button" class="ghost">Use reference</button>
-      <p>You can also find and download a file in ChatGPT, then import a copy into Cached files.</p>
-      <div class="library-links">
-        <a href="https://chatgpt.com/library" target="_blank" rel="noopener noreferrer">Open Library ↗</a>
-        <a href="https://chatgpt.com/space" target="_blank" rel="noopener noreferrer">Open Space ↗</a>
+    <button id="libraryMore" type="button" class="ghost" hidden>Load more files</button>
+    <details id="libraryFallback" hidden>
+      <summary>Paste a link or import a copy</summary>
+      <div id="libraryImport" class="library-import">
+        <label for="libraryReference">ChatGPT file link or mention</label>
+        <input id="libraryReference" type="text" placeholder="Paste a Library or Space link, or an @file mention" maxlength="2048" autocomplete="off" spellcheck="false">
+        <label for="libraryReferenceName">File name for native references</label>
+        <input id="libraryReferenceName" type="text" placeholder="File name" maxlength="180" autocomplete="off">
+        <button id="libraryReferenceButton" type="button" class="ghost">Use reference</button>
+        <p>You can also find and download a file in ChatGPT, then import a copy into Cached files.</p>
+        <div class="library-links">
+          <a href="https://chatgpt.com/library" target="_blank" rel="noopener noreferrer">Open Library ↗</a>
+          <a href="https://chatgpt.com/space" target="_blank" rel="noopener noreferrer">Open Space ↗</a>
+        </div>
+        <input id="libraryImportInput" type="file" multiple hidden>
+        <button id="libraryImportButton" type="button" class="ghost">Import downloaded files</button>
       </div>
-      <input id="libraryImportInput" type="file" multiple hidden>
-      <button id="libraryImportButton" type="button" class="ghost">Import downloaded files</button>
-    </div>
+    </details>
   </div>
   <div class="library-footer">
     <div id="libraryStatus" class="dialog-message" role="status"></div>
@@ -2484,8 +2491,11 @@ import katex from './vendor/katex.mjs';
 
   function renderTurnActivity() {
     const progress = $('turnActivity');
+    const upload = currentTurn?.activity?.attachmentUpload;
     const text = currentTurnIsActive()
-      ? currentTurn.activity?.generating ? 'ChatGPT is working…'
+      ? upload?.total ? upload.ready == null ? `Preparing ${upload.total} ${upload.total === 1 ? 'file' : 'files'}…`
+        : `Uploading to ChatGPT · ${upload.ready} of ${upload.total} ready`
+      : currentTurn.activity?.generating ? 'ChatGPT is working…'
         : currentTurn.activity?.submitted ? 'Waiting for ChatGPT…'
           : currentTurn.status === 'queued' ? 'Queued…' : 'Sending to ChatGPT…'
       : submittingTurn ? 'Sending to ChatGPT…' : '';
@@ -3030,6 +3040,10 @@ import katex from './vendor/katex.mjs';
     const notifiedTurnId = params.turnId || params.turn?.id || params.item?.turnId || params.item?.turn_id || '';
 
     const currentNotification = Boolean(notifiedTurnId && notifiedTurnId === currentTurnId);
+    if (currentNotification && (method === 'diagnostic.chat.files.attach.progress'
+      || (params.effectType === 'attachments.upload' && ['request.effect.started', 'request.effect.succeeded'].includes(method)))) {
+      scheduleRefreshTurn(0);
+    }
     if (currentNotification && currentTurnIsActive() && ['prompt.sent', 'request.retry.accepted'].includes(method)) {
       currentTurn.activity = { ...currentTurn.activity, submitted: true };
       renderTurnActivity();
@@ -5878,23 +5892,35 @@ import katex from './vendor/katex.mjs';
       const saved = Number(localStorage.getItem(storageKey));
       if (Number.isFinite(saved) && saved >= MIN_W) apply(saved);
     } catch {}
-    let dragging = false;
-    handle.addEventListener('pointerdown', (e) => {
-      dragging = true;
-      handle.classList.add('dragging');
-      document.body.classList.add('sidebar-resizing');
-      handle.setPointerCapture(e.pointerId);
-    });
-    handle.addEventListener('pointermove', (e) => { if (dragging) apply(e.clientX); });
-    const stopDrag = (e) => {
-      if (!dragging) return;
-      dragging = false;
+    let drag = null;
+    const stopDrag = () => {
+      if (!drag) return;
+      const { pointerId, width } = drag;
+      drag = null;
       handle.classList.remove('dragging');
       document.body.classList.remove('sidebar-resizing');
-      apply(e.clientX, true);
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      apply(width, true);
     };
-    handle.addEventListener('pointerup', stopDrag);
-    handle.addEventListener('pointercancel', stopDrag);
+    handle.addEventListener('pointerdown', (e) => {
+      if (drag || e.button !== 0 || !e.isPrimary) return;
+      e.preventDefault();
+      const width = handle.getBoundingClientRect().left + handle.offsetWidth / 2 - shell.getBoundingClientRect().left;
+      handle.setPointerCapture(e.pointerId);
+      drag = { pointerId: e.pointerId, startX: e.clientX, startWidth: width, width };
+      handle.classList.add('dragging');
+      document.body.classList.add('sidebar-resizing');
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (!(e.buttons & 1)) { stopDrag(); return; }
+      drag.width = clamp(drag.startWidth + e.clientX - drag.startX);
+      apply(drag.width);
+    }, true);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      window.addEventListener(type, (e) => { if (drag?.pointerId === e.pointerId) stopDrag(); }, true);
+    }
+    window.addEventListener('blur', stopDrag);
     handle.addEventListener('dblclick', () => apply(DEFAULT_W, true));
     window.addEventListener('resize', () => {
       const current = parseInt(shell.style.getPropertyValue('--sidebar-width'), 10);

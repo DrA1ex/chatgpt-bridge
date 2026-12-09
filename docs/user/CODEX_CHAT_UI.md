@@ -103,9 +103,11 @@ To verify a file from imported history, keep the selected chat open in a connect
 
 The attachment picker opens on **Cached files**. Search by file or chat name to reuse Bridge uploads, packages for the current project, and attachments Bridge already saved from other conversations. Selecting a cached file does not require the original chat to be open.
 
+While ChatGPT uploads files, the composer shows how many are ready. Large uploads get a longer confirmation window. If ChatGPT does not confirm the upload, Bridge stops before sending and shows the upload error.
+
 Select **Current chat** for eligible earlier uploads in the connected ChatGPT tab. A fresh composer can list these uploads without importing the conversation. Keep the source conversation open while selecting an uncached file so Bridge can verify and save it.
 
-In **ChatGPT Library**, paste a ChatGPT `@` file mention or enter its `chatgpt-library-file://` link and file name, then choose **Use reference**. Bridge adds the native mention to the message without transferring the file bytes. You can also open Library or Space, download a file, and choose **Import downloaded files** to keep a local copy. References and imported copies are both selectable later under **Cached files**.
+Open **ChatGPT Library** to search the connected account's files. Select the files and choose **Attach references** to reuse them without another upload. Under **Paste a link or import a copy**, you can paste a file link from Library or Space, a ChatGPT `@` file mention, or a `chatgpt-library-file://` link and file name, then choose **Use reference**. To keep a local copy, download the file and choose **Import downloaded files**. References and imported copies are both selectable later under **Cached files**.
 
 Open **Details**, then choose **Edit run** in the **Run history** header to change the total turn limit, completed turns per chat, or maximum new chats for a running Loop. You can add an instruction for the next new turn or all remaining turns, including a rollover opener. Each saved edit records the earliest turn it can affect. Bridge applies the new limits before another turn, keeps the accumulated counts, and resends an identical message when a technical retry is required. The current turn can still finish the task.
 

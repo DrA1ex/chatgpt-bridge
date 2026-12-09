@@ -1,6 +1,4 @@
-import {
-  makeEvent,
-} from '../requestState.js';
+import { makeEvent } from '../requestState.js';
 import { hubActivityToCanonicalEvent } from '../adapters/hubObservationAdapter.js';
 import { tabObservationToCanonicalEvent } from '../adapters/tabObservationAdapter.js';
 import { RequestEventType } from '../state/requestEvents.js';
@@ -112,6 +110,7 @@ handleClientMessage(clientId, payload, envelope = null) {
     const diagnosticName = String(payload.name || 'diagnostic');
     const diagnosticState = diagnosticRequestId ? this.pending.get(diagnosticRequestId) : null;
     if (diagnosticState && (!diagnosticState.clientId || diagnosticState.clientId === clientId)) {
+      this.results.attachmentProgress(diagnosticState, payload);
       const diagnosticEvent = makeEvent(`diagnostic.${diagnosticName}`, {
         requestId: diagnosticRequestId,
         clientId,
@@ -161,6 +160,7 @@ handleClientMessage(clientId, payload, envelope = null) {
       effectDomain: 'browser',
       evidence: payload.evidence || null,
       phase: payload.phase || '',
+      uploadWaitMs: payload.preconditions?.uploadWaitMs,
     }, 'browser_effect'));
     if (transition?.accepted) {
       this.lifecycle.emitRequestEvent(state, makeEvent('request.effect.started', {

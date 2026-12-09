@@ -30,6 +30,8 @@
     'response.regenerate': 'handleResponseRegenerate',
     'user_message.edit': 'handleUserMessageEdit',
     'conversation.version.read': 'handleConversationVersion',
+    'library.file.resolve': 'handleLibraryFileResolve',
+    'library.files.list': 'handleLibraryFilesList',
     'models.list': 'handleModelsList',
     'efforts.list': 'handleEffortsList',
     'intelligence.apply': 'handleIntelligenceApply',

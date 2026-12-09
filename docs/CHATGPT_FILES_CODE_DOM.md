@@ -29,7 +29,7 @@ This document covers:
 
 Prefer a real file input reached through the composer attachment trigger. Do not assign `input.files` with ordinary page JavaScript. Use the extension/browser file chooser path that activates the same React upload flow as a user action.
 
-Attachment readiness requires evidence that each requested file has mounted in the composer and no longer has an active upload or error state. The extension observes composer changes so an inactive tab can surface upload completion without timer polling. Send may become enabled only after prompt text is entered. An upload timeout leaves delivery unconfirmed and blocks prompt submission until reconciliation proves the attachments are ready. Do not infer the number of files from the number of visible remove buttons because grouped attachments and previews can add unrelated controls.
+Attachment readiness requires evidence that each requested file has mounted in the composer and no longer has an active upload or error state. The extension observes composer changes so an inactive tab can surface upload completion without timer polling. Send may become enabled only after prompt text is entered. The server budgets upload confirmation by the total bytes in the upload stage, excluding native Library mentions. If the live upload times out, the request stops before submission and reports the upload error. An interrupted or reloaded stage still requires evidence-based reconciliation. Do not infer the number of files from the number of visible remove buttons because grouped attachments and previews can add unrelated controls.
 
 A pre-submit attachment record should include:
 

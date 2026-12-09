@@ -11,7 +11,8 @@
       libraryId: url.hostname,
       fileId: url.searchParams.get('fileId'),
       mimeType: url.searchParams.get('mimeType'),
-      artifactType: url.searchParams.get('artifactType') || '',
+      artifactType: url.searchParams.get('libraryArtifactType') || url.searchParams.get('artifactType') || '',
+      entrypoint: url.searchParams.get('entrypoint') || 'at_mention',
     };
   }
 
@@ -27,7 +28,7 @@
       const mention = paragraph.appendChild(document.createElement('span'));
       for (const [attr, value] of Object.entries({
         'aria-label': reference.name,
-        'chatgpt-library-file-mention-entrypoint': 'at_mention',
+        'chatgpt-library-file-mention-entrypoint': reference.entrypoint,
         'chatgpt-library-file-mention-artifact-type': reference.artifactType,
         'chatgpt-library-file-mention-file-id': reference.fileId,
         'chatgpt-library-file-mention-id': reference.libraryId,

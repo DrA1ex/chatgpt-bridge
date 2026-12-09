@@ -135,3 +135,21 @@ test('an unpersisted physical result is not published as a canonical effect resu
   assert.equal(diagnostics.some((item) => item.type === 'browser.effect.started'), true);
   assert.equal(diagnostics.some((item) => item.type === 'request.effect.persistence_failed'), true);
 });
+
+test('a live upload timeout is a typed preparation failure, not an ambiguous prompt submission', async () => {
+  const settled = [];
+  const api = telemetry({
+    planEffect: async payload => persistedEffect(payload, 'dispatched'),
+    settleEffect: async payload => {
+      settled.push(payload);
+      return persistedEffect(payload, payload.status);
+    },
+  });
+  const effect = { ...descriptor(), kind: 'attachments.upload', effectId: 'upload:attempt:1', idempotencyKey: 'upload' };
+  const error = Object.assign(new Error('ChatGPT is still uploading. The prompt was not sent.'), { code: 'ATTACHMENT_UPLOAD_UNCONFIRMED' });
+  await assert.rejects(api.runObservedRequestEffect(request(), effect.kind, async () => { throw error; }, { effect }),
+    { code: 'ATTACHMENT_UPLOAD_UNCONFIRMED', bridgeEffectStatus: 'failed' });
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].error.code, 'ATTACHMENT_UPLOAD_UNCONFIRMED');
+  assert.equal(settled[0].status, 'failed');
+});

@@ -563,17 +563,36 @@ test('a workflow and its one-run files stay separate across saves and Loop start
 test('a native Library file reference is reusable across workflow saves without copying the remote file', async t => {
   const { root, fileStore } = await makeStore(t);
   const manager = new Manager();
-  const services = { turnManager: manager, fileStore, metadataStore: { rootDir: root } };
-  const { methods } = createPromptLoopRpc(services);
   const libraryId = `libfile_${'a'.repeat(32)}`;
   const fileId = `file_${'b'.repeat(32)}`;
-  const href = `chatgpt-library-file://${libraryId}?fileId=${fileId}&mimeType=application%2Fzip&entrypoint=at_mention`;
+  const resolved = [];
+  const bridge = { async resolveLibraryFile(id, options) {
+    resolved.push([id, options]);
+    if (id !== libraryId) throw new Error('Library file unavailable');
+    return { libraryId, fileId, mimeType: 'application/zip', artifactType: 'other', name: 'assets.zip' };
+  } };
+  const services = { turnManager: manager, fileStore, metadataStore: { rootDir: root }, bridge };
+  const { methods } = createPromptLoopRpc(services);
+  const href = `chatgpt-library-file://${libraryId}?fileId=${fileId}&mimeType=application%2Fzip&libraryArtifactType=other&entrypoint=composer_library_picker`;
   const add = methods.get('file/library/reference');
   await assert.rejects(add({ name: 'assets.zip', href: 'https://example.test/assets.zip' }), /valid ChatGPT Library/);
-  const { file } = await add({ name: 'assets.zip', href: href.replaceAll('&', '&amp;') });
+  await assert.rejects(add({ href: `https://chatgpt.com.evil.test/space/file/${libraryId}` }), /valid ChatGPT Library/);
+  await assert.rejects(add({ href: `https://chatgpt.com/space/file/libfile_${'f'.repeat(32)}` }), /file unavailable/);
+  assert.deepEqual(await fileStore.listFiles(), []);
+  resolved.length = 0;
+  const [{ file }, share] = await Promise.all([
+    add({ href: `https://chatgpt.com/space/file/${libraryId}`, sourceClientId: 'chosen-tab' }),
+    add({ href: `https://chatgpt.com/library/share/${libraryId}?account_id=personal`, sourceClientId: 'chosen-tab' }),
+  ]);
   assert.equal(file.libraryReference, true);
+  assert.equal(file.name, 'assets.zip');
   assert.equal(file.size, Buffer.byteLength(href));
-  assert.equal((await add({ name: 'assets.zip', href })).file.id, file.id);
+  assert.equal(share.file.id, file.id);
+  assert.equal((await add({ name: 'assets.zip', href: href.replaceAll('&', '&amp;') })).file.id, file.id);
+  assert.equal((await add({ name: 'assets.zip', href: href.replace('libraryArtifactType=', 'artifactType=') })).file.id, file.id);
+  assert.deepEqual(resolved, [[libraryId, { accountId: '', sourceClientId: 'chosen-tab' }],
+    [libraryId, { accountId: 'personal', sourceClientId: 'chosen-tab' }]]);
+  assert.equal((await fileStore.get(file.id)).source.href, href);
   const { scenario } = await methods.get('loop/scenarios/save')({ name: 'Library reference', attachments: [file.id] });
   assert.deepEqual(scenario.attachments, [file]);
 
@@ -586,6 +605,46 @@ test('a native Library file reference is reusable across workflow saves without 
   assert.deepEqual(manager.sends[0].input.attachments, [file.id]);
   manager.finish({ status: 'completed', output: { answer: manager.sends[0].input.metadata.promptLoopMarker } });
   await until(() => loops.get('target').status === 'completed');
+});
+
+test('the account picker searches the connected Library and saves a verified reference from a later page', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const libraryId = `libfile_${'c'.repeat(32)}`;
+  const item = { libraryId, fileId: `file_${'d'.repeat(32)}`, name: 'account-only.zip', mimeType: 'application/zip', artifactType: 'other' };
+  const listRequests = [];
+  let resolution = item;
+  const bridge = {
+    async listLibraryFiles(request) {
+      listRequests.push(request);
+      return request.cursor ? { items: [item] } : { items: [], cursor: 'next-page' };
+    },
+    async resolveLibraryFile(id, options) {
+      assert.equal(id, libraryId);
+      assert.equal(options.sourceClientId, 'chosen-tab');
+      return resolution;
+    },
+  };
+  const { methods } = createPromptLoopRpc({ turnManager: new Manager(), fileStore, metadataStore: { rootDir: root }, bridge });
+  const list = methods.get('file/library/list');
+  const context = { sourceClientId: 'chosen-tab', view: 'account', query: 'account-only' };
+  const first = await list(context);
+  assert.deepEqual(first.files, []);
+  const { files: [entry] } = await list({ ...context, cursor: first.cursor });
+  assert.deepEqual(listRequests, [{ sourceClientId: 'chosen-tab', query: 'account-only', cursor: '' },
+    { sourceClientId: 'chosen-tab', query: 'account-only', cursor: 'next-page' }]);
+  assert.equal(entry.name, item.name);
+  assert.equal(entry.libraryReference, true);
+  const select = methods.get('file/library/select');
+  const selected = { ...context, id: entry.id, selectionIdentity: entry.selectionIdentity };
+  resolution = { ...item, fileId: `file_${'e'.repeat(32)}` };
+  await assert.rejects(select(selected), /Library file changed/);
+  assert.deepEqual(await fileStore.listFiles(), []);
+  resolution = item;
+  const { file } = await select(selected);
+  assert.equal(file.libraryReference, true);
+  assert.ok(file.size < 512);
+  const cached = await list({ view: 'cached', query: 'account-only' });
+  assert.equal(cached.files[0].id, file.id);
 });
 
 test('the original rollover opener and its files survive scenario edits after run admission', async t => {

@@ -201,7 +201,9 @@
         throw error;
       }
       const cancelled = Boolean(error?.provenNotExecuted === true);
-      const uncertain = !cancelled && (browserActionCompleted || writeEffect);
+      const uploadStoppedBeforeSubmit = effectType === 'attachments.upload'
+        && ['ATTACHMENT_UPLOAD_FAILED', 'ATTACHMENT_UPLOAD_UNCONFIRMED'].includes(error?.code);
+      const uncertain = !cancelled && !uploadStoppedBeforeSubmit && (browserActionCompleted || writeEffect);
       const status = cancelled ? 'cancelled' : (uncertain ? 'uncertain' : 'failed');
       const failure = {
         ...basePayload,

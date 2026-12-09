@@ -10,6 +10,10 @@ const STEP_POLICIES = Object.freeze({
   'prompt.cancel': Object.freeze({ retryPolicy: 'if_unconfirmed', write: true }),
 });
 
+const UPLOAD_STARTUP_MS = 90_000;
+const UPLOAD_BYTES_PER_SECOND = 200_000;
+const MAX_UPLOAD_WAIT_MS = 30 * 60_000;
+
 export function requestTextHash(message = '') {
   return createHash('sha256').update(String(message || '')).digest('hex');
 }
@@ -77,6 +81,11 @@ function attachmentProjection(attachments = []) {
   }));
 }
 
+function uploadWaitMs(uploads) {
+  const bytes = uploads.reduce((total, item) => total + item.size, 0);
+  return Math.min(MAX_UPLOAD_WAIT_MS, UPLOAD_STARTUP_MS + Math.ceil(bytes * 1000 / UPLOAD_BYTES_PER_SECOND));
+}
+
 function preconditionsFor(kind, { request, message, options, attachments }) {
   const common = {
     requestId: request.requestId,
@@ -95,10 +104,10 @@ function preconditionsFor(kind, { request, message, options, attachments }) {
     model: String(options?.model || ''),
     effort: String(options?.effort || ''),
   };
-  if (kind === 'attachments.upload') return {
-    ...common,
-    attachments: attachmentProjection(attachments),
-  };
+  if (kind === 'attachments.upload') {
+    const uploads = attachmentProjection(Array.from(attachments || []).filter(item => !item.libraryReference));
+    return { ...common, attachments: uploads, uploadWaitMs: uploads.length ? uploadWaitMs(uploads) : 0 };
+  }
   if (kind === 'prompt.submit') return {
     ...common,
     promptHash: requestTextHash(message),

@@ -13,6 +13,12 @@ function progressSignature(items = []) {
  * terminal operation: only the canonical request coordinator can finish work.
  */
 export class RequestResultAccumulator {
+  attachmentProgress(state, payload) {
+    if (payload.eventType === 'files.attach.progress') {
+      state.attachmentUpload = { ready: Number(payload.ready) || 0, at: Date.now() };
+    }
+  }
+
   thinkingDelta(state, value) {
     const delta = String(value || '');
     if (!delta) return null;

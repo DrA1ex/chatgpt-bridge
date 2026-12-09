@@ -42,7 +42,8 @@ export async function annotateLocalDelivery(items, turns, readEvents) {
     const selectionRequired = turn.error?.code === 'CLIENT_SELECTION_REQUIRED';
     const state = accepted ? 'confirmed'
       : (!turn.startedAt || selectionRequired || turn.error?.delivery === 'proved_not_started') ? 'not_sent' : 'unconfirmed';
-    const retryBlocked = state === 'unconfirmed' && Boolean(turn.input?.metadata?.promptLoopId);
+    const uploadStopped = ['ATTACHMENT_UPLOAD_FAILED', 'ATTACHMENT_UPLOAD_UNCONFIRMED'].includes(turn.error?.code);
+    const retryBlocked = (state === 'unconfirmed' || uploadStopped) && Boolean(turn.input?.metadata?.promptLoopId);
     annotations.set(user.id, { state, sourceMessageId: key, reason: turn.error?.message || turn.status,
       ...(selectionRequired && state === 'not_sent' ? { code: turn.error.code, ...(turn.input?.metadata?.promptLoopId ? { loop: true } : {}) } : {}),
       ...(retryBlocked ? { retryBlocked } : {}) });

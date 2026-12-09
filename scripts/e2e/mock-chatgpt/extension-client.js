@@ -468,6 +468,8 @@ export class MockExtensionTab extends EventEmitter {
       if (type === 'user_message.edit') {
         return await this.#reject(envelope, 'CHATGPT_EDIT_UNAVAILABLE', 'The fixture has no native ChatGPT message editor');
       }
+      if (type === 'library.file.resolve') throw new Error('ChatGPT Library file was not found');
+      if (type === 'library.files.list') return await this.#result(envelope, 'library.files.listed', { items: [], cursor: '' });
       if (type === 'conversation.version.read') {
         return await this.#result(envelope, 'conversation.version', { sessionId: body.sessionId, userMessageId: body.userMessageId, version: null });
       }

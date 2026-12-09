@@ -12,6 +12,7 @@ import {
 import { createInitialRequestState } from '../src/bridge/state/requestPolicy.js';
 import { reduceRequestState } from '../src/bridge/state/requestMachine.js';
 import { deadlineIntentsForRequest } from '../src/bridge/deadlines/requestDeadlinePolicy.js';
+import { createPromptExecutionPlan } from '../src/bridge/requestExecutionPlan.js';
 
 const options = {
   meaningfulProgressTimeoutMs: 1_000,
@@ -38,6 +39,32 @@ test('deadline policy keeps weak heartbeats separate from meaningful progress', 
   assert.equal(byKind[RequestDeadlineKind.PROGRESS_LIVENESS].dueAt, 1_200);
   assert.equal(byKind[RequestDeadlineKind.FORCED_SNAPSHOT].dueAt, 500);
   assert.equal(byKind[RequestDeadlineKind.HARD_LIVENESS].dueAt, 750);
+});
+
+test('one large upload can outlast the generic liveness budget without treating Library mentions as uploads', () => {
+  const request = { requestId: 'req-deadline', leaseId: 'lease', ownerServerInstanceId: 'owner' };
+  const uploads = [{ id: 'large-file', name: 'large.zip', size: 85_684_352 }];
+  const references = ['reference-1', 'reference-2'].map(id => ({ id, name: id, libraryReference: 'native', size: 100_000_000 }));
+  const plan = createPromptExecutionPlan({ request, attachments: [...references, ...uploads] });
+  const upload = plan.steps.find(step => step.kind === 'attachments.upload');
+  assert.deepEqual(upload.preconditions.attachments.map(item => item.id), ['large-file']);
+  assert.ok(upload.preconditions.uploadWaitMs > 441_000);
+
+  const started = reduceRequestState(state(), createRequestEvent(RequestEventType.EFFECT_STARTED, request.requestId, {
+    effectId: upload.effectId, effectType: upload.kind, uploadWaitMs: upload.preconditions.uploadWaitMs,
+  }, { occurredAt: 300, receivedAt: 300 })).state;
+  const intents = deadlineIntentsForRequest(started, options);
+  const deadline = intents.find(item => item.kind === RequestDeadlineKind.EFFECT);
+  assert.equal(deadline.dueAt, 300 + upload.preconditions.uploadWaitMs + options.meaningfulProgressTimeoutMs);
+  assert.equal(intents.some(item => item.kind === RequestDeadlineKind.PROGRESS_LIVENESS), false);
+  assert.ok(intents.some(item => item.kind === RequestDeadlineKind.HARD_LIVENESS));
+
+  const ended = reduceRequestState(started, createRequestEvent(RequestEventType.DEADLINE_REACHED, request.requestId, deadline,
+    { occurredAt: deadline.dueAt, receivedAt: deadline.dueAt })).state;
+  assert.equal(ended.terminal.evidence.code, 'ATTACHMENT_UPLOAD_UNCONFIRMED');
+  assert.match(ended.terminal.message, /The prompt was not sent/);
+  const referencesOnly = createPromptExecutionPlan({ request, attachments: references });
+  assert.equal(referencesOnly.steps.find(step => step.kind === 'attachments.upload').preconditions.uploadWaitMs, 0);
 });
 
 test('active generation has snapshots and hard liveness but no progress cancellation', () => {

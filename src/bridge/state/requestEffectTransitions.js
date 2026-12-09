@@ -41,6 +41,7 @@ export function reduceRequestEffectTransition(state, event) {
           activeId: String(data.effectId || ''),
           activeType: String(data.effectType || ''),
           startedAt: at,
+          uploadWaitMs: Math.max(0, Number(data.uploadWaitMs) || 0),
           lastResult: null,
         }),
         effects: [], deadlines: [], diagnostics: [],

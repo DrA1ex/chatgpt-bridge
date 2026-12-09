@@ -196,16 +196,14 @@
           setRequestPhase(request, 'attachments_uploading', { attachmentCount: attachments.length });
           await runObservedRequestEffect(request, currentStepKind, async () => {
             if (options.loopTarget) requireLoopTarget();
-            if (uploads.length) await attachFiles(uploads, request);
-          }, { effect: currentStep, evidence: {
-            attachmentCount: attachments.length,
-            attachments: attachments.map((item) => ({
-              id: String(item.id || ''),
-              name: String(item.name || item.filename || ''),
-              size: Number(item.size) || 0,
-              mime: String(item.mime || item.type || ''),
-            })),
-          } });
+            if (uploads.length) await attachFiles(uploads, request, {
+              timeoutMs: Number(currentStep.preconditions?.uploadWaitMs) || undefined,
+              beforeUpload() {
+                if (getActiveRequest() !== request) throw new Error('The request ended before the file upload could start');
+                if (options.loopTarget) requireLoopTarget();
+              },
+            });
+          }, { effect: currentStep, evidence: { attachmentCount: uploads.length, attachments: currentStep.preconditions?.attachments } });
           scheduleTabObservation('prompt.execution.attachments_uploaded', 0);
           return;
         }

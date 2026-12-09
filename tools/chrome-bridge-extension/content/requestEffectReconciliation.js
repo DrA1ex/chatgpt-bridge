@@ -179,7 +179,9 @@
         const visibleCount = composerAttachmentCount();
         Object.assign(evidence, { expectedAttachmentCount: expectedCount, expectedNames, visibleAttachmentCount: visibleCount,
           visibleNames: upload.visibleNames, uploadBusy: upload.busy, uploadError: upload.error });
-        if (expectedCount > 0 && upload.ready && expectedNames.length === expectedCount) {
+        if (plannedAttachments?.length === 0 && preconditions.uploadWaitMs === 0) {
+          outcome = 'succeeded'; reason = 'no_file_uploads_planned';
+        } else if (expectedCount > 0 && upload.ready && expectedNames.length === expectedCount) {
           outcome = 'succeeded'; reason = 'expected_attachments_ready_in_composer';
         } else if (expectedCount > 0 && upload.known && !upload.busy && !upload.error && phaseRank(request.phase) < 5 && visibleCount === 0) {
           outcome = 'not_started'; reason = 'attachment_stage_not_reached';

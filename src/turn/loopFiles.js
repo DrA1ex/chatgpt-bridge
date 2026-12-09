@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession, sessionIdFromClient } from '../bridge/clientSelection.js';
-import { CHATGPT_LIBRARY_REFERENCE, readLibraryFileReference } from '../bridge/attachmentTransport.js';
+import { CHATGPT_LIBRARY_REFERENCE, createLibraryFileReference, readLibraryFilePageLink, readLibraryFileReference } from '../bridge/attachmentTransport.js';
+import { AsyncMutex } from '../mutex.js';
 import { libraryUploadItems } from './existingChatConnector.js';
 
 const MAX_FILES = 32;
@@ -10,6 +11,12 @@ const localReference = ({ id, name, size, mime, sha256, source }) => ({ id, name
 
 function selectionIdentity(file, threadId, cwd) {
   return createHash('sha256').update(JSON.stringify([threadId || '', cwd || '', file])).digest('hex');
+}
+
+function accountLibraryEntry(file, sourceClientId) {
+  const { libraryId: id, name } = file;
+  const { href } = createLibraryFileReference(id, file);
+  return { id, name, href, sourceClientId: sourceClientId || '' };
 }
 
 function cachedHistoryOwner(record) {
@@ -22,19 +29,37 @@ function cachedHistoryOwner(record) {
 }
 
 export class LoopFiles {
+  #referenceWrites = new AsyncMutex();
+
   constructor({ fileStore, metadataStore, turnManager, bridge, projectService, existingChats }) {
     Object.assign(this, { fileStore, metadataStore, turnManager, bridge, projectService, existingChats });
   }
 
-  async addLibraryReference({ name, href }) {
-    const title = typeof name === 'string' ? name.trim() : '';
+  async addLibraryReference({ name, href, sourceClientId }) {
+    const pageLink = readLibraryFilePageLink(href);
+    let title = typeof name === 'string' ? name.trim() : '';
+    let reference;
+    if (pageLink) {
+      if (!this.bridge?.resolveLibraryFile) throw new Error('Connect a ChatGPT tab to resolve Library links');
+      const { libraryId, accountId } = pageLink;
+      const resolved = await this.bridge.resolveLibraryFile(libraryId, { accountId, sourceClientId });
+      reference = createLibraryFileReference(libraryId, resolved);
+      title = resolved.name.trim().slice(0, 180);
+    } else {
+      reference = readLibraryFileReference(href);
+    }
+    return await this.#storeLibraryReference(reference, title);
+  }
+
+  async #storeLibraryReference(reference, title) {
     if (!title || title.length > 180 || /[\r\n]/.test(title)) throw new Error('Enter the name of the ChatGPT Library file');
-    const reference = readLibraryFileReference(href);
-    const files = await this.fileStore.listFiles();
-    const existing = files.find(file => file.source?.type === CHATGPT_LIBRARY_REFERENCE && file.source.href === reference.href);
-    if (existing) return this.#verifyRecord(existing);
-    return localReference(await this.fileStore.putUpload({ name: title, mime: reference.mimeType, content: reference.href,
-      source: { type: CHATGPT_LIBRARY_REFERENCE, href: reference.href } }));
+    return this.#referenceWrites.runExclusive(async () => {
+      const files = await this.fileStore.listFiles();
+      const existing = files.find(file => file.source?.type === CHATGPT_LIBRARY_REFERENCE && file.source.href === reference.href);
+      if (existing) return this.#verifyRecord(existing);
+      return localReference(await this.fileStore.putUpload({ name: title, mime: reference.mimeType, content: reference.href,
+        source: { type: CHATGPT_LIBRARY_REFERENCE, href: reference.href } }));
+    });
   }
 
   async capture(input = [], { retain = true, workflow = false, signal } = {}) {
@@ -198,7 +223,18 @@ export class LoopFiles {
     return [...cached.values()];
   }
 
-  async list(threadId, cwd, sourceClientId, { view, query } = {}) {
+  async list(threadId, cwd, sourceClientId, { view, query, cursor } = {}) {
+    if (view === 'account') {
+      if (!this.bridge?.listLibraryFiles) throw new Error('Connect a ChatGPT tab to browse its Library');
+      const page = await this.bridge.listLibraryFiles({ sourceClientId, query: String(query || '').trim().slice(0, 256),
+        cursor: typeof cursor === 'string' ? cursor : '' });
+      const files = page.items.map(file => {
+        const entry = accountLibraryEntry(file, sourceClientId);
+        return { id: entry.id, name: entry.name, source: 'reference', libraryReference: true,
+          selectionIdentity: selectionIdentity(entry, threadId, cwd) };
+      });
+      return { files, cursor: page.cursor || '' };
+    }
     if (view === 'cached') {
       const search = String(query || '').trim().toLowerCase().slice(0, 256);
       const entries = await this.#cachedEntries(cwd, threadId);
@@ -224,6 +260,13 @@ export class LoopFiles {
   }
 
   async select({ threadId, cwd, id, sourceClientId, view, selectionIdentity: identity }) {
+    if (view === 'account') {
+      if (!this.bridge?.resolveLibraryFile || !/^libfile[_-][a-z0-9_-]{8,128}$/i.test(id)) throw new Error('Choose a file from the connected ChatGPT Library');
+      const resolved = await this.bridge.resolveLibraryFile(id, { sourceClientId });
+      const entry = accountLibraryEntry(resolved, sourceClientId);
+      if (identity !== selectionIdentity(entry, threadId, cwd)) throw new Error('The Library file changed. Choose it again');
+      return await this.#storeLibraryReference(readLibraryFileReference(entry.href), entry.name.trim().slice(0, 180));
+    }
     if (view === 'cached') {
       const selected = (await this.#cachedEntries(cwd, threadId, id)).find(({ entry }) => entry.id === id);
       if (!selected) throw new Error('Choose a file available in the cache');

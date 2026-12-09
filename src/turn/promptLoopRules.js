@@ -139,6 +139,8 @@ export function evaluateLoopTurn({ policy, signals, turn, answer, iteration, err
       turn.error?.message || 'ChatGPT reached the conversation length limit');
   } else if (turn.status === 'failed' && errorCode === 'CLIENT_SELECTION_REQUIRED') {
     return decision('Browser tab required', 'failed', 'Choose a ChatGPT tab to retry this Loop.');
+  } else if (turn.status === 'failed' && ['ATTACHMENT_UPLOAD_FAILED', 'ATTACHMENT_UPLOAD_UNCONFIRMED'].includes(errorCode)) {
+    return decision('Attachment upload', 'failed', turn.error.message);
   } else if (turn.status !== 'completed') {
     if (turn.error?.delivery !== 'proved_not_started') {
       return decision('Turn failure', 'failed', turn.error?.message || turn.status);

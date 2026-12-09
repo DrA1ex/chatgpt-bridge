@@ -96,6 +96,18 @@ export function deadlineIntentsForRequest(state, rawOptions = {}) {
     ));
   }
 
+  const upload = state.effect?.browser;
+  if (upload?.activeId && upload.activeType === 'attachments.upload' && upload.uploadWaitMs > 0) {
+    // Let Chrome report the upload outcome first. The server still bounds a
+    // stuck executor and enforces the separate tab heartbeat deadline.
+    intents.push(intent(state, RequestDeadlineKind.EFFECT, upload.startedAt + upload.uploadWaitMs + timeoutMs, {
+      effectDomain: 'browser', effectType: upload.activeType, effectId: upload.activeId,
+      code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
+      message: 'ChatGPT did not confirm the attachment upload before its deadline. The prompt was not sent.',
+    }));
+    return intents;
+  }
+
   if (state.responseRetry?.status === 'scheduled' && Number(state.responseRetry?.dueAt) > 0) {
     intents.push(intent(
       state,

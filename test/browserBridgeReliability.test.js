@@ -95,6 +95,29 @@ test('BrowserBridge preserves the distinction between missing and zero URL attac
   assert.equal((await pending).answer, 'ok');
 });
 
+test('Library links resolve through the selected tab and report when that tab needs an extension update', async (t) => {
+  const hub = new FakeHub();
+  Object.defineProperty(hub, 'clients', { value: [
+    { id: 'client-1', ready: true, clientVersion: '4.9.16' },
+    { id: 'client-2', ready: true, clientVersion: '4.9.17' },
+  ] });
+  const bridge = new BrowserBridge(hub);
+  t.after(() => bridge.close());
+  const libraryId = `libfile_${'a'.repeat(32)}`;
+  await assert.rejects(bridge.resolveLibraryFile(libraryId), /Update the Chrome extension/);
+  const pending = bridge.resolveLibraryFile(libraryId, { sourceClientId: 'client-2', accountId: 'personal' });
+  await nextTick();
+  const [command] = hub.sent;
+  assert.equal(command.clientId, 'client-2');
+  assert.equal(command.payload.type, 'library.file.resolve');
+  assert.equal(command.payload.libraryId, libraryId);
+  assert.equal(command.payload.accountId, 'personal');
+  const result = commandResult(command.payload.commandId, 'library.file.resolved', { libraryId, name: 'assets.zip' });
+  hub.emit('client.message', { clientId: 'client-1', payload: { ...result, name: 'wrong.zip' } });
+  hub.emit('client.message', { clientId: 'client-2', payload: result });
+  assert.equal((await pending).name, 'assets.zip');
+});
+
 test('historical files use the selected signed-in tab without navigating its current chat', async (t) => {
   const hub = new FakeHub();
   Object.defineProperty(hub, 'clients', { get: () => [

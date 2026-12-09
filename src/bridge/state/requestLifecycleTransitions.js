@@ -340,7 +340,7 @@ export function reduceRequestLifecycleTransition(state, event) {
       if (kind === RequestDeadlineKind.EFFECT) {
         const domain = effectDomain(data);
         const active = effectSlot(state, domain);
-        if (active.activeId) {
+        if (active.activeId && (!data.effectId || data.effectId === active.activeId)) {
           return terminalResult(withDeadline, RequestTerminalCode.EFFECT_FAILED, String(data.message || `${domain} effect ${active.activeId} timed out`), data, event);
         }
       }

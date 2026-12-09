@@ -22,6 +22,8 @@ export const LOCAL_E2E_COMMAND_TYPES = Object.freeze([
   'artifact.fetch',
   'artifact.image.read',
   'artifact.history.read',
+  'library.file.resolve',
+  'library.files.list',
   'response.recover.latest',
   'response.recover.list',
   'response.recover.turnKey',

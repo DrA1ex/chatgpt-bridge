@@ -6,7 +6,7 @@
   if (!EXTENSION_API || !RUNTIME_CONFIG) throw new Error('ChatGPT extension runtime modules were not loaded before content.js');
   const { DEFAULT_CONFIG, readBrowserLaunchMetadataFromUrl, safeLaunchBridgeServerUrl } = RUNTIME_CONFIG;
   const INSTANCE_KEY = '__chatgptBrowserBridgeCompanionInstance';
-  const CONTENT_SCRIPT_VERSION = '4.9.16';
+  const CONTENT_SCRIPT_VERSION = '4.9.18';
   const EXTENSION_PROTOCOL_VERSION = 5;
   const EXTENSION_BUNDLE_ID = String(globalThis.ChatGptBridgeBuildIdentity?.bundleId || '');
   const CONTENT_EPOCH = `content-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -401,7 +401,6 @@
   });
   const { handlePassivePromptSubmit, handlePromptCancel, handlePromptSend, handlePromptSteer,
     handleRequestRelease, handleRequestResume, handleEffectReconcile } = requestCommandsApi;
-
   const LAYOUT_CAPTURE_FACTORY = globalThis.ChatGptLayoutCapture;
   if (!LAYOUT_CAPTURE_FACTORY) throw new Error('ChatGPT layout capture module was not loaded before content.js');
   const { handleLayoutCapture } = LAYOUT_CAPTURE_FACTORY.createLayoutCapture({
@@ -476,6 +475,7 @@
     handleResponseRecoverList,
     handleResponseRecoverTurnKey, handleResponseSnapshotRequest,
     handleResponseRegenerate, handleUserMessageEdit, handleConversationVersion,
+    ...globalThis.ChatGptLibraryFileResolver.createHandlers(send),
     handleSessionsDelete,
     handleSessionsList,
     handleSessionsNew,

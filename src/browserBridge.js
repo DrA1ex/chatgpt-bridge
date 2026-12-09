@@ -23,6 +23,7 @@ import { RequestSubmissionCoordinator } from './bridge/coordinator/requestSubmis
 import { RequestControlCoordinator } from './bridge/coordinator/requestControlCoordinator.js';
 import { StaleRequestReleaseCoordinator } from './bridge/coordinator/staleRequestReleaseCoordinator.js';
 import { PassivePromptService } from './bridge/passivePromptService.js';
+import { compareVersions, LIBRARY_FILE_LIST_MIN_CONTENT_VERSION, LIBRARY_FILE_RESOLVE_MIN_CONTENT_VERSION } from './extensionCompatibility.js';
 
 export { browserLaunchUrl } from './browserLaunch.js';
 export { openExternalBrowserUrl } from './bridge/externalBrowser.js';
@@ -306,9 +307,16 @@ export class BrowserBridge {
 
   turnActivity(requestId) {
     const state = this.#lifecycle.getState(requestId);
+    const pending = this.#pending.get(requestId);
+    const upload = state?.effect?.browser;
+    const total = upload?.activeType === 'attachments.upload'
+      ? pending?.promptPayload?.attachments?.filter(file => !file.libraryReference).length : 0;
+    const progress = pending?.attachmentUpload;
     return {
       submitted: state?.submission === SubmissionState.SUBMITTED,
       generating: state?.generation === GenerationState.ACTIVE,
+      ...(total ? { attachmentUpload: { total, ready: progress?.at >= upload.startedAt
+        ? Math.max(0, Math.min(total, progress.ready)) : null } } : {}),
     };
   }
 
@@ -443,6 +451,30 @@ export class BrowserBridge {
 
   async readConversationHistory(sessionId, options = {}) {
     return await this.#operations.readConversationHistory(sessionId, options);
+  }
+
+  async resolveLibraryFile(libraryId, { accountId, sourceClientId } = {}) {
+    const file = await this.#sendLibraryCommand('library.file.resolve', { libraryId, accountId }, sourceClientId, LIBRARY_FILE_RESOLVE_MIN_CONTENT_VERSION);
+    if (file.type !== 'library.file.resolved' || file.libraryId !== libraryId) throw new Error('ChatGPT did not return the requested Library file');
+    return file;
+  }
+
+  async listLibraryFiles({ query = '', cursor = '', sourceClientId } = {}) {
+    const result = await this.#sendLibraryCommand('library.files.list', { query, cursor }, sourceClientId, LIBRARY_FILE_LIST_MIN_CONTENT_VERSION);
+    if (result.type !== 'library.files.listed' || !Array.isArray(result.items)) throw new Error('ChatGPT did not return a Library listing');
+    return result;
+  }
+
+  async #sendLibraryCommand(type, body, sourceClientId = this.#hub.activeClient?.id, minimumVersion) {
+    const validateDispatch = id => {
+      const client = this.#hub.clients?.find(candidate => candidate.id === id);
+      if (!client || !client.ready || client.quarantined) throw new Error('Connect a ChatGPT tab to use its Library');
+      if ((compareVersions(client.clientVersion, minimumVersion) ?? -1) < 0) {
+        throw new Error('Update the Chrome extension and reload the ChatGPT tab to use this Library feature');
+      }
+    };
+    validateDispatch(sourceClientId);
+    return await this.#sendCommand(type, body, { sourceClientId, timeoutMs: 15_000, validateDispatch });
   }
 
   async regenerateResponse(target, options) {

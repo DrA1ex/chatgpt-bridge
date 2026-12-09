@@ -161,6 +161,18 @@
       issue(errors, Number.isSafeInteger(payload.index) && payload.index > 0, 'conversation.version.read requires a positive index');
       return errors;
     },
+    libraryFile(payload) {
+      const errors = [];
+      issue(errors, /^libfile[_-][a-z0-9_-]{8,128}$/i.test(text(payload.libraryId)), 'library.file.resolve requires a Library file ID');
+      issue(errors, /^[a-z0-9_-]{0,128}$/i.test(text(payload.accountId)), 'library.file.resolve account ID is invalid');
+      return errors;
+    },
+    libraryFiles(payload) {
+      const errors = [];
+      issue(errors, typeof payload.query === 'string' && payload.query.length <= 256, 'library.files.list query is invalid');
+      issue(errors, typeof payload.cursor === 'string' && payload.cursor.length <= 4096, 'library.files.list cursor is invalid');
+      return errors;
+    },
     effectReconcile(payload) {
       const errors = [];
       issue(errors, text(payload.effectId), 'request.effect.reconcile effectId is required');
@@ -219,6 +231,8 @@
     'artifact.image.read': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'image_bytes', validators.artifactImageRead, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'artifact.history.read': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'history_file_bytes', validators.artifactHistoryRead, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'artifact.fetch': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'download_capture', validators.artifactFetch, recovery(CommandReloadRecovery.DOWNLOAD_CAPTURE)),
+    'library.file.resolve': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'library_file_metadata', validators.libraryFile, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
+    'library.files.list': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'library_file_metadata', validators.libraryFiles, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'response.recover.latest': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_turns', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'response.recover.list': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_turns', validators.none, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),
     'response.recover.turnKey': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.READ, 'always', 'current_turns', validators.recoverTurn, recovery(CommandReloadRecovery.SAFE_REPEAT, { allowDuringLease: true })),

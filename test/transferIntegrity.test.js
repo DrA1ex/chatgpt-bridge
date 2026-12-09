@@ -189,7 +189,7 @@ for (const outcome of ['ready', 'timeout', 'error']) {
     const input = { dispatchEvent() {} };
     const sandbox = vm.createContext({ File, Blob, Event: class {},
       document: { body, querySelectorAll: () => [input] },
-      setTimeout(callback) { expire = callback; return 1; },
+      setTimeout(callback, timeout) { assert.equal(timeout, 520_000); expire = callback; return 1; },
       clearTimeout() { expire = null; },
       MutationObserver: class {
         constructor(callback) { notify = callback; }
@@ -208,7 +208,7 @@ for (const outcome of ['ready', 'timeout', 'error']) {
       findSendButton: () => state.sendEnabled ? {} : null,
       visibleText: node => (node === body || state.visibleFiles ? uploadFixture.name : '') + (state.error || ''),
     });
-    const pending = api.attachFiles([{ name: uploadFixture.name, content: 'fixture' }], { requestId: 'upload' });
+    const pending = api.attachFiles([{ name: uploadFixture.name, content: 'fixture' }], { requestId: 'upload' }, { timeoutMs: 520_000 });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(events.some(([name, data]) => name === 'files.attach.progress' && data.visible === 1 && data.busy));
     assert.ok(!disconnected);
@@ -235,3 +235,23 @@ for (const outcome of ['ready', 'timeout', 'error']) {
     assert.equal(expire, null);
   });
 }
+
+test('named ChatGPT upload indicators reveal partial file completion while the submit guard stays closed', async () => {
+  const sandbox = vm.createContext({ document: { body: {} } });
+  vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/attachmentCommands.js', 'utf8'), sandbox);
+  const indicator = label => ({ getAttribute: name => name === 'aria-label' ? label : null });
+  const names = ['first.zip', 'second.zip', 'large.zip'];
+  let visible = names.map(name => indicator(`Загрузка ${name}`));
+  const root = { getAttribute: () => null, querySelectorAll: () => visible };
+  const { readAttachmentUploadState } = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
+    findComposerRoot: () => root, isVisible: () => true, visibleText: () => names.join('\n'),
+  });
+  assert.equal(readAttachmentUploadState(names).readyCount, 0);
+  visible = visible.slice(2);
+  const partial = readAttachmentUploadState(names);
+  assert.equal(partial.readyCount, 2);
+  assert.equal(partial.ready, false);
+  visible = [];
+  assert.equal(readAttachmentUploadState(names).readyCount, 3);
+  assert.equal(readAttachmentUploadState(names).ready, true);
+});
