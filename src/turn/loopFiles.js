@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession, sessionIdFromClient } from '../bridge/clientSelection.js';
+import { CHATGPT_LIBRARY_REFERENCE, readLibraryFileReference } from '../bridge/attachmentTransport.js';
 import { libraryUploadItems } from './existingChatConnector.js';
 
 const MAX_FILES = 32;
-const localReference = ({ id, name, size, mime, sha256 }) => ({ id, name, size, mime, sha256 });
+const localReference = ({ id, name, size, mime, sha256, source }) => ({ id, name, size, mime, sha256,
+  ...(source?.type === CHATGPT_LIBRARY_REFERENCE ? { libraryReference: true } : {}) });
 
 function selectionIdentity(file, threadId, cwd) {
   return createHash('sha256').update(JSON.stringify([threadId || '', cwd || '', file])).digest('hex');
@@ -24,7 +26,18 @@ export class LoopFiles {
     Object.assign(this, { fileStore, metadataStore, turnManager, bridge, projectService, existingChats });
   }
 
-  async capture(input = [], { retain = true, signal } = {}) {
+  async addLibraryReference({ name, href }) {
+    const title = typeof name === 'string' ? name.trim() : '';
+    if (!title || title.length > 180 || /[\r\n]/.test(title)) throw new Error('Enter the name of the ChatGPT Library file');
+    const reference = readLibraryFileReference(href);
+    const files = await this.fileStore.listFiles();
+    const existing = files.find(file => file.source?.type === CHATGPT_LIBRARY_REFERENCE && file.source.href === reference.href);
+    if (existing) return this.#verifyRecord(existing);
+    return localReference(await this.fileStore.putUpload({ name: title, mime: reference.mimeType, content: reference.href,
+      source: { type: CHATGPT_LIBRARY_REFERENCE, href: reference.href } }));
+  }
+
+  async capture(input = [], { retain = true, workflow = false, signal } = {}) {
     if (!Array.isArray(input) || input.length > MAX_FILES) throw new Error(`Choose up to ${MAX_FILES} Loop attachments`);
     const files = [];
     for (const attachment of input) {
@@ -33,9 +46,10 @@ export class LoopFiles {
       if (typeof id !== 'string' || !id || id.length > 255) throw new Error('Invalid attachment selection');
       const record = await this.fileStore?.get(id);
       if (!record) throw new Error(`The selected attachment is unavailable: ${id}`);
-      if (record.kind !== 'upload' && retain) {
+      const needsCopy = workflow ? !['workflow_attachment', CHATGPT_LIBRARY_REFERENCE].includes(record.source?.type) : record.kind !== 'upload';
+      if (retain && needsCopy) {
         files.push(localReference(await this.fileStore.retainVerifiedFile(id, {
-          expected: record, source: { type: 'loop_attachment', artifactId: id }, signal,
+          expected: record, source: workflow ? { type: 'workflow_attachment', fileId: id } : { type: 'loop_attachment', artifactId: id }, signal,
         })));
       } else {
         files.push(await this.#verifyRecord(record));
@@ -54,7 +68,10 @@ export class LoopFiles {
   }
 
   async #verifyRecord(expected) {
-    const opened = await this.fileStore.openVerifiedReadable(expected.id, expected);
+    const opened = await this.fileStore.openVerifiedReadable(expected.id, expected).catch(error => {
+      if (error.code === 'FILE_NOT_FOUND' || error.code === 'ENOENT') return null;
+      throw error;
+    });
     if (!opened) throw new Error(`The selected attachment is no longer available: ${expected.name}`);
     try {
       if (opened.name !== expected.name || (expected.mime && opened.mime !== expected.mime)) {
@@ -171,9 +188,11 @@ export class LoopFiles {
     for (const record of [...records.reverse(), ...artifacts.reverse()]) {
       const owner = cachedHistoryOwner(record);
       const project = projectIds.has(record.id) && projectIds.get(record.id) === record.sha256;
-      if (!owner && (record.kind !== 'upload' || (!project && !['api', 'webui-library'].includes(record.source)))) continue;
-      const key = owner?.artifactId || record.id;
-      const entry = { ...localReference(record), source: project ? 'project' : owner ? 'cached_chat' : 'bridge' };
+      const workflow = record.source?.type === 'workflow_attachment';
+      const reference = record.source?.type === CHATGPT_LIBRARY_REFERENCE;
+      if (!owner && (record.kind !== 'upload' || (!project && !workflow && !reference && !['api', 'webui-library'].includes(record.source)))) continue;
+      const key = owner?.artifactId || (reference && record.source.href) || (workflow && record.source.fileId) || record.id;
+      const entry = { ...localReference(record), source: project ? 'project' : owner ? 'cached_chat' : workflow ? 'workflow' : reference ? 'reference' : 'bridge' };
       if (!cached.has(key) || record.id === selectedId) cached.set(key, { entry, owner, chatTitle: owner && titles.get(owner.sessionId) });
     }
     return [...cached.values()];

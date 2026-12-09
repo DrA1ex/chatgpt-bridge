@@ -6,7 +6,7 @@
   if (!EXTENSION_API || !RUNTIME_CONFIG) throw new Error('ChatGPT extension runtime modules were not loaded before content.js');
   const { DEFAULT_CONFIG, readBrowserLaunchMetadataFromUrl, safeLaunchBridgeServerUrl } = RUNTIME_CONFIG;
   const INSTANCE_KEY = '__chatgptBrowserBridgeCompanionInstance';
-  const CONTENT_SCRIPT_VERSION = '4.9.15';
+  const CONTENT_SCRIPT_VERSION = '4.9.16';
   const EXTENSION_PROTOCOL_VERSION = 5;
   const EXTENSION_BUNDLE_ID = String(globalThis.ChatGptBridgeBuildIdentity?.bundleId || '');
   const CONTENT_EPOCH = `content-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -274,7 +274,7 @@
     diagnostic,
     domPathForNode: (...args) => domPathForNode(...args),
     emitChatEvent,
-    findComposerRoot: () => {
+    findComposer: () => findComposer(), findComposerRoot: () => {
       const composer = findComposer();
       return composer?.closest('form')
         || composer?.closest('[data-testid*="composer" i]')

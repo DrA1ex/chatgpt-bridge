@@ -20,6 +20,7 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
     ['loop/stop', ({ threadId }) => loops.stop(threadId)],
     ['loop/history', ({ threadId }) => ({ loops: loops.list(threadId) })],
     ['loop/preview', params => loops.preview(params)],
+    ['loop/files/preflight', params => loops.preflightFiles(params)],
     ['loop/checkpoint/preview', async params => {
       if (!checkpoints) throw new Error('Checkpoint selection is unavailable');
       const { checkpoint } = normalizeLoopRules({ checkpoint: params.checkpoint });
@@ -28,11 +29,15 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
     ['loop/scenarios/list', async () => ({ scenarios: await store.scenarios() })],
     ['loop/scenarios/save', async ({ id, name, rules, attachments, promptTemplate }) => {
       if (attachments?.length && !files) throw new Error('Attachment storage is unavailable');
-      const savedAttachments = attachments === undefined ? undefined : await (files?.capture(attachments) || []);
+      const savedAttachments = attachments === undefined ? undefined : await (files?.capture(attachments, { workflow: true }) || []);
       return { scenario: await store.saveScenario({ id, name, rules, savedAttachments, promptTemplate }) };
     }],
     ['loop/scenarios/delete', ({ id }) => store.deleteScenario(id)],
     ['file/library/list', ({ threadId, cwd, sourceClientId, view, query }) => files?.list(threadId, cwd, sourceClientId, { view, query }) || { files: [], remoteAvailable: false }],
+    ['file/library/reference', async params => {
+      if (!files) throw new Error('Attachment storage is unavailable');
+      return { file: await files.addLibraryReference(params) };
+    }],
     ['file/library/select', async params => {
       if (!files) throw new Error('Attachment storage is unavailable');
       return { file: await files.select(params) };

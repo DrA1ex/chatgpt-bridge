@@ -192,6 +192,23 @@ test('proved preparation effect never resubmits after the prompt boundary was co
   assert.equal(result.effects.length, 0);
 });
 
+test('a legacy attachment probe cannot resume prompt submission after upload failed', () => {
+  const requestId = 'request-attachment-transport-failed';
+  let result = apply(null, event(RequestEventType.CREATED, requestId));
+  result = apply(result.state, event(RequestEventType.PROMPT_ACCEPTED, requestId));
+  const upload = { effectId: `${requestId}:attachments.upload:3`, effectType: 'attachments.upload' };
+  result = apply(result.state, event(RequestEventType.EFFECT_STARTED, requestId, upload));
+  result = apply(result.state, event(RequestEventType.EFFECT_UNCERTAIN, requestId, {
+    ...upload, message: 'Attachment transport failed',
+  }));
+  result = apply(result.state, event(RequestEventType.EFFECT_RECONCILED, requestId, {
+    originalEffectId: upload.effectId, effectType: upload.effectType, outcome: 'succeeded', reason: 'no_attachments_requested',
+  }));
+  assert.equal(result.state.terminal.code, 'effect_failed');
+  assert.equal(result.state.terminal.message, 'Attachment transport failed');
+  assert.ok(result.effects.every(effect => effect.type !== RequestEffectType.PROMPT_EXECUTION_STEP));
+});
+
 test('stale reconciliation cannot overwrite a newer active or settled browser effect', () => {
   const requestId = 'request-stale-reconciliation';
   let result = apply(null, event(RequestEventType.CREATED, requestId));

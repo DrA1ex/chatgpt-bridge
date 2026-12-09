@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import express from './runtime/express.js';
 import { config } from './config.js';
@@ -175,6 +176,8 @@ function sendStoredFile(res, file, next) {
     if (res.headersSent) { res.destroy(error); return; }
     res.removeHeader('Content-Type');
     res.removeHeader('Content-Disposition');
+    res.removeHeader('Content-Length');
+    res.removeHeader('Content-Range');
     next(error.code === 'ENOENT' ? new HttpError(404, 'The stored file is no longer available.') : error);
   });
   res.once('close', () => stream.destroy());
@@ -411,10 +414,26 @@ export function createRouter(bridge, fileStore, eventBus = null, turnManager = n
       if (!file) throw new HttpError(404, 'File not found');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-      res.setHeader('Content-Type', file.mime || 'application/octet-stream');
-      res.setHeader('Content-Length', String(file.size || 0));
-      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(file.name || file.id)}"`);
-      file.stream.pipe(res);
+      res.setHeader('Accept-Ranges', 'bytes');
+      const size = file.size;
+      let stream;
+      if (req.headers.range) {
+        const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range);
+        const start = Number(range?.[1]);
+        const end = Number(range?.[2]);
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end >= size) {
+          res.setHeader('Content-Range', `bytes */${size}`);
+          throw new HttpError(416, 'The requested file range is unavailable');
+        }
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        stream = createReadStream(file.absolutePath, { start, end });
+      } else {
+        res.setHeader('Content-Length', String(size));
+        stream = file.stream;
+      }
+      sendStoredFile(res, { mime: file.mime, name: encodeURIComponent(file.name || file.id), stream }, next);
     } catch (err) {
       next(err);
     }

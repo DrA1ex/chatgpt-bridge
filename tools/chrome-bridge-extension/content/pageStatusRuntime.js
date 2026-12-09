@@ -124,6 +124,7 @@
     let lastPageStatusSignature = '';
     let lastPageStatusAt = 0;
     let tabObserver = null;
+    let titleObserver = null;
     let lastTabObservation = null;
     const observationSubscribers = new Set();
     const classifyMutations = createObservationMutationClassifier({ getActiveRequest });
@@ -249,12 +250,23 @@
         diagnostic: (name, details) => diagnostic(name, { requestId: String(getActiveRequest()?.requestId || ''), ...details }),
       });
       tabObserver.start();
+      if (document.head) {
+        let lastTitle = document.title;
+        titleObserver = new MutationObserver(() => {
+          if (lastTitle === document.title) return;
+          lastTitle = document.title;
+          sendPageStatus();
+        });
+        titleObserver.observe(document.head, { childList: true, characterData: true, subtree: true });
+      }
       return tabObserver;
     }
 
     function stopTabObserver() {
       tabObserver?.stop?.();
       tabObserver = null;
+      titleObserver?.disconnect();
+      titleObserver = null;
       lastTabObservation = null;
     }
 

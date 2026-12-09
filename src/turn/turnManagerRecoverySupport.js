@@ -1,4 +1,13 @@
 import { clean, compactId, nowIso } from './turnManagerSupport.js';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
+
+export async function bindSubmittedChat(store, threadId, expectedSession, event, notify) {
+  if (event.type !== 'request.effect.succeeded' || event.effectType !== 'prompt.submit') return;
+  const sessionId = event.result?.session?.id;
+  if (!event.result?.submittedUserTurnKey || !isConcreteChatSessionId(sessionId)
+    || (expectedSession && expectedSession !== sessionId)) return;
+  if (await store.bindUnboundThreadSession?.(threadId, sessionId)) notify(await store.getThread(threadId));
+}
 
 export async function createAdoptedRecoveryTurn({ metadataStore, record, options = {} }) {
   const cwd = clean(options.cwd || options.projectRoot);

@@ -227,12 +227,15 @@ export class MetadataStore {
     return threads.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, safeLimit).map(clone);
   }
 
-  async updateThread(id, patch = {}) {
+  async updateThread(id, patch = {}, { when, metadataPatch } = {}) {
     await this.ready;
     return this.#threadUpdates.runExclusive(async () => {
       const current = await this.getThread(id);
       if (!current) return null;
-      const next = { ...current, ...patch, updatedAt: patch.updatedAt || nowIso(), metadata: patch.metadata !== undefined ? patch.metadata : current.metadata };
+      if (when && !when(current)) return current;
+      const metadata = patch.metadata !== undefined ? patch.metadata : current.metadata;
+      const next = { ...current, ...patch, updatedAt: patch.updatedAt || nowIso(),
+        metadata: metadataPatch ? { ...metadata, ...metadataPatch } : metadata };
       if (this.mode === 'sqlite') {
         await this.db.run('UPDATE threads SET title = ?, cwd = ?, session_id = ?, status = ?, archived = ?, updated_at = ?, metadata_json = ? WHERE id = ?', next.title, next.cwd || '', next.sessionId || '', next.status || 'active', next.archived ? 1 : 0, next.updatedAt, json(next.metadata || {}), id);
       } else {

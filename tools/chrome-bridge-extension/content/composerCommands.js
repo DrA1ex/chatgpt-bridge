@@ -303,13 +303,15 @@ async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesCompos
 
 async function enterPrompt(message, request, options = {}) {
   const kind = String(options.kind || 'prompt');
+  const expectedText = options.submittedText ?? message;
+  const mentions = options.libraryReferences || [];
   const ackTimeoutMs = resolveSubmissionAckTimeoutMs(request, kind);
   const baselineTurnKeys = new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
 
   // Passive wakes and steering require a new user turn even if the modern
   // ChatGPT composer cleared during the click.
   const evidenceOptions = { requireUserTurn: kind === 'passive' || kind === 'steer' };
-  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, message, null, evidenceOptions);
+  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, expectedText, null, evidenceOptions);
   if (existingEvidence.confirmed) {
     diagnostic('prompt.submit.already_confirmed', { requestId: request.requestId, kind, ...existingEvidence });
     return existingEvidence;
@@ -321,7 +323,13 @@ async function enterPrompt(message, request, options = {}) {
   if (!findChatMain()) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
-  if (message.trim()) {
+  if (mentions.length) {
+    const library = globalThis.ChatGptLibraryFileMentions;
+    composer.focus();
+    setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
+    const matches = () => composerMatchesText(findComposer(), expectedText) && library.matches(findComposer(), mentions);
+    if (!await waitForPromptSendButton(request, 900, matches)) throw library.missingReferenceError();
+  } else if (message.trim()) {
     await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer' });
     diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
   } else {
@@ -333,18 +341,22 @@ async function enterPrompt(message, request, options = {}) {
   try {
     if (kind === 'steer') {
       const ready = await waitForSteerSubmitButton(request);
-      evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, message, composer, ackTimeoutMs, evidenceOptions);
+      evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
       method = submitComposer(composer, request, { kind, attempt: 1, button: ready.button, expectedText: message });
     } else {
-      evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, message, composer, ackTimeoutMs, evidenceOptions);
+      evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
       // Read the live send control again after React settles the composer.
       const readyButton = await waitForPromptSendButton(request, 1_000);
       method = submitComposer(composer, request, {
         kind,
         attempt: 1,
         button: readyButton || undefined,
-        expectedText: message,
-        onSubmissionBoundary: options.onSubmissionBoundary,
+        expectedText,
+        onSubmissionBoundary: mentions.length ? () => {
+          const library = globalThis.ChatGptLibraryFileMentions;
+          if (!library.matches(findComposer(), mentions)) throw library.missingReferenceError();
+          options.onSubmissionBoundary?.();
+        } : options.onSubmissionBoundary,
       });
     }
   } catch (error) {
@@ -367,7 +379,7 @@ async function enterPrompt(message, request, options = {}) {
   if (evidence.confirmed) return evidence;
 
   const currentComposer = findComposer();
-  const textStillPresent = Boolean(message.trim() && composerMatchesText(currentComposer, message));
+  const textStillPresent = Boolean(expectedText.trim() && composerMatchesText(currentComposer, expectedText));
   const generationActive = Boolean(findStopButton() || isGenerating());
   if (textStillPresent && !generationActive && (kind !== 'prompt' || !options.onSubmissionBoundary)) {
     try { restoreComposerText(currentComposer, composerBeforeText); } catch {}
@@ -564,10 +576,11 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
   throw new Error('COMPOSER_TEXT_VERIFY_FAILED: ChatGPT did not expose an enabled send control after bounded composer input attempts');
 }
 
-function setComposerTextByPaste(element, text) {
+function setComposerTextByPaste(element, text, html) {
   clearComposerElement(element);
   const data = new DataTransfer();
   data.setData('text/plain', text);
+  if (html) data.setData('text/html', html);
   const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data });
   element.dispatchEvent(event);
 }

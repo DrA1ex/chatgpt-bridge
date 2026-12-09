@@ -1138,6 +1138,51 @@ test('renaming a linked chat updates its local title and preserves its conversat
   assert.equal(stored.metadata.importedChat, true);
 });
 
+test('a generated title follows the bound ChatGPT tab until the user renames the chat', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-generated-title-'));
+  const metadataStore = new MetadataStore(dir);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const client = { ready: true, session: { id: 'new-conversation' }, title: 'ChatGPT' };
+  const other = { ready: true, session: { id: 'other-conversation' }, title: 'Other tab' };
+  let release;
+  const generation = new Promise(resolve => { release = resolve; });
+  const bridge = {
+    ...fakeBridge(), health: () => ({ clients: [client, other] }),
+    async sendRequest(request, callbacks) {
+      callbacks.onEvent({ type: 'request.effect.succeeded', effectType: 'prompt.submit',
+        result: { submittedUserTurnKey: 'submitted-turn', session: client.session } });
+      await generation;
+      return { id: request.requestId, answer: 'done', session: client.session };
+    },
+  };
+  const turnManager = new TurnManager({ bridge, metadataStore });
+  const rpc = new CodexRpcServer({ turnManager, bridge, metadataStore });
+  const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
+  const { id } = await turnManager.createThread({ title: 'New thread' });
+  const listTitle = async () => (await call('thread/list', { includeActivity: true })).result.threads[0].title;
+  assert.equal(await listTitle(), 'New thread');
+  const notifications = on(turnManager, 'notification', { signal: AbortSignal.timeout(2_000) });
+  const { turn } = await turnManager.startTurn({ threadId: id, message: 'Find the orbit', newSession: true });
+  try {
+    for await (const [{ method }] of notifications) if (method === 'thread/updated') break;
+    assert.equal((await turnManager.getTurn(turn.id)).status, 'running');
+    client.title = 'Orbital calculations';
+    assert.equal(await listTitle(), 'Orbital calculations');
+    assert.equal((await metadataStore.getThread(id)).title, client.title);
+    client.title = 'Updated orbital calculations';
+    assert.equal(await listTitle(), client.title);
+    await call('thread/rename', { threadId: id, title: 'New chat' });
+    client.title = 'One more update';
+    assert.equal(await listTitle(), 'New chat');
+  } finally {
+    release();
+    await waitForTurnStatus(turnManager, turn.id);
+  }
+});
+
 test('thread activity distinguishes active requests, failed turns and idle chats', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-thread-activity-'));
   const metadataStore = new MetadataStore(dir);

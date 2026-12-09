@@ -527,23 +527,65 @@ test('a workflow and its one-run files stay separate across saves and Loop start
   const fixed = await fileStore.putUpload({ name: 'reference.txt', content: 'Reusable reference' });
   const input = await fileStore.putUpload({ name: 'input.txt', content: 'One run only' });
   const { scenario } = await methods.get('loop/scenarios/save')({ name: 'Reusable task', attachments: [fixed.id] });
+  const [cached] = scenario.attachments;
+  assert.notEqual(cached.id, fixed.id);
+  assert.equal(cached.sha256, fixed.sha256);
+  await fileStore.remove(fixed.id);
+  const store = new PromptLoopStore(root);
+  assert.deepEqual((await store.scenarios()).find(saved => saved.id === scenario.id).attachments, [cached]);
   const params = { threadId: 'target', scenarioId: scenario.id, message: 'Task' };
+  const selected = { ...params, workflowAttachments: [cached.id], attachments: [input.id] };
+  assert.deepEqual(await methods.get('loop/files/preflight')(selected), { verified: 2 });
 
-  const first = await loops.start({ ...params, workflowAttachments: [fixed.id], attachments: [input.id] });
-  assert.deepEqual(first.loop.attachments.map(file => file.id), [fixed.id, input.id]);
-  assert.deepEqual(manager.sends[0].input.attachments, [fixed.id, input.id]);
+  const first = await loops.start(selected);
+  assert.deepEqual(first.loop.attachments.map(file => file.id), [cached.id, input.id]);
+  assert.deepEqual(manager.sends[0].input.attachments, [cached.id, input.id]);
   manager.finish({ status: 'completed', output: { answer: manager.sends[0].input.metadata.promptLoopMarker } });
   await until(() => loops.get('target').status === 'completed');
 
-  await methods.get('loop/scenarios/save')({ id: scenario.id, name: scenario.name, attachments: [fixed.id] });
+  const overwritten = await methods.get('loop/scenarios/save')({ id: scenario.id, name: scenario.name, attachments: [cached.id] });
+  assert.deepEqual(overwritten.scenario.attachments, [cached]);
   const next = await loops.start(params);
-  assert.deepEqual(next.loop.attachments.map(file => file.id), [fixed.id]);
-  await loops.stop('target');
+  assert.deepEqual(next.loop.attachments.map(file => file.id), [cached.id]);
+  manager.finish({ status: 'completed', output: { answer: manager.sends[1].input.metadata.promptLoopMarker } });
+  await until(() => loops.get('target').status === 'completed');
 
   const draft = await loops.preview({ ...params, workflowAttachments: [], attachments: [input.id] });
   assert.deepEqual(draft.attachments.map(file => file.id), [input.id]);
   const saved = await loops.preview(params);
-  assert.deepEqual(saved.attachments.map(file => file.id), [fixed.id]);
+  assert.deepEqual(saved.attachments.map(file => file.id), [cached.id]);
+  await fileStore.remove(cached.id);
+  await assert.rejects(methods.get('loop/files/preflight')(selected), /no longer available: reference\.txt/);
+  await assert.rejects(loops.start(selected), /no longer available: reference\.txt/);
+  assert.equal(manager.sends.length, 2);
+});
+
+test('a native Library file reference is reusable across workflow saves without copying the remote file', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const manager = new Manager();
+  const services = { turnManager: manager, fileStore, metadataStore: { rootDir: root } };
+  const { methods } = createPromptLoopRpc(services);
+  const libraryId = `libfile_${'a'.repeat(32)}`;
+  const fileId = `file_${'b'.repeat(32)}`;
+  const href = `chatgpt-library-file://${libraryId}?fileId=${fileId}&mimeType=application%2Fzip&entrypoint=at_mention`;
+  const add = methods.get('file/library/reference');
+  await assert.rejects(add({ name: 'assets.zip', href: 'https://example.test/assets.zip' }), /valid ChatGPT Library/);
+  const { file } = await add({ name: 'assets.zip', href: href.replaceAll('&', '&amp;') });
+  assert.equal(file.libraryReference, true);
+  assert.equal(file.size, Buffer.byteLength(href));
+  assert.equal((await add({ name: 'assets.zip', href })).file.id, file.id);
+  const { scenario } = await methods.get('loop/scenarios/save')({ name: 'Library reference', attachments: [file.id] });
+  assert.deepEqual(scenario.attachments, [file]);
+
+  const { methods: reloaded, loops } = createPromptLoopRpc(services);
+  assert.deepEqual((await reloaded.get('loop/scenarios/list')({})).scenarios[0].attachments, [file]);
+  const picker = await reloaded.get('file/library/list')({ view: 'cached', query: 'assets' });
+  assert.equal(picker.files[0].source, 'reference');
+  const started = await loops.start({ threadId: 'target', scenarioId: scenario.id, message: 'Task' });
+  assert.deepEqual(started.loop.attachments, [file]);
+  assert.deepEqual(manager.sends[0].input.attachments, [file.id]);
+  manager.finish({ status: 'completed', output: { answer: manager.sends[0].input.metadata.promptLoopMarker } });
+  await until(() => loops.get('target').status === 'completed');
 });
 
 test('the original rollover opener and its files survive scenario edits after run admission', async t => {

@@ -142,6 +142,11 @@ const cases = [
     outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
   },
   {
+    name: 'attachment upload cannot succeed when the requested files are absent and evidence has no count',
+    payload: { effectType: 'attachments.upload', preconditions: { attachments: [{ name: 'report.zip' }] } },
+    outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
+  },
+  {
     name: 'attachment upload is not started before its stage with an empty composer',
     options: { request: { requestId: 'request-1', phase: 'model_applied', options: {}, responseEpoch: 1 } },
     payload: { effectType: 'attachments.upload', evidence: { attachmentCount: 1 } },

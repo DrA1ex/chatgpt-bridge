@@ -33,6 +33,13 @@
     button, input, textarea, select { font: inherit; }
     button { cursor: pointer; }
     button:disabled { cursor: default; opacity: .5; }
+    .icon-close { display:inline-grid; place-items:center; flex:none; }
+    .icon-close::before, .icon-close::after {
+      content:''; grid-area:1 / 1; width:10px; height:1.5px; border-radius:1px; background:currentColor;
+      transform:rotate(45deg);
+    }
+    .icon-close::after { transform:rotate(-45deg); }
+    .icon-refresh { display:grid; place-items:center; line-height:1; }
 
     .app {
       max-width: 1500px;
@@ -288,12 +295,14 @@
     }
 
     .reasoning-step {
+      --marker-size: 15px;
       position: relative;
       display: grid;
       grid-template-columns: 18px minmax(0, 1fr);
       gap: 8px;
       min-height: 34px;
       padding-bottom: 10px;
+      line-height: 1.45;
     }
 
     .reasoning-step:last-child {
@@ -303,8 +312,8 @@
     .reasoning-step::before {
       content: "";
       position: absolute;
-      left: 7px;
-      top: 16px;
+      inset-inline-start: calc((var(--marker-size) - 1px) / 2);
+      top: calc((1lh + var(--marker-size)) / 2);
       bottom: -1px;
       width: 1px;
       background: var(--border);
@@ -314,12 +323,19 @@
       display: none;
     }
 
+    .reasoning-marker {
+      display: grid;
+      align-self: start;
+      align-items: center;
+      justify-items: start;
+      height: 1lh;
+    }
+
     .reasoning-dot {
       position: relative;
       z-index: 1;
-      width: 15px;
-      height: 15px;
-      margin-top: 2px;
+      width: var(--marker-size);
+      height: var(--marker-size);
       border-radius: 50%;
       display: grid;
       place-items: center;
@@ -600,6 +616,10 @@
     #attachThreadBtn { grid-column:1 / -1; grid-row:2; text-align:center; }
     #attachThreadBtn:hover:not(:disabled) { background:var(--panel); }
     .sidebar-toggle { display:none; }
+    .sidebar-toggle::before {
+      content:''; width:12px; height:1.5px; border-radius:1px; background:currentColor;
+      box-shadow:0 -4px currentColor, 0 4px currentColor;
+    }
     dialog {
       color:var(--text); background:var(--panel); border:1px solid var(--border);
       border-radius:14px; box-shadow:0 20px 70px rgba(0,0,0,.55);
@@ -655,7 +675,6 @@
     .status-banner-dismiss {
       width:24px; height:24px; min-height:24px !important; padding:0 !important;
       border-color:transparent !important; background:transparent !important; color:var(--muted);
-      display:inline-flex; align-items:center; justify-content:center; font-size:14px !important; line-height:1;
     }
     .status-banner-dismiss:hover { color:var(--text); background:rgba(255,255,255,.07) !important; }
     .status-banner-code {
@@ -696,7 +715,7 @@
     }
     .loop-step-btn {
       width:30px; height:100%; border:0; border-left:1px solid var(--border); border-radius:0;
-      background:rgba(255,255,255,.025); color:var(--muted); font-size:14px; font-weight:600;
+      background:rgba(255,255,255,.025); color:var(--muted); font-size:14px; font-weight:600; line-height:1;
       display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:none; padding:0;
       transition:background .12s ease, color .12s ease;
     }
@@ -707,7 +726,7 @@
       display:inline-flex; align-items:center; justify-content:center; width:15px; height:15px;
       border-radius:50%; border:1px solid var(--border); background:rgba(255,255,255,.04);
       color:var(--muted); font-size:10px; font-weight:700; line-height:1; cursor:help;
-      vertical-align:middle; margin-left:4px;
+      flex:none;
     }
     .loop-tip-dot:hover { border-color:var(--accent); color:var(--accent); }
     .loop-off-badge {
@@ -783,7 +802,7 @@
     }
     .loop-flow-step.active { border-color:rgba(140,219,202,.45); color:var(--accent); background:rgba(140,219,202,.1); }
     .loop-flow-step.warn { border-color:rgba(210,153,34,.5); color:#e3b341; background:rgba(210,153,34,.1); }
-    .loop-flow-arrow { color:var(--muted); font-size:11px; opacity:.7; user-select:none; }
+    .loop-flow-arrow { color:var(--muted); font-size:11px; line-height:1; opacity:.7; user-select:none; }
     .loop-preset-tags { display:flex; flex-wrap:nowrap; gap:4px; overflow:hidden; }
     .loop-preset-tag {
       font-size:10px; font-weight:600; padding:1px 5px; border-radius:5px; white-space:nowrap; flex:none;
@@ -915,8 +934,6 @@
       font-size:13px; font-weight:600; color:var(--text); background:rgba(255,255,255,.015);
     }
     .loop-details-card > summary::-webkit-details-marker { display:none; }
-    .loop-details-card > summary::after { content:'▸'; color:var(--muted); font-size:12px; transition:transform .15s ease; }
-    .loop-details-card[open] > summary::after { transform:rotate(90deg); }
     .loop-details-body {
       padding:12px 15px 14px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:12px;
     }
@@ -929,6 +946,7 @@
     @media (max-width: 580px) { .loop-grid { grid-template-columns:minmax(0,1fr); } }
     .loop-field-group { display:flex; flex-direction:column; gap:5px; min-width:0; }
     .loop-field-group label { margin:0; font-size:12.5px; font-weight:550; color:var(--text); display:block; }
+    .loop-field-group label:has(> .loop-tip-dot) { display:flex; align-items:center; gap:5px; }
     .loop-field-group label > input, .loop-field-group label > select, .loop-field-group label > textarea { margin-top:5px; }
     .loop-label-row { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:28px; }
     .loop-inline-toggle {
@@ -1000,7 +1018,8 @@
       background:var(--panel); color:var(--text); overflow-wrap:anywhere;
     }
     .loop-file-list li.loop-file-empty { border-style:dashed; color:var(--muted); background:transparent; }
-    .loop-file-list li button { min-height:22px; padding:0 6px; margin-left:5px; }
+    .loop-file-list li:has(> .icon-close) { display:flex; align-items:center; gap:5px; }
+    .loop-file-list li button { min-height:22px; padding:0 6px; }
     #loopPreview { display:flex; flex-direction:column; gap:8px; padding-top:8px; border-top:1px solid var(--border); }
     #loopPreview h4 { margin:4px 0 0; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
     #loopPreviewOpener {
@@ -1042,10 +1061,6 @@
     }
     #loopRunList > details > summary:hover { background:rgba(255,255,255,.04); }
     #loopRunList > details > summary::-webkit-details-marker { display:none; }
-    #loopRunList > details > summary::after {
-      content:'▾'; margin-left:auto; color:var(--muted); font-size:12px; transition:transform .15s ease; flex:none;
-    }
-    #loopRunList > details:not([open]) > summary::after { transform:rotate(-90deg); }
     .loop-run-title { color:var(--text); font-weight:600; white-space:nowrap; }
     .loop-run-sub { color:var(--muted); font-weight:450; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
     .loop-pill.running-dot::before {
@@ -1115,8 +1130,6 @@
     }
     .loop-run-markers > summary:hover { color:var(--text); }
     .loop-run-markers > summary::-webkit-details-marker { display:none; }
-    .loop-run-markers > summary::after { content:'▾'; margin-left:auto; font-size:11px; transition:transform .15s ease; }
-    .loop-run-markers:not([open]) > summary::after { transform:rotate(-90deg); }
     .loop-run-markers-body {
       padding:8px 11px 10px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:6px;
     }
@@ -1145,7 +1158,8 @@
       background:var(--panel); border:1px solid var(--border); border-radius:7px; color:var(--text); font:inherit;
     }
     .library-search:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
-    .library-import { display:grid; gap:10px; padding:2px 0 8px; }
+    .library-import { display:grid; gap:8px; min-height:0; overflow-y:auto; padding:2px 0 8px; }
+    .library-import label { margin:0; }
     .library-import p { margin:0; color:var(--muted); font-size:13px; }
     .library-links { display:flex; flex-wrap:wrap; gap:8px 14px; }
     .library-links a { color:var(--accent); }
@@ -1258,17 +1272,26 @@
     .thread-entry:hover, .thread-entry:focus-within { background:var(--panel); }
     .thread-entry.active { background:#20302f; border-color:#344b47; color:#d5f3ed; }
     .chat-sidebar .thread-row {
-      display:block; width:100%; margin:0; padding:8px 40px 8px 9px; background:transparent;
+      display:flex; align-items:center; gap:6px; width:100%; margin:0; padding:8px 40px 8px 9px; background:transparent;
       border:0; border-radius:7px; color:inherit; text-align:start; font-size:13px;
-      font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+      font-weight:500;
     }
     .chat-sidebar .thread-row:focus-visible { outline-offset:-2px; }
+    .thread-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .thread-activity {
-      display:inline-grid; place-items:center; width:12px; height:12px; margin-inline-end:6px;
-      vertical-align:-1px; border-radius:50%; font-size:9px; font-weight:700; color:var(--warn);
+      display:grid; place-items:center; flex:none; width:12px; height:12px;
+      border-radius:50%; font-size:9px; line-height:1; font-weight:700; color:var(--warn);
     }
-    .thread-activity.running { width:10px; height:10px; border:2px solid var(--accent); border-inline-end-color:transparent; }
+    .thread-activity.running {
+      box-sizing:border-box; border:2px solid var(--accent); border-inline-end-color:transparent;
+      animation:threadActivitySpin .8s linear infinite;
+    }
+    @keyframes threadActivitySpin { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion:reduce) {
+      .thread-activity.running { border-inline-end-color:var(--accent); animation:none; }
+    }
     .thread-activity.paused { color:var(--muted); }
+    .thread-activity.paused::before { content:''; width:6px; height:7px; border-inline:2px solid currentColor; }
     .thread-activity.failed, .thread-activity.interrupted { background:rgba(248,81,73,.16); color:#ff7b72; }
     #loopDialog[data-run-edit] [data-run-setup], #loopDialog:not([data-run-edit]) [data-run-edit-only] { display:none !important; }
     #loopDialog[data-run-edit] .loop-step-num { display:none; }
@@ -1276,7 +1299,11 @@
     .thread-entry .thread-actions-toggle {
       position:absolute; inset-inline-end:3px; top:50%; transform:translateY(-50%);
       width:30px; min-height:28px; padding:0; border:0; background:transparent;
-      color:var(--muted); font-size:19px; line-height:1; opacity:0; pointer-events:none;
+      display:grid; place-items:center; color:var(--muted); opacity:0; pointer-events:none;
+    }
+    .thread-actions-toggle::before {
+      content:''; width:3px; height:3px; border-radius:50%; background:currentColor;
+      box-shadow:-5px 0 currentColor, 5px 0 currentColor;
     }
     .thread-entry:is(:hover,:focus-within) .thread-actions-toggle,
     .thread-entry .thread-actions-toggle[aria-expanded=true] { opacity:1; pointer-events:auto; }
@@ -1302,8 +1329,14 @@
       user-select:none; transition:background .12s ease, color .12s ease;
     }
     .sidebar-bottom > details > summary::-webkit-details-marker { display:none; }
-    .sidebar-bottom > details > summary::after { content:'▾'; font-size:11px; transition:transform .15s ease; }
-    .sidebar-bottom > details:not([open]) > summary::after { transform:rotate(-90deg); }
+    :is(.loop-details-card, #loopRunList > details, .loop-run-markers, .sidebar-bottom > details) > summary::after {
+      content:''; width:7px; height:7px; flex:none; margin-inline-start:auto;
+      border-block-end:1.5px solid currentColor; border-inline-end:1.5px solid currentColor;
+      color:var(--muted); transform:rotate(-45deg); transition:transform .15s ease;
+    }
+    :is(.loop-details-card, #loopRunList > details, .loop-run-markers, .sidebar-bottom > details)[open] > summary::after {
+      transform:rotate(45deg);
+    }
     .sidebar-bottom > details > summary:hover { background:rgba(255,255,255,.04); color:var(--text); }
     .chat-main { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--bg); }
     .conversation-head { min-height:48px; display:flex; align-items:center; gap:10px; padding:8px 22px; border-bottom:1px solid var(--border); }
@@ -1328,8 +1361,8 @@
     .chat-feed .item-reasoning { align-self:flex-start; width:min(100%,760px); max-width:100%; }
     .chat-feed .item-reasoning .item-content-host { padding:3px 5px 5px; background:transparent; color:var(--muted); }
     .chat-feed .reasoning-summary { margin:0 0 8px 26px; font-size:11px; opacity:.8; }
-    .chat-feed .reasoning-step { min-height:30px; padding-bottom:7px; }
-    .chat-feed .reasoning-text { color:#aeb8c4; font-size:12px; }
+    .chat-feed .reasoning-step { min-height:30px; padding-bottom:7px; font-size:12px; }
+    .chat-feed .reasoning-text { color:#aeb8c4; }
     .chat-feed .reasoning-step.active .reasoning-text { color:#d7dee7; }
     .composer-wrap { flex:0 0 auto; padding:8px 22px max(16px,env(safe-area-inset-bottom)); background:var(--bg); }
     .turn-activity { width:min(800px,100%); margin:0 auto 8px; padding:2px 6px; color:var(--muted); font-size:12px; }
@@ -1429,7 +1462,7 @@
       .chat-sidebar.open + .sidebar-backdrop {
         display:block; position:absolute; inset:0; z-index:3; border:0; border-radius:0; background:#0008;
       }
-      .sidebar-toggle { display:block; min-width:34px; }
+      .sidebar-toggle { display:grid; place-items:center; min-width:34px; }
       .routing-control { flex:1 0 100%; width:auto; }
       .chat-feed { width:min(calc(100% - 26px),800px); padding-top:20px; }
       .chat-feed .item-user_message { max-width:92%; }
@@ -1454,12 +1487,12 @@
 <body>
 <div class="app">
   <header class="chat-header">
-    <button id="sidebarToggle" class="ghost sidebar-toggle" aria-label="Toggle chats" aria-controls="chatSidebar" aria-expanded="false">☰</button>
+    <button id="sidebarToggle" class="ghost sidebar-toggle" aria-label="Toggle chats" aria-controls="chatSidebar" aria-expanded="false"></button>
     <div class="chat-brand">ChatGPT Bridge</div>
     <div id="status" class="status"><span class="dot"></span><span id="statusText">Starting…</span></div>
     <div class="routing-control" title="Target ChatGPT tab">
       <select id="browserClientSelect" aria-label="ChatGPT tab"><option value="">Auto</option></select>
-      <button id="refreshClientsBtn" type="button" class="ghost" title="Refresh ChatGPT tabs">↻</button>
+      <button id="refreshClientsBtn" type="button" class="ghost icon-refresh" aria-label="Refresh ChatGPT tabs" title="Refresh ChatGPT tabs">↻</button>
       <button id="openTabBtn" type="button" class="ghost" aria-label="Open a new ChatGPT tab" title="Open a new ChatGPT tab" disabled>+ Tab</button>
     </div>
   </header>
@@ -1474,7 +1507,7 @@
       <div class="sidebar-top">
         <button id="newThreadBtn" class="primary" disabled>New chat</button>
         <button id="attachThreadBtn" class="ghost" disabled>Connect chat</button>
-        <button id="reloadThreadsBtn" class="ghost" disabled title="Reload chats">↻</button>
+        <button id="reloadThreadsBtn" class="ghost icon-refresh" disabled aria-label="Reload chats" title="Reload chats">↻</button>
       </div>
       <div id="threadList" class="thread-list"><div class="empty">Connecting…</div></div>
  
@@ -1867,6 +1900,13 @@
               </div>
               <ul id="loopRunAttachmentList" class="loop-file-list"></ul>
               <p id="loopProjectAttachment" class="loop-field-help" hidden>The current project package will be resolved when the first turn starts.</p>
+              <label class="loop-check-row">
+                <input id="loopVerifyFiles" type="checkbox">
+                <span>
+                  <span class="loop-check-title">Verify files before starting</span>
+                  <span class="loop-check-desc">Run an extra check of local file contents before launching this Loop.</span>
+                </span>
+              </label>
             </div>
           </section>
 
@@ -2255,7 +2295,12 @@
     <div id="libraryList" class="library-list" role="group" aria-label="Available attachments"></div>
     <div id="libraryEmpty" class="loop-empty" hidden></div>
     <div id="libraryImport" class="library-import" hidden>
-      <p>Find and download the file in ChatGPT, then import it here. Imported files are saved in Cached files for later use.</p>
+      <label for="libraryReference">ChatGPT file reference</label>
+      <input id="libraryReference" type="text" placeholder="Paste a ChatGPT @file mention or its link" maxlength="2048" autocomplete="off" spellcheck="false">
+      <label for="libraryReferenceName">File name</label>
+      <input id="libraryReferenceName" type="text" placeholder="File name" maxlength="180" autocomplete="off">
+      <button id="libraryReferenceButton" type="button" class="ghost">Use reference</button>
+      <p>You can also find and download a file in ChatGPT, then import a copy into Cached files.</p>
       <div class="library-links">
         <a href="https://chatgpt.com/library" target="_blank" rel="noopener noreferrer">Open Library ↗</a>
         <a href="https://chatgpt.com/space" target="_blank" rel="noopener noreferrer">Open Space ↗</a>
@@ -2526,11 +2571,10 @@ import katex from './vendor/katex.mjs';
       actions.append(detailsBtn);
       if (currentLoop.status !== 'running') {
         const dismiss = document.createElement('button');
-        dismiss.className = 'ghost status-banner-dismiss';
+        dismiss.className = 'ghost status-banner-dismiss icon-close';
         dismiss.type = 'button';
         dismiss.title = 'Dismiss banner';
         dismiss.setAttribute('aria-label', 'Dismiss Loop status');
-        dismiss.textContent = '×';
         dismiss.addEventListener('click', () => { dismissedLoopKey = loopKey; notice.replaceChildren(); delete notice.dataset.tone; });
         actions.append(dismiss);
       }
@@ -3201,12 +3245,18 @@ import katex from './vendor/katex.mjs';
     return '';
   }
 
+  let browserTitleSignature = '';
   function renderBrowserClients(data) {
     const select = $('browserClientSelect');
     const previous = browserTabByThread.get(currentThreadId);
     const previousBranchChangeSource = branchChangeSource();
     const clients = usableBrowserClients(data?.clients);
     browserClients = clients;
+    const titleSignature = JSON.stringify(clients.map(client => [clientSessionId(client), client.title, client.session?.title]).sort());
+    if (browserTitleSignature !== titleSignature) {
+      browserTitleSignature = titleSignature;
+      debounceLoadThreads();
+    }
 
     select.replaceChildren();
     const auto = document.createElement('option');
@@ -3694,17 +3744,19 @@ import katex from './vendor/katex.mjs';
         indicator.className = `thread-activity ${thread.activity}`;
         indicator.title = activityLabel;
         indicator.setAttribute('aria-hidden', 'true');
-        if (thread.activity !== 'running') indicator.textContent = thread.activity === 'paused' ? 'Ⅱ' : '!';
+        if (thread.activity !== 'running' && thread.activity !== 'paused') indicator.textContent = '!';
         row.appendChild(indicator);
         row.setAttribute('aria-label', `${title}, ${activityLabel}`);
       }
-      row.append(title);
+      const label = document.createElement('span');
+      label.className = 'thread-label';
+      label.textContent = title;
+      row.append(label);
       if (active) row.setAttribute('aria-current', 'true');
       row.addEventListener('click', () => void selectConversation(thread, threads));
       const actions = document.createElement('button');
       actions.type = 'button';
       actions.className = 'ghost thread-actions-toggle';
-      actions.textContent = '⋯';
       actions.setAttribute('aria-label', `Actions for ${title}`);
       actions.setAttribute('aria-controls', threadActions.id);
       actions.setAttribute('aria-expanded', 'false');
@@ -4074,7 +4126,7 @@ import katex from './vendor/katex.mjs';
       text.title = file.name;
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.textContent = '×';
+      remove.className = 'icon-close';
       remove.title = 'Remove from this turn';
       remove.setAttribute('aria-label', `Remove ${file.name}`);
       remove.disabled = submittingTurn;
@@ -4182,6 +4234,11 @@ import katex from './vendor/katex.mjs';
         params.rules = loop.rules;
         if (loop.scenarioId) params.scenarioId = loop.scenarioId;
         if (loop.workflowFiles) params.workflowAttachments = loop.workflowFiles.map(file => file.id);
+        if (loop.rules.verifyAttachmentsBeforeStart) {
+          toast('Verifying Loop files…');
+          await rpc('loop/files/preflight', { scenarioId: params.scenarioId, attachments: params.attachments,
+            workflowAttachments: params.workflowAttachments });
+        }
       }
       const method = loop ? 'loop/start' : 'turn/start';
       const signature = JSON.stringify([method, params]);
@@ -4776,8 +4833,12 @@ import katex from './vendor/katex.mjs';
     const row = document.createElement('div');
     row.className = 'reasoning-step';
 
+    const marker = document.createElement('div');
+    marker.className = 'reasoning-marker';
+    marker.setAttribute('aria-hidden', 'true');
     const dot = document.createElement('div');
     dot.className = 'reasoning-dot';
+    marker.append(dot);
 
     const body = document.createElement('div');
     body.className = 'reasoning-body';
@@ -4789,7 +4850,7 @@ import katex from './vendor/katex.mjs';
     meta.className = 'reasoning-meta';
 
     body.append(text, meta);
-    row.append(dot, body);
+    row.append(marker, body);
 
     row._dot = dot;
     row._text = text;

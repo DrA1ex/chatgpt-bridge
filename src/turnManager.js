@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { VisibleProgressTracker } from './visibleProgressTracker.js';
 import { TurnQueueCoordinator } from './turn/turnQueueCoordinator.js';
 import { loopCompletesTask } from './turn/promptLoopRules.js';
-import { completionStatusForResult, createAdoptedRecoveryTurn, resolveExpectedOutput } from './turn/turnManagerRecoverySupport.js';
+import { bindSubmittedChat, completionStatusForResult, createAdoptedRecoveryTurn, resolveExpectedOutput } from './turn/turnManagerRecoverySupport.js';
 import { recoverTurnFromLatestResponse, recoverUntrackedTextTurns, resumeActiveTurn } from './turn/turnRecoveryService.js';
 import {
   clean,
@@ -18,7 +18,6 @@ import {
   textFromInput,
   TurnItemWrites,
 } from './turn/turnManagerSupport.js';
-
 export class TurnManager extends EventEmitter {
   constructor({ bridge, metadataStore, resultResolver, eventBus, projectService = null }) {
     super();
@@ -364,7 +363,11 @@ export class TurnManager extends EventEmitter {
         captureDomTimeline: Boolean(req.captureDomTimeline || req.metadata?.captureDomTimeline),
         ...(loopMarker || runtimeOptions.loopBinding ? { loopTarget: req.sessionId ? 'existing' : runtimeOptions.loopBinding?.launchToken ? 'empty' : 'new' } : {}),
       }, {
-        onEvent: (event) => this.#record(turnId, event.type || 'chat/event', event),
+        onEvent: event => {
+          writes.track(bindSubmittedChat(this.metadataStore, turn.threadId, newSession ? '' : req.sessionId, event,
+            thread => this.#notify('thread/updated', { thread: publicThread(thread) })));
+          return this.#record(turnId, event.type || 'chat/event', event);
+        },
         onThinkingUpdate: (text, payload) => writes.track(reasoningTracker.updateThinking(text, payload)),
         onProgressUpdate: (_text, payload) => writes.track(reasoningTracker.updateItems(payload?.items || payload?.progressItems || [], payload)),
         onAnswerUpdate: (text) => writes.track(answerWriter.update(text)),

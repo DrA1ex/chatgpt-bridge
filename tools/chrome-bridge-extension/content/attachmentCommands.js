@@ -10,6 +10,7 @@
       delay,
       diagnostic,
       emitChatEvent,
+      findComposer,
       findComposerRoot,
       isUsableButton,
       isVisible,
@@ -63,7 +64,7 @@ async function attachmentToFile(attachment) {
   } else if (attachment.content) {
     file = new File([String(attachment.content)], name, { type: mime || 'text/plain' });
   } else if (attachment.url) {
-    const blob = await fetchAttachmentBlob(attachment.url, mime);
+    const blob = await fetchAttachmentBlob(attachment.url, mime, attachment.size);
     file = new File([blob], name, { type: blob.type || mime });
   } else {
     throw new Error(`Attachment has no content: ${name}`);
@@ -83,35 +84,44 @@ function base64ToUint8Array(base64) {
   return bytes;
 }
 
-async function fetchAttachmentBlob(url, fallbackMime = 'application/octet-stream') {
+async function fetchAttachmentBlob(url, mime, size) {
+  // The background serializes binary bodies as number arrays. Keep each
+  // response well below Chrome's runtime message limit.
+  const chunkSize = 4 * 1024 * 1024;
+  if (Number.isSafeInteger(size) && size > chunkSize && /\/extension\/files\/[^/]+\/download$/.test(new URL(url, location.href).pathname)) {
+    const chunks = [];
+    for (let start = 0; start < size; start += chunkSize) {
+      const end = Math.min(start + chunkSize, size) - 1;
+      const data = await fetchAttachmentThroughExtension(url, { Range: `bytes=${start}-${end}` }, 206);
+      if (data.byteLength !== end - start + 1) throw new Error('Bridge returned an incomplete attachment chunk');
+      chunks.push(data);
+    }
+    return new Blob(chunks, { type: mime });
+  }
   try {
     const response = await fetch(url, { credentials: 'include' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.blob();
   } catch (err) {
     if (typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch attachment URL: ${err.message || err}`);
-    return await new Promise((resolve, reject) => {
-      EXTENSION_API.httpRequest({
-        method: 'GET',
-        url,
-        responseType: 'blob',
-        anonymous: false,
-        onload(response) {
-          if (response.status < 200 || response.status >= 300) {
-            reject(new Error(`Could not fetch attachment URL through extension HTTP transport: HTTP ${response.status}`));
-            return;
-          }
-          const blob = response.response instanceof Blob ? response.response : new Blob([response.response], { type: fallbackMime });
-          resolve(blob);
-        },
-        onerror(response) {
-          const detail = String(response?.error || '').trim();
-          reject(new Error(`Could not fetch attachment URL through extension HTTP transport${detail ? `: ${detail}` : ''}`));
-        },
-        ontimeout() { reject(new Error('Timed out fetching attachment URL')); },
-      });
-    });
+    return new Blob([await fetchAttachmentThroughExtension(url)], { type: mime });
   }
+}
+
+function fetchAttachmentThroughExtension(url, headers, expectedStatus = 200) {
+  return new Promise((resolve, reject) => {
+    EXTENSION_API.httpRequest({
+      method: 'GET', url, headers, responseType: 'arraybuffer', anonymous: false,
+      onload({ status, response }) {
+        if (status !== expectedStatus || !(response instanceof ArrayBuffer)) {
+          return reject(new Error(`Could not fetch attachment bytes through the extension (HTTP ${status})`));
+        }
+        resolve(response);
+      },
+      onerror(response) { reject(new Error(`Could not fetch attachment bytes through the extension: ${response?.error || 'request failed'}`)); },
+      ontimeout() { reject(new Error('Timed out fetching attachment bytes')); },
+    });
+  });
 }
 
 async function waitForFileInput(request, timeoutMs = 10_000) {
@@ -199,7 +209,18 @@ function readAttachmentUploadState(names) {
   const root = findComposerRoot();
   const known = Boolean(root && root !== document.body);
   if (!known) return { known, ready: false, visibleNames: [], busy: false, error: '' };
-  const text = visibleText(root);
+  const composer = findComposer?.();
+  const textParts = [];
+  if (composer && root.contains(composer)) {
+    for (let node = composer; node !== root; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling !== node && isVisible(sibling)) textParts.push(visibleText(sibling));
+      }
+    }
+  } else {
+    textParts.push(visibleText(root));
+  }
+  const text = textParts.join('\n');
   const visibleNames = names.filter((name) => text.includes(name));
   const error = text.match(/(upload failed|failed to upload|could not upload|unsupported file|file too large|ошибка загрузки|не удалось загрузить|файл слишком большой)/i)?.[0] || '';
   const busy = isAttachmentUploadBusy(root);

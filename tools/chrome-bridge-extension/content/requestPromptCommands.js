@@ -39,6 +39,7 @@
       waitForDocumentReady,
       waitForSubmittedUserTurnAnchor,
       readSubmittedUserTurnError,
+      readAttachmentUploadState,
     } = deps;
     const support = deps.requestCommandSupport || {};
     const { settleEffectCommandWithoutExecution } = support;
@@ -63,6 +64,7 @@
       const options = payload.options || {};
       const requireLoopTarget = () => PROMPT_ADMISSION.requireLoopTarget(options, getCurrentSession());
       const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+      const uploads = attachments.filter(item => !item.libraryReference);
       if (!requestId) {
         diagnostic('prompt.execution.invalid_identity', { commandId, requestId, reason: 'request_id_missing' });
         return;
@@ -194,7 +196,7 @@
           setRequestPhase(request, 'attachments_uploading', { attachmentCount: attachments.length });
           await runObservedRequestEffect(request, currentStepKind, async () => {
             if (options.loopTarget) requireLoopTarget();
-            await attachFiles(attachments, request);
+            if (uploads.length) await attachFiles(uploads, request);
           }, { effect: currentStep, evidence: {
             attachmentCount: attachments.length,
             attachments: attachments.map((item) => ({
@@ -211,7 +213,6 @@
         if (currentStepKind !== 'prompt.submit') {
           throw Object.assign(new Error(`Unsupported prompt execution step: ${currentStepKind}`), { code: 'REQUEST_EXECUTION_PLAN_INVALID' });
         }
-
         request.update('request.anchor_updated', {
           baselineAssistantCount: getAssistantNodes().length,
           baselineTurnKeys: new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean)),
@@ -221,13 +222,15 @@
         });
         startDomMonitor(request);
         emitChatEvent(request, 'session.snapshot', { session: getCurrentSession() });
-
+        const libraryReferences = attachments.filter(item => item.libraryReference)
+          .map(item => globalThis.ChatGptLibraryFileMentions.parse(item));
+        const submittedText = [message, ...libraryReferences.map(file => file.name)].join('\n');
         const submissionTurns = getTurnNodes();
         const submissionBaseline = new Set(submissionTurns.map((turn, index) => turnKey(turn, index)).filter(Boolean));
         request.update('request.anchor_updated', {
           pendingSubmittedTurnBaseline: submissionBaseline,
           pendingSubmittedTurnKind: 'prompt',
-          pendingSubmittedTurnExpectedText: message,
+          pendingSubmittedTurnExpectedText: submittedText,
           turnCaptureArmed: true,
           promptSubmissionStartedAt: Date.now(),
         });
@@ -240,11 +243,20 @@
           turnCount: submissionTurns.length,
           baselineCount: submissionBaseline.size,
         });
-
         await runObservedRequestEffect(request, currentStepKind, async () => {
           if (options.loopTarget) requireLoopTarget();
-          await enterPrompt(message, request, { kind: 'prompt',
-            ...(options.loopTarget ? { onSubmissionBoundary: requireLoopTarget } : {}) });
+          const confirmAttachments = () => {
+            if (options.loopTarget) requireLoopTarget();
+            const names = uploads.map(item => String(item.name || item.filename || item.id || 'attachment'));
+            if (names.length && !readAttachmentUploadState(names).ready) {
+              throw Object.assign(new Error('ChatGPT no longer shows all requested attachments. The prompt was not sent.'), {
+                code: 'ATTACHMENTS_MISSING_BEFORE_SUBMIT', provenNotExecuted: true,
+                cancellationEvidence: { source: 'composer', reason: 'attachments_missing_before_submit' },
+              });
+            }
+          };
+          await enterPrompt(message, request, { kind: 'prompt', libraryReferences, submittedText,
+            onSubmissionBoundary: options.loopTarget || attachments.length ? confirmAttachments : undefined });
           request.update('request.anchor_updated', { sentAt: Date.now() });
           setRequestPhase(request, 'prompt_submitted', { meaningful: true });
           const submittedUserTurn = await waitForSubmittedUserTurnAnchor(request, submissionBaseline, { kind: 'prompt', replace: false, timeoutMs: 5_000 });
@@ -252,6 +264,7 @@
           const submittedUserTurnKey = PROMPT_ADMISSION.requireNewUserTurnAnchor({ anchor: submittedUserTurn, baseline: submissionBaseline, request, setRequestPhase });
           return {
             submittedUserTurnKey,
+            session: getCurrentSession(),
             submittedUserTurnIndex: Number.isInteger(request.submittedUserTurnIndex) ? request.submittedUserTurnIndex : -1,
             retryAttempt: Math.max(0, Number(responseRetry?.attempt) || 0),
             previousResponseEpoch: Math.max(0, Number(responseRetry?.previousResponseEpoch) || 0),

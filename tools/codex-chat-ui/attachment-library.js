@@ -1,4 +1,4 @@
-const sources = { bridge: 'Bridge upload', project: 'Project', history: 'Earlier message', cached_chat: 'Cached chat attachment' };
+const sources = { bridge: 'Bridge upload', project: 'Project', history: 'Earlier message', cached_chat: 'Cached chat attachment', workflow: 'Workflow file', reference: 'ChatGPT reference' };
 const descriptions = {
   cached: 'Files stored in Bridge, including attachments from previously used chats.',
   chat: 'Earlier uploads from the selected ChatGPT conversation.',
@@ -80,7 +80,7 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
     meta.className = 'library-item-meta';
     for (const [text, className] of [
       [file.chatTitle || sources[file.source] || 'Library', 'loop-pill'],
-      [file.size != null ? formatBytes(file.size) : '', ''],
+      [file.size != null && !file.libraryReference ? formatBytes(file.size) : '', ''],
       [file.cached && file.view !== 'cached' ? 'Cached' : '', 'loop-pill good'],
       [file.attached ? 'Attached' : '', 'loop-pill active'],
     ]) {
@@ -190,6 +190,8 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
       results: new Map(), selected: new Map(), loadId: 0 };
     $('libraryTitle').textContent = title;
     search.value = '';
+    $('libraryReference').value = '';
+    $('libraryReferenceName').value = '';
     dialog.showModal();
     void load(request);
     search.focus();
@@ -227,6 +229,25 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
     });
   });
   const input = $('libraryImportInput');
+  const referenceInput = $('libraryReference');
+  const referenceName = $('libraryReferenceName');
+  referenceInput.addEventListener('paste', event => {
+    const html = event.clipboardData?.getData('text/html');
+    if (!html) return;
+    const template = referenceInput.ownerDocument.createElement('template');
+    template.innerHTML = html;
+    const file = template.content.querySelector('[data-prompt-link-href^="chatgpt-library-file://"], a[href^="chatgpt-library-file://"]');
+    if (!file) return;
+    event.preventDefault();
+    referenceInput.value = file.getAttribute('data-prompt-link-href') || file.getAttribute('href');
+    referenceName.value = file.getAttribute('data-prompt-link-label') || file.textContent.trim();
+  });
+  $('libraryReferenceButton').addEventListener('click', () => {
+    const name = referenceName.value.trim();
+    const href = referenceInput.value.trim();
+    if (!name || !href) { setStatus('Enter the ChatGPT Library file reference and name.', true); return; }
+    void attach(request, [['reference', { name }]], async () => (await rpc('file/library/reference', { href, name })).file);
+  });
   $('libraryImportButton').addEventListener('click', () => input.click());
   input.addEventListener('change', () => {
     const entries = [...input.files].map((file, index) => [index, file]);

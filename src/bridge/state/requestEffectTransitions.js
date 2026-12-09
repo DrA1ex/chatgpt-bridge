@@ -71,7 +71,7 @@ export function reduceRequestEffectTransition(state, event) {
         if (data.code === 'LOOP_SOURCE_CHANGED') {
           return terminalResult(nextState, RequestTerminalCode.CONVERSATION_CHANGED, data.message, data, event);
         }
-        if (data.effectType === 'prompt.submit' && data.code === 'COMPOSER_TEXT_CHANGED') {
+        if (data.effectType === 'prompt.submit' && ['COMPOSER_TEXT_CHANGED', 'ATTACHMENTS_MISSING_BEFORE_SUBMIT'].includes(data.code)) {
           return terminalResult(nextState, RequestTerminalCode.EFFECT_FAILED, data.message, data, event);
         }
       }
@@ -206,6 +206,10 @@ export function reduceRequestEffectTransition(state, event) {
         return { state: appendDiagnostics(state, diagnostics), effects: [], deadlines: [], diagnostics, accepted: false };
       }
       const outcome = String(data.outcome || 'uncertain');
+      if (data.effectType === 'attachments.upload' && outcome === 'succeeded' && data.reason === 'no_attachments_requested') {
+        return terminalResult(state, RequestTerminalCode.EFFECT_FAILED,
+          String(slot.lastResult?.data?.message || 'Could not confirm the requested attachments'), data, event);
+      }
       if (outcome === 'succeeded') {
         if (String(data.effectType || '') === 'prompt.cancel') {
           const reconciledState = withEffectSlot(state, 'browser', {

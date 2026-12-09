@@ -170,18 +170,18 @@
           }
         }
       } else if (effectType === 'attachments.upload') {
-        const expectedAttachments = Array.isArray(expected.attachments) ? expected.attachments : [];
+        const plannedAttachments = Array.isArray(preconditions.attachments) ? preconditions.attachments : null;
+        const expectedAttachments = plannedAttachments || (Array.isArray(expected.attachments) ? expected.attachments : []);
         const expectedNames = expectedAttachments.map((item) => String(item?.name || '')).filter(Boolean);
-        const expectedCount = Math.max(expectedNames.length, Number(expected.attachmentCount || preconditions.attachmentCount) || 0);
+        const expectedCount = plannedAttachments?.length
+          ?? Math.max(expectedNames.length, Number(expected.attachmentCount || preconditions.attachmentCount) || 0);
         const upload = readAttachmentUploadState(expectedNames);
         const visibleCount = composerAttachmentCount();
         Object.assign(evidence, { expectedAttachmentCount: expectedCount, expectedNames, visibleAttachmentCount: visibleCount,
           visibleNames: upload.visibleNames, uploadBusy: upload.busy, uploadError: upload.error });
-        if (!expectedCount) {
-          outcome = 'succeeded'; reason = 'no_attachments_requested';
-        } else if (upload.ready && expectedNames.length === expectedCount) {
+        if (expectedCount > 0 && upload.ready && expectedNames.length === expectedCount) {
           outcome = 'succeeded'; reason = 'expected_attachments_ready_in_composer';
-        } else if (upload.known && !upload.busy && !upload.error && phaseRank(request.phase) < 5 && visibleCount === 0) {
+        } else if (expectedCount > 0 && upload.known && !upload.busy && !upload.error && phaseRank(request.phase) < 5 && visibleCount === 0) {
           outcome = 'not_started'; reason = 'attachment_stage_not_reached';
         } else reason = 'attachment_identity_does_not_prove_effect';
       } else if (effectType === 'prompt.submit' || effectType === 'prompt.steer') {

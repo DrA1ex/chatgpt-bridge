@@ -58,6 +58,7 @@ export function normalizeLoopRules(value, legacyMaxIterations) {
     maxErrors: integer(policy.maxErrors, 1, 1, 10, 'Consecutive error limit'),
     maxNoProgress: integer(policy.maxNoProgress, value == null ? 0 : 5, 0, 500, 'No-progress limit'),
     maxMinutes: integer(policy.maxMinutes, value == null ? 0 : 60, 0, 1440, 'Run time limit in minutes'),
+    verifyAttachmentsBeforeStart: policy.verifyAttachmentsBeforeStart === true,
     contextLimitAction,
     rollover: {
       maxTurnsPerChat: integer(policy.rollover?.maxTurnsPerChat, 0, 0, 500, 'Turns per chat'),

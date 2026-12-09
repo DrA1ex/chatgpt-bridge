@@ -110,6 +110,7 @@ function formatBytes(bytes) {
 }
 
 function fileDescription(file) {
+  if (file.libraryReference) return `${file.name} · ChatGPT reference`;
   return [file.name, file.size == null ? '' : `${file.size.toLocaleString()} bytes`, file.sha256 ? `SHA-256 ${file.sha256}` : '']
     .filter(Boolean).join(' · ');
 }
@@ -242,6 +243,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       maxErrors: $('loopMaxErrors').valueAsNumber,
       maxNoProgress: $('loopNoProgressOff').checked ? 0 : $('loopNoProgress').valueAsNumber,
       maxMinutes: $('loopMaxMinutesUnlimited').checked ? 0 : $('loopMaxMinutes').valueAsNumber,
+      verifyAttachmentsBeforeStart: $('loopVerifyFiles').checked,
       contextLimitAction,
       rollover: {
         maxTurnsPerChat, max: rolloverMax, unlimited: rolloverLimit.mode === 'unlimited',
@@ -432,6 +434,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopMaxMinutesUnlimited').checked = minutesUnlimited;
     $('loopMaxMinutes').value = minutesUnlimited ? 60 : (source.maxMinutes ?? 60);
     $('loopMaxErrors').value = source.maxErrors ?? 1;
+    $('loopVerifyFiles').checked = source.verifyAttachmentsBeforeStart === true;
     const noProgressOff = !source.maxNoProgress;
     $('loopNoProgressOff').checked = noProgressOff;
     $('loopNoProgress').value = noProgressOff ? 5 : source.maxNoProgress;
@@ -461,14 +464,15 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const { uploaded, pending, project } = getContext();
     for (const id of ['loopAttachmentList', 'loopManageAttachmentList']) {
       const host = $(id);
-      listFiles(host, workflowFiles.map(({ name, size }) => ({ name, size })), 'No workflow files');
+      listFiles(host, workflowFiles.map(({ name, size, libraryReference }) => ({ name, size, libraryReference })), 'No workflow files');
       workflowFiles.forEach((file, index) => {
-        const remove = button('×', () => {
+        const remove = button('', () => {
           workflowFiles = workflowFiles.filter(item => item.id !== file.id);
           renderAttachments();
           (host.children[index]?.querySelector('button') || host.querySelector('button')
             || $(id === 'loopAttachmentList' ? 'loopLibrary' : 'loopManageFiles')).focus();
         });
+        remove.classList.add('icon-close');
         remove.setAttribute('aria-label', `Remove ${file.name} from workflow`);
         host.children[index].append(remove);
       });
@@ -688,9 +692,10 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       if (turn != null) main.append(element('span', `Turn ${turn}`, 'loop-pill'));
       const title = Object.assign(element('span', file.name || 'Unnamed file', 'loop-run-row-title'), { title: file.name || '' });
       main.append(title);
-      if (file.size != null) meta.append(element('span', formatBytes(file.size)));
-      if (file.sha256) meta.append(Object.assign(element('span', `sha256:${file.sha256.slice(0, 8)}…`, 'loop-run-hash'), { title: `SHA-256: ${file.sha256}` }));
-      if (turn != null && file.id) meta.append(Object.assign(element('a', 'Download', 'loop-run-link'), { href: `/attachment/${encodeURIComponent(file.id)}`, download: file.name }));
+      if (file.libraryReference) meta.append(element('span', 'ChatGPT reference'));
+      else if (file.size != null) meta.append(element('span', formatBytes(file.size)));
+      if (file.sha256 && !file.libraryReference) meta.append(Object.assign(element('span', `sha256:${file.sha256.slice(0, 8)}…`, 'loop-run-hash'), { title: `SHA-256: ${file.sha256}` }));
+      if (turn != null && file.id && !file.libraryReference) meta.append(Object.assign(element('a', 'Download', 'loop-run-link'), { href: `/attachment/${encodeURIComponent(file.id)}`, download: file.name }));
       row.append(main, meta);
       return row;
     };

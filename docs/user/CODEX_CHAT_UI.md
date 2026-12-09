@@ -75,6 +75,8 @@ Use **View versions** below the original prompt to compare earlier edits or rege
 
 Workflow files and composer files are both sent on the first turn and carried across rollover chats in the same run. Composer files clear after the run starts and are never saved with the workflow.
 
+When you save a workflow, Bridge keeps a verified local copy of each uploaded file selected under **Workflow files**, and keeps ChatGPT Library references by ID. Reopening the workflow restores those selections. Turn on **Verify files before starting** for a separate local preflight check. It is off by default. Bridge still stops if a required cached file cannot be read or if ChatGPT does not show all requested attachments and Library mentions before sending.
+
 The 50-turn default includes the first turn. New configurations allow one consecutive error, five completed turns without verified progress, and 60 minutes. The turn ceiling can be set from 1 to 500. Set either progress or time to zero to disable that limit. A continuation uses the same verified conversation until a configured rollover.
 
 Bridge appends an exact completion marker and optional custom markers to the model instructions. The built-in marker must appear as the final standalone line in a completed answer. Custom markers must appear on standalone unformatted lines outside fenced code. When multiple custom rules match, the first configured rule wins. Actions can continue, mark the task complete, report a blocker, save a checkpoint, or request a fresh chat. Bridge records the decision and the affected chat in **History**.
@@ -103,7 +105,7 @@ The attachment picker opens on **Cached files**. Search by file or chat name to 
 
 Select **Current chat** for eligible earlier uploads in the connected ChatGPT tab. A fresh composer can list these uploads without importing the conversation. Keep the source conversation open while selecting an uncached file so Bridge can verify and save it.
 
-Select **ChatGPT Library** to open the account's Library or Space in a separate tab. Find and download a file there, then choose **Import downloaded files** to attach it to the Loop. The imported file is also available in **Cached files** for reuse.
+In **ChatGPT Library**, paste a ChatGPT `@` file mention or enter its `chatgpt-library-file://` link and file name, then choose **Use reference**. Bridge adds the native mention to the message without transferring the file bytes. You can also open Library or Space, download a file, and choose **Import downloaded files** to keep a local copy. References and imported copies are both selectable later under **Cached files**.
 
 Open **Details**, then choose **Edit run** in the **Run history** header to change the total turn limit, completed turns per chat, or maximum new chats for a running Loop. You can add an instruction for the next new turn or all remaining turns, including a rollover opener. Each saved edit records the earliest turn it can affect. Bridge applies the new limits before another turn, keeps the accumulated counts, and resends an identical message when a technical retry is required. The current turn can still finish the task.
 

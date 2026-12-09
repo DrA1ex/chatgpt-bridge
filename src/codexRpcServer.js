@@ -11,6 +11,7 @@ import { canResolveUnsent } from './turn/conversationHistoryView.js';
 import { publicThread } from './turn/turnManagerSupport.js';
 import { AsyncMutex } from './mutex.js';
 import { isConcreteChatSessionId } from './browserLaunch.js';
+import { sessionIdFromClient } from './bridge/clientSelection.js';
 
 function getClientIp(req) { return req.socket?.remoteAddress || ''; }
 function isLocalAddress(address) { return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) || address.endsWith(':127.0.0.1'); }
@@ -30,6 +31,12 @@ const CHAT_REFRESH_NOTIFICATIONS = new Set([
   'turn/queued', 'turn/started', 'turn/completed', 'turn/completed_without_artifact',
   'turn/failed', 'turn/interrupted', 'turn/cancelled',
 ]);
+const DEFAULT_CHAT_TITLES = /^(?:chatgpt(?: bridge thread)?|new (?:chat|thread)|untitled|untitled chat|новый чат)$/i;
+
+function followsChatGPTTitle(thread) {
+  const source = thread.metadata?.chatTitleSource;
+  return !thread.archived && (source === 'chatgpt' || (!source && DEFAULT_CHAT_TITLES.test(thread.title)));
+}
 
 function chatNotification(method, params) {
   if (method === 'item/agentMessage/delta') {
@@ -394,8 +401,27 @@ export class CodexRpcServer extends EventEmitter {
   }
 
   async #threadList(params) {
-    const threads = await this.turnManager.listThreads(params);
+    let threads = await this.turnManager.listThreads(params);
     if (!params.includeActivity) return { threads };
+    const titles = new Map();
+    for (const client of this.bridge?.health?.()?.clients || []) {
+      const sessionId = sessionIdFromClient(client);
+      if (!client.ready || client.quarantined || client.compatible === false
+        || client.compatibility?.compatible === false || !isConcreteChatSessionId(sessionId)) continue;
+      const title = [client.title, client.session?.title].map(value => String(value || '').trim())
+        .find(value => value && value !== sessionId && !DEFAULT_CHAT_TITLES.test(value) && !/[\r\n]/.test(value));
+      if (!title) continue;
+      titles.set(sessionId, !titles.has(sessionId) || titles.get(sessionId) === title ? title : '');
+    }
+    threads = await Promise.all(threads.map(async thread => {
+      const title = titles.get(thread.sessionId);
+      if (!title || title === thread.title || !followsChatGPTTitle(thread)) return thread;
+      const updated = await this.metadataStore.updateThread(thread.id, { title }, {
+        when: current => current.sessionId === thread.sessionId && followsChatGPTTitle(current) && current.title !== title,
+        metadataPatch: { chatTitleSource: 'chatgpt' },
+      });
+      return publicThread(updated) || thread;
+    }));
     const turns = await this.metadataStore.listThreadActivity(threads.map(thread => thread.id));
     const loops = this.promptLoops.activity();
     const latest = new Map(), active = new Set();
@@ -438,7 +464,7 @@ export class CodexRpcServer extends EventEmitter {
     if (!name || name.length > 160 || /[\r\n]/.test(name)) {
       throw new Error('Enter a single-line chat name of up to 160 characters.');
     }
-    const thread = publicThread(await this.metadataStore.updateThread(threadId, { title: name }));
+    const thread = publicThread(await this.metadataStore.updateThread(threadId, { title: name }, { metadataPatch: { chatTitleSource: 'local' } }));
     if (!thread) throw new Error(`Thread not found: ${threadId}`);
     this.broadcast('thread/updated', { thread });
     return { thread };

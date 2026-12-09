@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ArtifactRegistry, publishArtifactSettlement } from './bridge/artifacts/artifactRegistry.js';
-import { withAttachmentIntegrity } from './bridge/attachmentTransport.js';
+import { CHATGPT_LIBRARY_REFERENCE, readLibraryFileReference, withAttachmentIntegrity } from './bridge/attachmentTransport.js';
 import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
 import { makeRequestId } from './protocol.js';
@@ -578,6 +578,10 @@ export class BrowserBridge {
   async #readAttachmentForTransport(fileId) {
     const record = await this.#fileStore.get(fileId);
     if (!record) throw new Error(`File not found: ${fileId}`);
+    if (record.source?.type === CHATGPT_LIBRARY_REFERENCE) {
+      const { href } = readLibraryFileReference(record.source.href);
+      return { id: record.id, name: record.name, mime: record.mime, libraryReference: href };
+    }
     if (config.attachmentTransport === 'base64') return await this.#fileStore.readForTransport(fileId);
     const url = new URL(`/extension/files/${encodeURIComponent(fileId)}/download`, this.#runtimeOptions.publicBaseUrl);
     return { id: record.id, name: record.name,
