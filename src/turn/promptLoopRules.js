@@ -162,6 +162,7 @@ export function evaluateLoopAdmission({ policy, iteration, noProgress, rollovers
     && maxTurnsPerChat > 0 && completedTurnsInChat >= maxTurnsPerChat) {
     selected = {
       ...decision('Turns per chat', 'rollover', `Reached the ${maxTurnsPerChat}-turn limit for this chat`),
+      beforeChatLimit: selected ?? null,
       ...(selected?.action === 'checkpoint' && policy.rollover.checkpoint === 'none' ? { saveCheckpoint: true } : {}),
     };
   }

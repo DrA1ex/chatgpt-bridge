@@ -1239,6 +1239,7 @@
       vertical-align:-1px; border-radius:50%; font-size:9px; font-weight:700; color:var(--warn);
     }
     .thread-activity.running { width:10px; height:10px; border:2px solid var(--accent); border-inline-end-color:transparent; }
+    .thread-activity.paused { color:var(--muted); }
     .thread-activity.failed, .thread-activity.interrupted { background:rgba(248,81,73,.16); color:#ff7b72; }
     #loopDialog[data-run-edit] [data-run-setup], #loopDialog:not([data-run-edit]) [data-run-edit-only] { display:none !important; }
     #loopDialog[data-run-edit] .loop-step-num { display:none; }
@@ -1318,7 +1319,7 @@
     .composer-tools select { width:auto; max-width:160px; min-height:32px; font-size:12px; }
     .composer-tools button { min-height:34px; padding:5px 11px; }
     #sendBtn { min-width:66px; }
-    #interruptBtn:disabled { display:none; }
+    #interruptBtn:disabled:not([aria-busy=true]) { display:none; }
     .message-attachments { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px; font-size:12px; }
     .message-attachments:last-child { margin-bottom:0; }
     .composer-hint { color:var(--muted); font-size:10px; padding:3px 9px 0; }
@@ -2324,6 +2325,7 @@ import {
 import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
 import { checkpointRecoveryHint, loopOwnsThread, loopSummary, setupLoopUi } from './loop-ui.js';
+import { loopPauseAction } from './loop-policy.js';
 import katex from './vendor/katex.mjs';
 
 (() => {
@@ -2379,13 +2381,15 @@ import katex from './vendor/katex.mjs';
       const toneMap = { running: 'running', completed: 'completed', failed: 'failed', blocked: 'warn', limit: 'warn', stopped: 'neutral' };
       const pillToneMap = { running: 'warn running-dot', completed: 'good', failed: 'bad', blocked: 'warn', limit: 'warn', stopped: '' };
       const labelMap = { running: 'Running', completed: 'Completed', failed: 'Failed', blocked: 'Blocked', limit: 'Limit reached', stopped: 'Stopped' };
-      notice.dataset.tone = toneMap[currentLoop.status] || 'neutral';
+      const paused = currentLoop.status === 'running' && currentLoop.phase === 'paused';
+      notice.dataset.tone = paused ? 'neutral' : toneMap[currentLoop.status] || 'neutral';
 
       const main = document.createElement('div');
       main.className = 'status-banner-main';
       const badge = document.createElement('span');
-      badge.className = `loop-pill${pillToneMap[currentLoop.status] ? ` ${pillToneMap[currentLoop.status]}` : ''}`;
-      badge.textContent = `Loop · ${labelMap[currentLoop.status] || currentLoop.status}`;
+      const pillTone = paused ? '' : pillToneMap[currentLoop.status];
+      badge.className = `loop-pill${pillTone ? ` ${pillTone}` : ''}`;
+      badge.textContent = `Loop · ${paused ? 'Paused' : labelMap[currentLoop.status] || currentLoop.status}`;
       const turnPill = document.createElement('span');
       turnPill.className = 'loop-pill';
       turnPill.textContent = currentLoop.maxIterations > 0
@@ -2394,7 +2398,8 @@ import katex from './vendor/katex.mjs';
       main.append(badge, turnPill);
 
       const allParts = loopSummary(currentLoop).split(' · ').filter(Boolean);
-      const detail = currentLoop.status === 'running' ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2);
+      const detail = paused ? ['Ready to resume'] : currentLoop.status === 'running'
+        ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2);
       if (currentLoop.status === 'blocked') {
         detail.push(checkpointRecoveryHint(currentLoop.checkpointStatus || { message: currentLoop.reason }));
       }
@@ -2883,7 +2888,7 @@ import katex from './vendor/katex.mjs';
     if (method === 'loop/updated') {
       const loop = params.loop;
       if (loop?.id) {
-        const state = `${loop.currentThreadId}:${loop.status}`;
+        const state = `${loop.currentThreadId}:${loop.status}:${loop.phase === 'paused'}`;
         if (knownLoopActivities.get(loop.id) !== state) {
           knownLoopActivities.set(loop.id, state);
           debounceLoadThreads();
@@ -3540,7 +3545,7 @@ import katex from './vendor/katex.mjs';
   let actionTrigger = null;
   let renamingThread = null;
   const threadActivityLabels = {
-    running: 'Running', failed: 'Failed', blocked: 'Blocked', limit: 'Turn limit reached', interrupted: 'Interrupted',
+    running: 'Running', paused: 'Paused', failed: 'Failed', blocked: 'Blocked', limit: 'Turn limit reached', interrupted: 'Interrupted',
   };
   let renderedThreadListKey = '';
 
@@ -3613,7 +3618,7 @@ import katex from './vendor/katex.mjs';
         indicator.className = `thread-activity ${thread.activity}`;
         indicator.title = activityLabel;
         indicator.setAttribute('aria-hidden', 'true');
-        if (thread.activity !== 'running') indicator.textContent = '!';
+        if (thread.activity !== 'running') indicator.textContent = thread.activity === 'paused' ? 'Ⅱ' : '!';
         row.appendChild(indicator);
         row.setAttribute('aria-label', `${title}, ${activityLabel}`);
       }
@@ -5431,15 +5436,38 @@ import katex from './vendor/katex.mjs';
     window.open(artifactUrl(artifactId, false), '_blank', 'noopener');
   }
 
-  async function interruptTurn() {
-    if (loopIsRunning()) {
-      try {
-        const result = await rpc('loop/stop', { threadId: currentThreadId });
+  let pauseRequestLoopId = '';
+  async function toggleLoopPause() {
+    if (!loopIsRunning() || !isOpen() || pauseRequestLoopId) return;
+    const { id, pauseRequested } = currentLoop;
+    const threadId = currentThreadId;
+    pauseRequestLoopId = id;
+    updateInterruptButton();
+    try {
+      const result = await rpc(pauseRequested ? 'loop/resume' : 'loop/pause', { threadId, loopId: id });
+      if (currentThreadId === threadId && currentLoop?.id === id) showLoop(result.loop);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      pauseRequestLoopId = '';
+      updateInterruptButton();
+    }
+  }
+
+  async function stopLoop() {
+    if (!loopIsRunning()) return;
+    const threadId = currentThreadId;
+    try {
+      const result = await rpc('loop/stop', { threadId });
+      if (currentThreadId === threadId) {
         showLoop(result.loop);
         await refreshCurrentTurn();
-      } catch (err) { toast(err.message, true); }
-      return;
-    }
+      }
+    } catch (err) { toast(err.message, true); }
+  }
+
+  async function interruptTurn() {
+    if (loopIsRunning()) return typeof currentLoop.pauseRequested === 'boolean' ? toggleLoopPause() : stopLoop();
     if (!currentTurnId || !currentTurnIsActive()) return;
     try {
       await rpc('turn/interrupt', { turnId: currentTurnId, reason: 'Interrupted from HTML client' });
@@ -5469,7 +5497,15 @@ import katex from './vendor/katex.mjs';
     $('browserRateBudgetsBtn').disabled = !isOpen();
     $('openRateLimitsBtn').disabled = !isOpen();
     renderBrowserRateNotice();
-    $('interruptBtn').disabled = !isOpen() || (!looping && !active);
+    const interrupt = $('interruptBtn');
+    const canPauseLoop = looping && typeof currentLoop.pauseRequested === 'boolean';
+    const pauseBusy = canPauseLoop && pauseRequestLoopId === currentLoop.id;
+    interrupt.textContent = canPauseLoop ? loopPauseAction(currentLoop) : 'Stop';
+    interrupt.classList.toggle('danger', !canPauseLoop);
+    interrupt.classList.toggle('ghost', canPauseLoop);
+    interrupt.setAttribute('aria-busy', String(pauseBusy));
+    interrupt.title = canPauseLoop && !currentLoop.pauseRequested ? 'Finish the current turn, then pause the Loop' : '';
+    interrupt.disabled = !isOpen() || (!looping && !active) || pauseBusy;
     const historyBusy = looping || active;
     $('refreshHistoryBtn').disabled = !isOpen() || historyRefreshInFlight || historyBusy;
     $('refreshHistoryBtn').title = historyBusy ? 'Available after the current turn finishes' : '';
@@ -5579,7 +5615,8 @@ import katex from './vendor/katex.mjs';
     createNewChat: createThread,
     retryLoop: retryLoopInPlace,
     notify: (message, isError = false) => toast(message, isError),
-    stop: () => void interruptTurn(),
+    stop: () => void stopLoop(),
+    togglePause: () => void toggleLoopPause(),
   });
 
   $('connectBtn').addEventListener('click', connect);

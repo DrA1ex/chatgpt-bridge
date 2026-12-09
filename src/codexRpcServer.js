@@ -410,7 +410,7 @@ export class CodexRpcServer extends EventEmitter {
       const useLoop = loop && (!turn || loop.turnId === turn.id || loop.at > Date.parse(turn.updatedAt));
       const status = useLoop ? loop.status : turn?.status;
       if (status === 'completed_without_artifact') return { ...thread, activity: 'failed' };
-      return ['failed', 'blocked', 'limit', 'interrupted'].includes(status) ? { ...thread, activity: status } : thread;
+      return ['paused', 'failed', 'blocked', 'limit', 'interrupted'].includes(status) ? { ...thread, activity: status } : thread;
     }) };
   }
 

@@ -1,6 +1,6 @@
 import { browserRateNoticeText } from './ui-core.js';
 import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies,
-  continuationChatTitle, describeLoopEdit, setupLoopRunEdit } from './loop-policy.js';
+  continuationChatTitle, describeLoopEdit, loopPauseAction, setupLoopRunEdit } from './loop-policy.js';
 
 const outcomes = {
   running: 'Running', completed: 'Task completed', blocked: 'Unable to continue', limit: 'Turn limit reached',
@@ -11,7 +11,7 @@ const outcomeTones = {
 };
 const phases = {
   preparing: 'Preparing', submitting: 'Submitting', turn: 'Waiting for the turn', waiting: 'Waiting to continue',
-  verifying_checkpoint: 'Verifying checkpoint', opening_tab: 'Opening a new ChatGPT tab',
+  verifying_checkpoint: 'Verifying checkpoint', opening_tab: 'Opening a new ChatGPT tab', paused: 'Paused',
 };
 const actions = {
   continue: 'Continue', complete: 'Complete task', blocked: 'Stop as blocked',
@@ -66,7 +66,8 @@ export function loopOwnsThread(loop, threadId) {
 
 export function loopSummary(loop) {
   const state = outcomes[loop.status] || loop.status;
-  const detail = loop.status === 'running' ? phases[loop.phase] || state : state;
+  const detail = loop.status === 'running' ? (loop.pauseRequested && loop.phase !== 'paused'
+    ? 'Pausing after this turn' : phases[loop.phase] || state) : state;
   const pending = loop.status !== 'running' && loop.pendingRollover;
   let rollover = '';
   if (pending?.openDelivery === 'proved_not_started') rollover = 'Replacement tab open ended before dispatch';
@@ -124,7 +125,7 @@ function listFiles(host, files, noFilesText) {
   host.replaceChildren(...(files.length ? files.map(file => element('li', fileDescription(file))) : [element('li', noFilesText, 'loop-file-empty')]));
 }
 
-export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachments, onArmedChange, navigate, createNewChat, retryLoop, notify, stop }) {
+export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachments, onArmedChange, navigate, createNewChat, retryLoop, notify, stop, togglePause }) {
   const $ = id => globalThis.document.getElementById(id);
   const dialog = $('loopDialog');
   const form = $('loopForm');
@@ -660,7 +661,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
 
       const summary = element('summary');
       const tone = outcomeTones[loop.status] || '';
-      summary.append(element('span', outcomes[loop.status] || loop.status, `loop-pill${tone ? ` ${tone}` : ''}${loop.status === 'running' ? ' running-dot' : ''}`));
+      const paused = loop.status === 'running' && loop.phase === 'paused';
+      summary.append(element('span', paused ? 'Paused' : outcomes[loop.status] || loop.status,
+        `loop-pill${tone ? ` ${tone}` : ''}${loop.status === 'running' && !paused ? ' running-dot' : ''}`));
       if (loop.scenario) summary.append(element('span', loop.scenario, 'loop-run-title'));
       summary.append(element('span', loopSummary(loop), 'loop-run-sub'));
       card.append(summary);
@@ -670,7 +673,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       if (loop.startedAt) topbar.append(element('span', `Started ${new Date(loop.startedAt).toLocaleString()}`, 'loop-run-time'));
       const actionsRow = element('div', '', 'loop-row-actions');
       if (loop.status === 'running') {
+        if (typeof loop.pauseRequested === 'boolean') actionsRow.append(button(loopPauseAction(loop), togglePause));
         const stopBtn = button('Stop Loop', stop);
+        stopBtn.title = 'End the Loop and interrupt its active turn';
         stopBtn.classList.add('loop-btn-danger');
         actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
@@ -706,7 +711,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
 
       const metrics = element('div', '', 'loop-run-metrics');
       metrics.append(statTile(loop.errors || 0, 'errors'), statTile(loop.noProgress || 0, 'no-progress'), statTile(loop.rollovers || 0, 'rollovers'));
-      if (loop.deadlineAt && loop.status === 'running') metrics.append(statTile(new Date(loop.deadlineAt).toLocaleTimeString(), 'deadline', 'warn'));
+      if (loop.deadlineAt && loop.status === 'running' && !paused) metrics.append(statTile(new Date(loop.deadlineAt).toLocaleTimeString(), 'deadline', 'warn'));
       body.append(metrics);
       if (loop.decision) body.append(element('p', decisionDescription(loop.decision)));
       if (loop.pendingRollover?.rateLimit?.recommendation) body.append(element('p', loop.pendingRollover.rateLimit.recommendation));

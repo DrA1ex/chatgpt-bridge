@@ -15,6 +15,8 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
   const methods = new Map([
     ['loop/get', ({ threadId }) => ({ loop: loops.get(threadId) })],
     ['loop/update', params => loops.update(params)],
+    ['loop/pause', params => loops.setPaused(params, true)],
+    ['loop/resume', params => loops.setPaused(params, false)],
     ['loop/stop', ({ threadId }) => loops.stop(threadId)],
     ['loop/history', ({ threadId }) => ({ loops: loops.list(threadId) })],
     ['loop/preview', params => loops.preview(params)],

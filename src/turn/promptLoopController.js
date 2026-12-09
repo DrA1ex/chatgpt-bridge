@@ -63,6 +63,7 @@ export class PromptLoopController {
       const interrupted = loop.status === 'running';
       if (interrupted) {
         loop.status = 'interrupted';
+        loop.pauseRequested = false;
         loop.reason = 'Bridge restarted. A pending browser action may require inspection.';
         loop.nextIterationAt = 0;
         loop.finishedAt = Date.now();
@@ -89,7 +90,8 @@ export class PromptLoopController {
     const activity = new Map();
     for (const loop of [...this.#loops.values()].reverse()) {
       if (!activity.has(loop.currentThreadId)) {
-        activity.set(loop.currentThreadId, { turnId: loop.turnId, status: loop.status, at: loop.finishedAt ?? loop.startedAt });
+        const status = loop.status === 'running' && loop.phase === 'paused' ? 'paused' : loop.status;
+        activity.set(loop.currentThreadId, { turnId: loop.turnId, status, at: loop.finishedAt ?? loop.startedAt });
       }
     }
     return activity;
@@ -120,6 +122,35 @@ export class PromptLoopController {
       Object.assign(loop, updated);
       this.#notify(loop);
       return { loop: publicLoop(loop), effectiveFrom, changed: true };
+    });
+  }
+
+  async setPaused({ threadId, loopId }, pauseRequested) {
+    await this.ready;
+    const loop = this.#forThread(threadId).find(item => item.id === loopId && item.status === 'running');
+    if (!loop) throw new Error('This Loop is no longer running');
+    return loop.transitions.runExclusive(async () => {
+      if (loop.status !== 'running') throw new Error('This Loop is no longer running');
+      if (loop.pauseRequested !== pauseRequested) {
+        const patch = { pauseRequested };
+        if (pauseRequested && loop.nextIterationAt) {
+          Object.assign(patch, { phase: 'paused', pausedAt: Date.now() });
+        } else if (loop.phase === 'paused') {
+          const pausedFor = Date.now() - loop.pausedAt;
+          Object.assign(patch, { phase: 'waiting', pausedAt: 0,
+            deadlineAt: loop.deadlineAt ? loop.deadlineAt + pausedFor : 0 });
+        }
+        await this.store.saveRun(runRecord({ ...loop, ...patch }));
+        if (loop.status !== 'running') throw new Error('This Loop is no longer running');
+        Object.assign(loop, patch);
+        if (patch.phase === 'paused') this.#clearLoopTimers(loop);
+        if (patch.phase === 'waiting') {
+          this.#scheduleDeadline(loop);
+          this.#scheduleCheck(loop);
+        }
+        this.#notify(loop);
+      }
+      return { loop: publicLoop(loop) };
     });
   }
 
@@ -169,7 +200,7 @@ export class PromptLoopController {
   // Notifications only accelerate the persisted turn check. A per-run claim
   // makes repeated terminal notifications and timer ticks harmless.
   #scheduleCheck(loop) {
-    if (loop.status !== 'running' || loop.timer || loop.checking) return;
+    if (loop.status !== 'running' || loop.phase === 'paused' || loop.timer || loop.checking) return;
     loop.timer = setTimeout(() => {
       loop.timer = null;
       void this.#check(loop);
@@ -178,9 +209,9 @@ export class PromptLoopController {
   }
 
   async #check(loop) {
-    if (loop.checking || loop.status !== 'running') return;
+    if (loop.checking || loop.status !== 'running' || loop.phase === 'paused') return;
     loop.checking = true;
-    try { await loop.transitions.runExclusive(() => loop.status === 'running' && this.#advance(loop)); }
+    try { await loop.transitions.runExclusive(() => loop.status === 'running' && loop.phase !== 'paused' && this.#advance(loop)); }
     catch (error) {
       if (loop.status === 'running') {
         await this.#finish(loop, 'failed', error.message || String(error)).catch(saveError => {
@@ -193,12 +224,27 @@ export class PromptLoopController {
     }
   }
 
-  async #finish(loop, status, reason = '', { cancel = false } = {}) {
-    if (loop.status !== 'running') return;
-    const turnId = cancel && !loop.nextIterationAt ? loop.pendingTurnId || loop.turnId : '';
+  #clearLoopTimers(loop) {
     clearTimeout(loop.timer);
     clearTimeout(loop.deadlineTimer);
     loop.timer = null;
+    loop.deadlineTimer = null;
+  }
+
+  #scheduleDeadline(loop) {
+    if (!loop.deadlineAt) return;
+    loop.deadlineTimer = setTimeout(() => {
+      loop.decision = { rule: 'Run time limit', action: 'blocked', reason: 'Run time limit reached' };
+      void this.#finish(loop, 'blocked', loop.decision.reason, { cancel: true }).catch(error => log('Loop deadline failed', { message: error.message }));
+    }, Math.max(0, loop.deadlineAt - Date.now()));
+    loop.deadlineTimer.unref?.();
+  }
+
+  async #finish(loop, status, reason = '', { cancel = false } = {}) {
+    if (loop.status !== 'running') return;
+    const turnId = cancel && !loop.nextIterationAt ? loop.pendingTurnId || loop.turnId : '';
+    this.#clearLoopTimers(loop);
+    loop.pauseRequested = false;
     loop.nextIterationAt = 0;
     loop.status = status;
     loop.reason = reason;
@@ -254,7 +300,7 @@ export class PromptLoopController {
         sessionId, sourceClientId, status: 'running', phase: 'preparing', startedAt,
         iteration: 0, maxIterations: policy.maxIterations, turnId: '', nextIterationAt: 0,
         startKey, scenario: scenario?.name || '', policy, signals: makeLoopSignals(policy),
-        settingsRevision: 0, settingsHistory: [], transitions: new AsyncMutex(),
+        settingsRevision: 0, settingsHistory: [], transitions: new AsyncMutex(), pauseRequested: false,
         errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
         checkpoints: [], checkpointDigests: [], checkpointFailures: [], chats: [{ threadId: thread.id, sessionId, completedTurns: 0 }],
         attachments, abort: new AbortController(),
@@ -262,13 +308,7 @@ export class PromptLoopController {
       };
       this.#loops.set(loop.id, loop);
       loop.deadlineAt = loopDeadline(policy, startedAt);
-      if (loop.deadlineAt) {
-        loop.deadlineTimer = setTimeout(() => {
-          loop.decision = { rule: 'Run time limit', action: 'blocked', reason: 'Run time limit reached' };
-          void this.#finish(loop, 'blocked', loop.decision.reason, { cancel: true }).catch(error => log('Loop deadline failed', { message: error.message }));
-        }, loop.deadlineAt - startedAt);
-        loop.deadlineTimer.unref?.();
-      }
+      this.#scheduleDeadline(loop);
       try {
         const turn = await loop.transitions.runExclusive(async () => {
           await this.#publish(loop);
@@ -353,18 +393,21 @@ export class PromptLoopController {
     if (!loop.turnId) return;
     if (loop.nextIterationAt) {
       if (Date.now() < loop.nextIterationAt) return;
-      const retry = loop.decision.action === 'retry';
+      const previous = loop.decision;
       const last = loop.history.at(-1);
       const decision = evaluateLoopAdmission({
         ...loop, completedTurnsInChat: loop.chats.at(-1).completedTurns, turnStatus: last.turnStatus, errorCode: last.errorCode,
-      }, loop.decision);
-      if (decision.action !== loop.decision.action) {
-        loop.nextIterationAt = 0;
+      }, Object.hasOwn(previous, 'beforeChatLimit') ? previous.beforeChatLimit : previous);
+      if (decision.action !== previous.action || decision.reason !== previous.reason) {
         loop.decision = decision;
         loop.history.push({ ...last, at: Date.now(), ...decision });
-        if (decision.action === 'rollover') return this.#rollover(loop);
-        return this.#finish(loop, decision.action, decision.reason);
       }
+      if (decision.action === 'rollover') {
+        loop.nextIterationAt = 0;
+        return this.#rollover(loop);
+      }
+      if (decision.action === 'blocked' || decision.action === 'limit') return this.#finish(loop, decision.action, decision.reason);
+      const retry = decision.action === 'retry';
       await this.#submit(loop, retry ? loop.attempt : undefined, { retry });
       return;
     }
@@ -414,13 +457,18 @@ export class PromptLoopController {
     if (['blocked', 'failed', 'stopped', 'limit'].includes(decision.action)) return this.#finish(loop, decision.action, decision.reason);
     if (!bound) await this.#bindConversation(loop, turn, decision);
     if (decision.action === 'checkpoint' || decision.saveCheckpoint) await this.#snapshot(loop, 'Signal');
-    if (decision.action === 'rollover') return this.#rollover(loop);
     if (loop.status !== 'running') return;
-    loop.phase = 'waiting';
-    loop.nextIterationAt = Math.max(Date.now() + this.continuationDelayMs,
+    loop.nextIterationAt = Math.max(Date.now() + (decision.action === 'rollover' ? 0 : this.continuationDelayMs),
       decision.action === 'retry' ? (turn.error?.extra?.rateLimit?.retryAt || 0) : 0);
-    clearTimeout(loop.timer);
-    loop.timer = null;
+    if (loop.pauseRequested) {
+      loop.phase = 'paused';
+      loop.pausedAt = Date.now();
+      this.#clearLoopTimers(loop);
+    } else {
+      loop.phase = 'waiting';
+      clearTimeout(loop.timer);
+      loop.timer = null;
+    }
     await this.#publish(loop);
   }
 

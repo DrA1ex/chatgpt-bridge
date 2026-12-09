@@ -106,6 +106,56 @@ test('edits saved during the continuation delay can stop the next turn', async (
   assert.deepEqual(manager.cancelled, []);
 });
 
+test('pause waits for the current turn, retains it, and resumes the same Loop', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5, continuationDelayMs: 5 });
+  const { loop } = await controller.start({ threadId: 'thread', message: 'Original task', rules: { maxMinutes: 1 } });
+  const address = { threadId: 'thread', loopId: loop.id };
+  await assert.rejects(() => controller.setPaused({ ...address, loopId: 'old-run' }, true), /no longer running/);
+  const requested = (await controller.setPaused(address, true)).loop;
+  assert.equal(requested.pauseRequested, true);
+  assert.equal(requested.phase, 'turn');
+  assert.deepEqual(manager.cancelled, []);
+  manager.finish('completed', 'Saved first answer');
+  await until(() => controller.get('thread').phase === 'paused');
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(manager.sent.length, 1);
+  assert.equal((await manager.getTurn('1')).answer, 'Saved first answer');
+  const resumed = (await controller.setPaused(address, false)).loop;
+  assert.equal(resumed.id, loop.id);
+  assert.equal(resumed.pauseRequested, false);
+  assert.ok(resumed.deadlineAt > requested.deadlineAt);
+  await until(() => manager.sent.length === 2);
+  assert.equal(manager.sent[1].params.sessionId, 'original');
+  await controller.stop('thread');
+});
+
+test('pausing between turns holds the next send and stopping the paused Loop cancels no turn', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 40 });
+  const { loop } = await controller.start({ threadId: 'thread', message: 'Original task' });
+  manager.finish('completed', 'Saved first answer');
+  await until(() => controller.get('thread').phase === 'waiting');
+  const paused = (await controller.setPaused({ threadId: 'thread', loopId: loop.id }, true)).loop;
+  assert.equal(paused.phase, 'paused');
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.equal(manager.sent.length, 1);
+  await controller.stop('thread');
+  assert.deepEqual(manager.cancelled, []);
+});
+
+test('completion still finishes a Loop that is about to pause', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager });
+  const { loop } = await controller.start({ threadId: 'thread', message: 'Original task' });
+  await controller.setPaused({ threadId: 'thread', loopId: loop.id }, true);
+  manager.finish('completed', `Done\n${loop.signals.completion}`);
+  await until(() => controller.get('thread').status === 'completed');
+  assert.equal(controller.get('thread').pauseRequested, false);
+  assert.equal(manager.sent.length, 1);
+  assert.deepEqual(manager.cancelled, []);
+});
+
 test('proved-unsent retries keep their original message and leave pending instructions for a new prompt', async () => {
   const manager = new Manager();
   const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 5 });

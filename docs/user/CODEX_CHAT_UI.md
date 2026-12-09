@@ -39,7 +39,7 @@ If the last ChatGPT tab disconnects, Bridge can open a tab again when you send a
 
 Hover over a chat or tab to its **⋯** menu. **Rename** updates the WebUI title, **Copy ChatGPT link** copies the linked conversation URL, and **Delete chat** archives the local chat and removes it from the sidebar. You can still open a linked conversation in ChatGPT.
 
-A ring beside a chat means a Loop or turn is active there. An exclamation mark identifies a failed or interrupted run, a blocker, or a turn limit.
+A ring beside a chat means a Loop or turn is active there. Pause bars identify a paused Loop. An exclamation mark identifies a failed or interrupted run, a blocker, or a turn limit.
 
 ![Chat sidebar with the Rename, Copy ChatGPT link, and Delete chat actions open](../assets/codex-webui-chat-actions.png)
 
@@ -99,7 +99,9 @@ Use the attachment picker for uploaded Bridge files, recorded packages for the c
 
 Open **Details**, then choose **Edit run** in the **Run history** header to change the total turn limit, completed turns per chat, or maximum new chats for a running Loop. You can add an instruction for the next new turn or all remaining turns, including a rollover opener. Each saved edit records the earliest turn it can affect. Bridge applies the new limits before another turn, keeps the accumulated counts, and resends an identical message when a technical retry is required. The current turn can still finish the task.
 
-**Stop** cancels the active turn or prevents a pending continuation. Reloading the page or restarting the WebUI launcher leaves the run active on Bridge. The page reconnects and restores the selected chat on reload. Restarting Bridge records an interrupted run with its last known state for inspection. When delivery or tab creation is uncertain, Bridge stops the run and retains the available diagnostic.
+Choose **Pause Loop** to let the current turn finish and hold the next step, including a retry or rollover. Choose **Keep Loop running** to withdraw the request while the current turn is active, or **Resume Loop** once it has paused. The Loop time budget is suspended while fully paused. **Details → Stop Loop** ends the run and interrupts its active turn.
+
+Reloading the page or restarting the WebUI launcher leaves the run on Bridge. The page reconnects and restores the selected chat on reload. Restarting Bridge records an interrupted run with its last known state for inspection. When delivery or tab creation is uncertain, Bridge stops the run and retains the available diagnostic.
 
 ### Recover a message
 

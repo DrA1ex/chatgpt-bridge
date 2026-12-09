@@ -97,6 +97,12 @@ export function describeLoopEdit({ changes }) {
   return parts.join(' · ');
 }
 
+export function loopPauseAction(loop) {
+  if (typeof loop?.pauseRequested !== 'boolean') return 'Stop';
+  if (loop.phase === 'paused') return 'Resume Loop';
+  return loop.pauseRequested ? 'Keep Loop running' : 'Pause Loop';
+}
+
 export function setupLoopRunEdit({ $, rpc, getContext, selectStepTab }) {
   const dialog = $('loopDialog');
   const text = $('loopContinuationText');

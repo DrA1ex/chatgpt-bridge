@@ -312,6 +312,29 @@ async function until(predicate) {
 const limit = { status: 'failed', error: { code: 'CHATGPT_CONVERSATION_LIMIT', message: 'Maximum length',
   extra: { conversationLimit: { sessionId: 'original', sourceClientId: 'source' } } } };
 
+test('a pause before rollover keeps the completed result and delays opening the next chat until resume', async () => {
+  const manager = new Manager();
+  let opened = 0;
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5,
+    rollover: { open: async () => { opened++; return { sourceClientId: 'replacement', browserTabId: 31 }; } } });
+  const { loop } = await controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Original prompt',
+    rules: { rollover: { maxTurnsPerChat: 1 } } });
+  const address = { threadId: 'target', loopId: loop.id };
+  await controller.setPaused(address, true);
+  manager.finish({ status: 'completed', output: { answer: 'First step' } });
+  const paused = await until(() => {
+    const active = controller.get('target');
+    return active.phase === 'paused' && active;
+  });
+  assert.equal(paused.completedTurns, 1);
+  assert.equal(opened, 0);
+  await controller.setPaused(address, false);
+  await until(() => manager.sends.length === 2);
+  assert.equal(opened, 1);
+  assert.equal(manager.sends[1].input.sourceClientId, 'replacement');
+  await controller.stop('target');
+});
+
 test('lowering the per-chat limit while waiting applies to the next rollover opener', async () => {
   const manager = new Manager();
   const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 40,
