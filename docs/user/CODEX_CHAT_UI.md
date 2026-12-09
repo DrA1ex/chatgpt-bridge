@@ -2,7 +2,7 @@
 
 Codex WebUI is the bundled browser interface for ChatGPT Bridge. Use it to send messages through a signed-in ChatGPT tab, watch the answer and visible progress as they arrive, attach local files, and preview or download generated artifacts.
 
-![Development preview of Codex WebUI with a Markdown table, CSV download, and a Loop waiting to continue](../assets/codex-webui.png)
+![Codex WebUI showing an attached file, a table, a downloadable CSV, and a running Loop](../assets/codex-webui.png)
 
 The composer displays the selected filenames before sending.
 
@@ -37,7 +37,9 @@ A tab opened by Bridge uses your browser's signed-in ChatGPT session and needs t
 
 If the last ChatGPT tab disconnects, Bridge can open a tab again when you send a new message. For an existing chat, the chooser can open its ChatGPT conversation directly.
 
-Use the **×** beside a chat to remove it from the WebUI sidebar. This archives the local chat. You can still open the conversation in ChatGPT.
+Hover over a chat or tab to its **⋯** menu. **Rename** updates the WebUI title, **Copy ChatGPT link** copies the linked conversation URL, and **Delete chat** archives the local chat and removes it from the sidebar. You can still open a linked conversation in ChatGPT.
+
+![Chat sidebar with the Rename, Copy ChatGPT link, and Delete chat actions open](../assets/codex-webui-chat-actions.png)
 
 ## Steer a running answer
 
@@ -79,6 +81,8 @@ Configure a checkpoint to measure progress through a deliverable. A verified fil
 
 Under **Rollover**, choose **Continue automatically in a new chat** to recover from ChatGPT's conversation length limit. Set **Maximum completed turns per chat** to open a fresh chat after that many completed Loop turns while work remains. The count resets in each replacement chat. Set it to zero to disable this trigger. The total turn and new-chat limits still apply.
 
+![Loop rollover settings showing 20 completed turns per chat and unlimited total turns and rollovers](../assets/codex-webui-rollover.png)
+
 Bridge makes the replacement tab active in its Chrome window. Choose the initiating prompt or provide an opener template. Templates can insert `{{originalPrompt}}`, `{{previousSessionId}}` and `{{checkpointName}}`. Preview the opener and files before the run. Bridge retains the original attachment identities and can add a verified checkpoint. The old conversation stays available in Loop history.
 
 Choose a literal filename, a glob using `*` and `?`, or the sole eligible file in the newest completed turn with a match. **Preview rollover** shows the opener, expected files, and whether the current selection would stop rollover. **Test file matching** checks the selected chat's history for matching filenames without downloading files. A checkpoint can be saved on a signal, every N completed turns, or during rollover. Required checkpoints stop rollover if no file can be selected. An optional checkpoint can proceed when no file matches. Ambiguous or invalid matches stop rollover. Checkpoint history shows the saved name, byte count and digest.
@@ -96,5 +100,7 @@ Use the attachment picker for uploaded Bridge files, recorded packages for the c
 ### Recover a message
 
 For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery of an ordinary prompt was uncertain, verify the conversation before confirming the retry. If a Loop stopped because it needed a tab, **Continue Loop** lets you choose one and starts a fresh Loop in the same sidebar chat with the saved prompt, rules, and attachments. This action is available when Bridge has proof the prompt never reached ChatGPT. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
+
+![ChatGPT tab chooser with a selected tab and options to continue or open a new tab](../assets/codex-webui-tab-picker.png)
 
 See [troubleshooting](TROUBLESHOOTING.md) for connection and artifact problems, or the [JSON-RPC reference](../developer/APP_SERVER.md) if you are integrating a client.

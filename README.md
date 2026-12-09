@@ -38,11 +38,11 @@ Open [127.0.0.1:8090](http://127.0.0.1:8090/) and select your ChatGPT tab in the
 - To resume a chat you started in ChatGPT, choose **Connect chat**, pick a conversation, and confirm. Use **Refresh history** to update the imported transcript.
 - To start a fresh conversation, choose **New chat** and target a blank ChatGPT tab. On a tab with an existing chat, enable **New ChatGPT session** under **Advanced / diagnostics** for the first message and clear it before sending a follow-up.
 - To choose a model or reasoning effort for a turn, use **Model** and **Effort** under **Advanced / diagnostics → Turn routing**.
-- To send local files, select them with the file picker next to the composer and send your prompt. Use **Shift+Enter** for a line break. The answer streams into the transcript, and generated files appear as download cards.
+- To send local files, drop them onto the composer or use **Attach**. Use **Shift+Enter** for a line break. The answer streams into the transcript, and generated files appear as download cards.
 
 See [Connect an existing ChatGPT chat](docs/user/CODEX_CHAT_UI.md#connect-an-existing-chatgpt-chat) for details on imported history.
 
-![Development preview of Codex WebUI showing a table, a downloadable CSV, and Loop status](docs/assets/codex-webui.png)
+![Codex WebUI showing an attached file, a table, a downloadable CSV, and a running Loop](docs/assets/codex-webui.png)
 
 ### Continue a task with Loop
 
