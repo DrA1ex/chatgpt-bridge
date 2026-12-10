@@ -303,7 +303,8 @@ export class BrowserTabCoordinator {
       throw first.error;
     }
     if (first.kind === 'command_error') {
-      if (!maintenanceBootstrapUrl) {
+      const leaseBlocked = ['BROWSER_TAB_QUARANTINED', 'BROWSER_TAB_LEASED', 'MAINTENANCE_BLOCKED_BY_ACTIVE_LEASE'].includes(first.error?.code);
+      if (!maintenanceBootstrapUrl || leaseBlocked) {
         cancelWait();
         reconnectPromise.catch(() => {});
         throw first.error;
@@ -318,7 +319,7 @@ export class BrowserTabCoordinator {
       } catch (error) {
         cancelWait();
         reconnectPromise.catch(() => {});
-        const wrapped = new Error(`Extension reload command failed and the maintenance bootstrap did not reconnect: ${error?.message || error}`);
+        const wrapped = new Error(`Extension reload failed: ${first.error?.message || first.error}. A maintenance reload also failed: ${error?.message || error}`);
         wrapped.code = 'EXTENSION_RELOAD_AND_BOOTSTRAP_FAILED';
         wrapped.cause = first.error;
         throw wrapped;

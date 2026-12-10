@@ -584,6 +584,7 @@ export class CodexRpcServer extends EventEmitter {
       incompatible: incompatible.length > 0,
       canReload,
       activeRequestsCount,
+      browserLeasesCount: connected.filter((client) => client.activeRequest?.requestId || client.releasePending || client.quarantined).length,
       activeLoopsCount,
       updating: this.#extensionUpdating,
     };

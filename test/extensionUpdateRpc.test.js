@@ -57,6 +57,7 @@ test('browser/extension/status reports up-to-date and outdated clients accuratel
   assert.equal(currentRes.result.bundledVersion, '2.9.19');
   assert.equal(currentRes.result.connectedVersion, '2.9.19');
   assert.equal(currentRes.result.activeRequestsCount, 0);
+  assert.equal(currentRes.result.browserLeasesCount, 0);
 
   clients = [
     {
@@ -67,10 +68,9 @@ test('browser/extension/status reports up-to-date and outdated clients accuratel
       clientVersion: '4.9.18',
       extensionBundleId: 'bundle-old',
       compatible: false,
+      activeRequest: { requestId: 'browser-only-lease' },
     },
   ];
-  activeRequests = [{ requestId: 'req-1' }];
-
   const outdatedRes = await rpc.handleMessage({ id: 2, method: 'browser/extension/status', params: {} }, { trusted: true });
   assert.equal(outdatedRes.error, undefined);
   assert.equal(outdatedRes.result.updateAvailable, true);
@@ -78,7 +78,12 @@ test('browser/extension/status reports up-to-date and outdated clients accuratel
   assert.equal(outdatedRes.result.outdatedCount, 1);
   assert.equal(outdatedRes.result.connectedVersion, '2.9.18');
   assert.equal(outdatedRes.result.bundledVersion, '2.9.19');
-  assert.equal(outdatedRes.result.activeRequestsCount, 1);
+  assert.equal(outdatedRes.result.activeRequestsCount, 0);
+  assert.equal(outdatedRes.result.browserLeasesCount, 1);
+
+  activeRequests = [{ requestId: 'req-1' }];
+  const activeRes = await rpc.handleMessage({ id: 3, method: 'browser/extension/status', params: {} }, { trusted: true });
+  assert.equal(activeRes.result.activeRequestsCount, 1);
 });
 
 test('browser/extension/update invokes startup reload helper and returns reconnected version', async (t) => {

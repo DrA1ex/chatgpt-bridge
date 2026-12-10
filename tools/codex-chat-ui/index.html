@@ -3507,10 +3507,8 @@ import katex from './vendor/katex.mjs';
   function populateExtensionUpdateDialog(status) {
     const summary = $('extensionUpdateSummary');
     const activeNotice = $('extensionUpdateActiveNotice');
-    const errorEl = $('extensionUpdateError');
     const confirmBtn = $('confirmExtensionUpdate');
     const cancelBtn = $('cancelExtensionUpdate');
-    errorEl.textContent = '';
 
     const currentText = formatExtensionVersion(status?.connectedVersion, status?.connectedContentVersion);
     const bundledText = formatExtensionVersion(status?.bundledVersion, status?.bundledContentVersion);
@@ -3528,17 +3526,15 @@ import katex from './vendor/katex.mjs';
     if (activeParts.length) {
       activeNotice.textContent = `Currently active: ${activeParts.join(' and ')}. Updating now will reset the extension context and may stop them from continuing automatically.`;
       activeNotice.hidden = false;
+    } else if (status?.browserLeasesCount > 0) {
+      activeNotice.textContent = 'The extension still has a ChatGPT tab reserved. Updating may be blocked until it is released.';
+      activeNotice.hidden = false;
     } else {
       activeNotice.textContent = '';
       activeNotice.hidden = true;
     }
 
-    if (status && !status.canReload) {
-      errorEl.textContent = 'The connected extension does not support automatic reload. Reload it manually in chrome://extensions.';
-      confirmBtn.disabled = true;
-    } else {
-      confirmBtn.disabled = extensionUpdateInFlight;
-    }
+    confirmBtn.disabled = extensionUpdateInFlight || Boolean(status && !status.canReload);
     cancelBtn.disabled = extensionUpdateInFlight;
     confirmBtn.textContent = extensionUpdateInFlight ? 'Updating…' : 'Update & reload';
   }
@@ -3547,7 +3543,11 @@ import katex from './vendor/katex.mjs';
     const dialog = $('extensionUpdateDialog');
     if (!dialog) return;
     const latest = await refreshExtensionStatus();
-    populateExtensionUpdateDialog(latest || extensionStatusData);
+    const status = latest || extensionStatusData;
+    $('extensionUpdateError').textContent = status && !status.canReload
+      ? 'No extension connection supports automatic reload. Reload ChatGPT Browser Bridge in chrome://extensions.'
+      : '';
+    populateExtensionUpdateDialog(status);
     if (!dialog.open) dialog.showModal();
   }
 
@@ -3558,6 +3558,7 @@ import katex from './vendor/katex.mjs';
   $('confirmExtensionUpdate')?.addEventListener('click', async () => {
     if (extensionUpdateInFlight) return;
     extensionUpdateInFlight = true;
+    $('extensionUpdateError').textContent = '';
     populateExtensionUpdateDialog(extensionStatusData);
     renderExtensionUpdateBanner();
     try {
@@ -3566,6 +3567,7 @@ import katex from './vendor/katex.mjs';
         $('extensionUpdateError').textContent = 'The connected extension cannot be reloaded automatically. Update it manually in chrome://extensions.';
         return;
       }
+      if (result?.status !== 'reloaded') throw new Error('Bridge did not confirm the extension reload.');
       $('extensionUpdateDialog')?.close();
       const ver = result?.reconnectedVersion || result?.bundledVersion || '';
       toast(ver ? `Extension updated to v${ver}` : 'Extension updated');
