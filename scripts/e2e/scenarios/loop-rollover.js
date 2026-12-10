@@ -71,12 +71,16 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
   };
   const name = turnCap ? 'Per-chat turn cap' : openingLimit ? 'Mock replacement opening limit' : saturation ? 'Mock saturation sample' : 'Owned marker sample';
   const { scenario } = await rpc.call('loop/scenarios/save', { name: `${name} ${context.runId}`, rules, attachments: [note.id] });
+  assert.equal(scenario.attachments.length, 1);
+  const [savedNote] = scenario.attachments;
+  assert.equal(savedNote.name, note.name);
+  assert.equal(savedNote.sha256, note.sha256);
   let state;
   let startRequested = false;
   try {
     const preview = await rpc.call('loop/preview', { threadId: thread.id, scenarioId: scenario.id, message });
-    assert.deepEqual(preview.attachments.map(file => file.id), [note.id]);
-    assert.deepEqual(preview.effectiveAttachments.map(file => file.id), [note.id]);
+    assert.deepEqual(preview.attachments.map(file => file.id), [savedNote.id]);
+    assert.deepEqual(preview.effectiveAttachments.map(file => file.id), [savedNote.id]);
     startRequested = true;
     const result = await rpc.call('loop/start', { threadId: thread.id, scenarioId: scenario.id,
       sourceClientId: testClient.id, message, idempotencyKey: `e2e-loop-${name}-${context.runId}` });
@@ -130,7 +134,7 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
     assert.match(checkpoint.sha256, /^[a-f0-9]{64}$/);
     const { turn } = await rpc.call('turn/get', { turnId: state.turnId });
     assert.equal(turn.threadId, state.chats[1].threadId);
-    assert.deepEqual(turn.input.attachments, [note.id, checkpoint.id]);
+    assert.deepEqual(turn.input.attachments, [savedNote.id, checkpoint.id]);
     assert.match(turn.output.answer, /LOOP_ALPHA/);
     assert.match(turn.output.answer, /LOOP_NOTE/);
     const checkpointPreview = await rpc.call('loop/checkpoint/preview', { threadId: thread.id, checkpoint: rules.checkpoint });

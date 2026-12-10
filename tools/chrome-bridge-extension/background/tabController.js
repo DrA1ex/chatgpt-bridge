@@ -73,6 +73,9 @@ export function createTabController({
       // Persist ownership before navigation so a fast content connection cannot
       // announce without its one-time launch identity.
       await rememberLaunchedTab(tab.id, { launchToken, requestedUrl, createdAt: Date.now(), serverUrl: bridgeServerUrl });
+      if (active && Number.isInteger(tab.windowId)) {
+        await chrome.windows.update(tab.windowId, { focused: true });
+      }
       await updateTab(tab.id, { url: requestedUrl, active });
     } catch (error) {
       await forgetLaunchedTab(tab.id);

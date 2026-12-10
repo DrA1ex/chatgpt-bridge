@@ -122,6 +122,9 @@ async function loadBackground({ fetchImpl, tabHooks = {}, localInitial = {}, dow
           async remove(key) { localStorage.delete(key); },
         },
       },
+      windows: {
+        async update(windowId, options) { tabCalls.push({ type: 'windows.update', windowId, options }); },
+      },
       tabs: {
         onRemoved: makeEvent(),
         async query(query) {
@@ -321,11 +324,15 @@ test('extension persists the E2E launch token before navigating the new ChatGPT 
   });
   await flushBackgroundQueue();
 
-  assert.deepEqual(tabCalls.map((call) => call.type), ['tabs.create', 'storage.set', 'tabs.update']);
+  assert.deepEqual(tabCalls.map((call) => call.type), ['tabs.create', 'storage.set', 'windows.update', 'tabs.update']);
   assert.equal(tabCalls[0].options.url, 'about:blank');
+  assert.equal(tabCalls[0].options.active, true);
   assert.equal(tabCalls[0].options.windowId, 29);
   assert.equal(tabCalls[1].values['chatgptBridgeLaunchedTab:42'].launchToken, 'token-before-navigation');
-  assert.equal(tabCalls[2].options.url, 'https://chatgpt.com/');
+  assert.equal(tabCalls[2].windowId, 29);
+  assert.equal(tabCalls[2].options.focused, true);
+  assert.equal(tabCalls[3].options.url, 'https://chatgpt.com/');
+  assert.equal(tabCalls[3].options.active, true);
   assert.deepEqual(JSON.parse(JSON.stringify(port.messages.at(-1))), {
     type: 'extension.response',
     requestId: 'open-1',

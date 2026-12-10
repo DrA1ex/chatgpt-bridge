@@ -545,7 +545,7 @@ export class CodexRpcServer extends EventEmitter {
     const opened = await this.bridge.openBrowserTab({
       sourceClientId: String(params.sourceClientId || '').trim(),
       allowSystemFallback: true,
-      active: params.active === true,
+      active: params.active !== false,
       ...(sessionId ? { url: `https://chatgpt.com/c/${encodeURIComponent(sessionId)}` } : {}),
     });
     return { sourceClientId: opened.client.id, browserTabId: opened.tabId ?? opened.client.browserTabId ?? null };

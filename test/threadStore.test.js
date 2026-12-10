@@ -219,9 +219,9 @@ test('Codex RPC opens a source-bound tab, sends a new chat, and records only con
 
   const tab = await rpc('browser/tabs/open', { sourceClientId: 'original-tab' });
   assert.deepEqual(tab.result, { sourceClientId: 'tab-test', browserTabId: 7 });
-  assert.deepEqual(actions.shift(), { sourceClientId: 'original-tab', allowSystemFallback: true, active: false });
-  await rpc('browser/tabs/open', { sourceClientId: 'original-tab', active: true });
   assert.deepEqual(actions.shift(), { sourceClientId: 'original-tab', allowSystemFallback: true, active: true });
+  await rpc('browser/tabs/open', { sourceClientId: 'original-tab', active: false });
+  assert.deepEqual(actions.shift(), { sourceClientId: 'original-tab', allowSystemFallback: true, active: false });
   const { result: { turn } } = await rpc('turn/start', {
     message: 'New chat', newSession: true, autoOpenTab: true, attachments: ['weather-upload'],
   });
