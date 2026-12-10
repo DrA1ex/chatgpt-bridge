@@ -831,7 +831,7 @@
         });
         diagnostic?.('artifact.retrieval.response', { artifactId: artifact.id, context: 'content', status: response.status });
         if (response.status === 429 && (sameOrigin || (verifiedChatGptUrl && !response.redirected))) {
-          checkFileRateLimit(globalThis.ChatGptConversationReconciliation.recordRateLimit(response));
+          checkFileRateLimit(await globalThis.ChatGptConversationReconciliation.recordRateLimit(response));
         }
         if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
         const bytes = sameOrigin

@@ -38,6 +38,7 @@ async function loadBackground({ fetchImpl, tabHooks = {}, localInitial = {}, dow
     'tools/chrome-bridge-extension/background/extensionReloadCoordinator.js',
     'tools/chrome-bridge-extension/background/httpTransport.js',
     'tools/chrome-bridge-extension/background/authPreflight.js',
+    'tools/chrome-bridge-extension/background/conversationFetchBudget.js',
     'tools/chrome-bridge-extension/background/connectionWatchdog.js',
     'tools/chrome-bridge-extension/background/tabController.js',
     'tools/chrome-bridge-extension/background/standaloneCommandRecovery.js',
@@ -179,7 +180,7 @@ function makePort(tabId = 7) {
   };
 }
 
-test('conversation HTTP starts share a five-per-second budget across extension tabs', async (t) => {
+test('conversation and auth reads share pacing and Retry-After across extension tabs', async (t) => {
   const source = await fs.readFile('tools/chrome-bridge-extension/content/conversationReconciliation.js', 'utf8');
   const start = Date.UTC(2026, 11, 8);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
@@ -198,13 +199,14 @@ test('conversation HTTP starts share a five-per-second budget across extension t
   });
   const fetch = async (target, options) => {
     const pathname = new URL(target).pathname;
+    calls.push({ at: Date.now() - start, pathname });
     if (pathname === '/api/auth/session') return Response.json({ accessToken: 'test-token' });
-    calls.push(Date.now() - start);
     return new Response('', { status: options.headers?.Authorization ? 500 : 404 });
   };
   const pending = Array.from({ length: 3 }, (_, index) => tabs[index % 2].readHistory('conversation', { url, fetch }));
   await flushBackgroundQueue();
-  assert.deepEqual(calls, [0, 0, 0, 0, 0]);
+  assert.deepEqual(calls.map(call => call.at), [0, 0, 0, 0, 0]);
+  assert.equal(calls.filter(call => call.pathname === '/api/auth/session').length, 2);
 
   const cancelled = new AbortController();
   const waiting = tabs[1].readHistory('conversation', { url, fetch, signal: cancelled.signal });
@@ -216,7 +218,25 @@ test('conversation HTTP starts share a five-per-second budget across extension t
   assert.equal(calls.length, 5);
   t.mock.timers.tick(1);
   await Promise.all(pending);
-  assert.deepEqual(calls, [0, 0, 0, 0, 0, 1_100]);
+  assert.deepEqual(calls.map(call => call.at), [0, 0, 0, 0, 0, 1_100, 1_100, 1_100, 1_100]);
+
+  const limited = await tabs[0].readHistory('conversation', { url, fetch: async () => new Response('', {
+    status: 429, headers: { 'Retry-After': '12' },
+  }) });
+  assert.equal(limited.rateLimit.retryAt, start + 13_100);
+  const otherTab = () => tabs[1].readHistory('other', { url, fetch: async () => {
+    calls.push({ at: Date.now() - start });
+    return new Response('', { status: 500 });
+  } });
+  const paused = await otherTab();
+  assert.equal(paused.stage, 'rate_limit_backoff');
+  assert.equal(paused.rateLimit.retryAt, limited.rateLimit.retryAt);
+  t.mock.timers.tick(11_999);
+  assert.equal((await otherTab()).reason, 'http_429');
+  assert.equal(calls.length, 9);
+  t.mock.timers.tick(1);
+  assert.equal((await otherTab()).reason, 'http_500');
+  assert.equal(calls.at(-1).at, 13_100);
 });
 
 test('extension background stops reconnecting and reports a clear auth error when BRIDGE_TOKEN is rejected', async () => {

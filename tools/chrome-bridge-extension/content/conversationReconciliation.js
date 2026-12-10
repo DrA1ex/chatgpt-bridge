@@ -7,12 +7,16 @@
   const authenticatedConversations = new Set();
   let recordRetryAt = 0;
 
-  function recordRateLimit(response, now = Date.now()) {
+  async function recordRateLimit(response, now = Date.now()) {
     if (response.status !== 429) return null;
     const header = text(response.headers?.get('Retry-After')).trim();
     const estimate = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
     const retryAt = Number.isFinite(estimate) && estimate <= 8.64e15 ? Math.max(now + 1000, estimate) : now + DEFAULT_RATE_LIMIT_DELAY_MS;
     recordRetryAt = Math.max(recordRetryAt, retryAt);
+    try {
+      const shared = await globalThis.chrome?.runtime?.sendMessage?.({ type: 'bridge.conversation.fetch.rateLimited', retryAt: recordRetryAt });
+      if (Number.isSafeInteger(shared?.upstreamRetryAt)) recordRetryAt = Math.max(recordRetryAt, shared.upstreamRetryAt);
+    } catch { /* The current tab still honors the pause if the extension is restarting. */ }
     return { source: 'chatgpt', retryAt: recordRetryAt };
   }
 
@@ -39,6 +43,9 @@
       if (!runtime?.sendMessage) return fetchImpl(url, options);
       const reservation = await runtime.sendMessage({ type: 'bridge.conversation.fetch.reserve' });
       options.signal.throwIfAborted();
+      if (Number.isSafeInteger(reservation?.upstreamRetryAt) && reservation.upstreamRetryAt > now()) {
+        recordRetryAt = Math.max(recordRetryAt, reservation.upstreamRetryAt);
+      }
       if (recordRetryAt > now()) return null;
       if (Number.isSafeInteger(reservation?.validUntil)) {
         if (Date.now() < reservation.validUntil) return fetchImpl(url, options);
@@ -348,7 +355,7 @@
     }
     const response = await fetchImpl(endpoint.href, options);
     if (!response.ok) {
-      const rateLimit = recordRateLimit(response, now());
+      const rateLimit = await recordRateLimit(response, now());
       return { status: 'unavailable', reason: `http_${response.status}`, ...(rateLimit ? { rateLimit } : {}) };
     }
     const payload = await response.json();
@@ -421,8 +428,9 @@
     let authenticatedOptions = options;
     const authenticate = async () => {
       if (recordRetryAt > now()) return false;
-      const session = await fetchImpl(`${page.origin}/api/auth/session`, options);
-      if (recordRateLimit(session, now())) return false;
+      const session = await fetchConversation(`${page.origin}/api/auth/session`, options, fetchImpl, now);
+      if (!session) { stage = 'rate_limit_backoff'; return false; }
+      if (await recordRateLimit(session, now())) return false;
       const token = session.ok ? text((await session.json())?.accessToken) : '';
       if (token) authenticatedOptions = { ...options, headers: { Authorization: `Bearer ${token}` } };
       return Boolean(token);
@@ -432,9 +440,9 @@
       if (!preferAuthenticated) {
         stage = 'conversation_get';
         response = await fetchConversation(url, options, fetchImpl, now);
-        if (!response) return unavailable('http_429');
+        if (!response) { stage = 'rate_limit_backoff'; return unavailable('http_429'); }
         initialStatus = response.status;
-        if (recordRateLimit(response, now())) return unavailable('http_429');
+        if (await recordRateLimit(response, now())) return unavailable('http_429');
       }
       if (preferAuthenticated || initialStatus === 401 || ((history || fileRead) && [403, 404].includes(initialStatus))) {
         // A cookie-only request may look like a missing conversation. Try
@@ -449,9 +457,9 @@
         authRetry = !preferAuthenticated;
         stage = 'authenticated_conversation_get';
         response = await fetchConversation(url, authenticatedOptions, fetchImpl, now);
-        if (!response) return unavailable('http_429');
+        if (!response) { stage = 'rate_limit_backoff'; return unavailable('http_429'); }
         initialStatus ??= response.status;
-        if (recordRateLimit(response, now())) return unavailable('http_429');
+        if (await recordRateLimit(response, now())) return unavailable('http_429');
         if (preferAuthenticated && [401, 403, 404].includes(response.status)) authenticatedConversations.delete(url);
       }
       if (!response.ok) return history
