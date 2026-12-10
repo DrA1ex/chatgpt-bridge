@@ -526,4 +526,87 @@ export class ExistingChatConnector {
       return { thread, reused: false, ...limited };
     });
   }
+
+  async rebuild({ threadId = '', sourceClientId = '' } = {}) {
+    const id = String(threadId || '').trim();
+    if (!id) throw new Error('No threadId provided');
+    const initial = await this.metadataStore.getThread(id);
+    if (!initial) throw new Error(`Thread not found: ${id}`);
+    const sessionId = String(initial.sessionId || '').trim();
+    if (!concreteSession(sessionId)) {
+      throw new Error('This chat is not linked to a ChatGPT session yet');
+    }
+
+    return this.#mutex.runExclusive(async () => {
+      const existing = await this.metadataStore.getThread(id);
+      if (!existing) throw new Error(`Thread not found: ${id}`);
+      if (!concreteSession(existing.sessionId)) {
+        throw new Error('This chat is not linked to a ChatGPT session yet');
+      }
+
+      const client = this.#source(sourceClientId, existing.sessionId);
+      const clientId = client.id;
+      let history = await this.bridge.readConversationHistory(existing.sessionId, {
+        sourceClientId: clientId,
+        background: false,
+      });
+      if (history.status !== 'available' && !history.rateLimit) {
+        const latestClient = this.#source(clientId);
+        if (latestClient.session?.id !== existing.sessionId && !history.sourceGenerating && !history.sourceRequestActive
+          && !latestClient.activeRequest?.requestId && !latestClient.releasePending) {
+          await this.bridge.selectSession(existing.sessionId, { sourceClientId: clientId, onlyIfIdle: true });
+          history = await this.bridge.readConversationHistory(existing.sessionId, { sourceClientId: clientId });
+        }
+      }
+      if (history.status !== 'available') {
+        if (history.rateLimit) throw rateLimitError(history.rateLimit, clientId);
+        throw new Error(`ChatGPT session is unavailable (${history.reason || 'not found'}). Open this conversation in a ChatGPT tab and try again.`);
+      }
+      if (!Array.isArray(history.messages)) {
+        throw new Error('Invalid conversation history returned from ChatGPT');
+      }
+      const ids = new Set();
+      for (const message of history.messages) {
+        if (typeof message?.id !== 'string' || !message.id || ids.has(message.id)
+          || !['user', 'assistant'].includes(message.role) || typeof message.text !== 'string') {
+          throw new Error('Invalid conversation history returned from ChatGPT');
+        }
+        ids.add(message.id);
+      }
+
+      const existingTurns = await this.metadataStore.listTurns({ threadId: existing.id, limit: 1000 });
+      for (const turn of existingTurns) {
+        if (!['queued', 'running'].includes(turn.status) && !this.turnManager?.isTurnTracked?.(turn.id)) continue;
+        await this.turnManager?.cancelTurn?.(turn.id, 'Thread rebuilt from ChatGPT').catch(() => {});
+        this.turnManager?.controllers?.delete?.(turn.id);
+      }
+      const cleared = await this.metadataStore.clearThreadHistory(existing.id);
+      this.#branchChanges.delete(existing.id);
+      this.#live.delete(existing.id);
+
+      const { supersededMessageIds, dismissedUnsent, ...preservedMeta } = existing.metadata || {};
+      const metadata = {
+        ...preservedMeta,
+        importedChat: true,
+        importedMessages: history.messages,
+        importedHistory: {
+          source: history.source || 'live',
+          partial: Boolean(history.partial),
+          reason: history.reason || '',
+          rebuiltAt: new Date().toISOString(),
+          ...(history.branchPrefixVerified ? { branchPrefixVerified: true } : {}),
+        },
+      };
+      const updated = await this.metadataStore.updateThread(existing.id, { metadata, status: 'active' });
+      this.#rememberLive(updated.id, history);
+      return {
+        thread: publicThread(updated),
+        rebuilt: true,
+        messageCount: history.messages.length,
+        turnsRemoved: cleared?.turnsRemoved || 0,
+        itemsRemoved: cleared?.itemsRemoved || 0,
+        source: history.source || 'live',
+      };
+    });
+  }
 }

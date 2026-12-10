@@ -1702,6 +1702,7 @@
 <div id="threadActions" popover="auto" role="group" aria-label="Chat actions">
   <button id="renameThreadAction" type="button">Rename</button>
   <button id="copyThreadLinkAction" type="button" hidden>Copy ChatGPT link</button>
+  <button id="rebuildThreadAction" type="button" hidden>Rebuild from ChatGPT</button>
   <button id="deleteThreadAction" type="button">Delete chat</button>
 </div>
 <dialog id="renameThreadDialog" aria-labelledby="renameThreadTitle">
@@ -3960,7 +3961,9 @@ import katex from './vendor/katex.mjs';
     actionTrigger?.setAttribute('aria-expanded', 'false');
     actionTrigger = trigger;
     actionThread = thread;
-    $('copyThreadLinkAction').hidden = !thread.sessionId || thread.sessionId === 'new';
+    const hasSession = Boolean(thread.sessionId && thread.sessionId !== 'new');
+    $('copyThreadLinkAction').hidden = !hasSession;
+    $('rebuildThreadAction').hidden = !hasSession;
     trigger.setAttribute('aria-expanded', 'true');
     threadActions.showPopover({ source: trigger });
     const anchor = trigger.getBoundingClientRect();
@@ -4058,6 +4061,34 @@ import katex from './vendor/katex.mjs';
       toast('ChatGPT link copied');
     } catch (error) {
       toast(error.message, true);
+    }
+  });
+  $('rebuildThreadAction').addEventListener('click', async () => {
+    const thread = actionThread;
+    threadActions.hidePopover();
+    if (!thread?.id) return;
+    if (!thread.sessionId || thread.sessionId === 'new') {
+      toast('This chat is not linked to a ChatGPT session yet', true);
+      return;
+    }
+    const sourceClientId = browserTabByThread.get(thread.id) || $('browserClientSelect')?.value || '';
+    try {
+      toast('Rebuilding chat from ChatGPT…');
+      const result = await rpc('thread/rebuild', {
+        threadId: thread.id,
+        ...(sourceClientId ? { sourceClientId } : {}),
+      });
+      renderedThreadListKey = '';
+      const threads = await loadThreads();
+      if (currentThreadId === thread.id) {
+        currentTurn = null;
+        const updated = threads.find(item => item.id === thread.id) || result?.thread || thread;
+        await loadThreadConversation(updated, { quiet: true });
+      }
+      const count = Number(result?.messageCount || 0);
+      toast(`Rebuilt chat from ChatGPT (${count} ${count === 1 ? 'message' : 'messages'})`);
+    } catch (error) {
+      toast(error?.message || 'Failed to rebuild chat from ChatGPT', true);
     }
   });
   $('deleteThreadAction').addEventListener('click', () => {

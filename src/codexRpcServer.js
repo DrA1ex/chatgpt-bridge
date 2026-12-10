@@ -193,6 +193,16 @@ export class CodexRpcServer extends EventEmitter {
       });
       case 'thread/get': return this.#threadGet(params);
       case 'thread/reconcile': return this.#threadReconcile(params);
+      case 'thread/rebuild': return this.#turnStarts.runExclusive(async () => {
+        const threadId = String(params.threadId || params.id || '').trim();
+        if (!threadId) throw new Error('No threadId provided');
+        if (this.promptLoops.get(threadId)?.status === 'running') {
+          throw new Error('Stop the active Loop before rebuilding this chat');
+        }
+        const result = await this.existingChats.rebuild({ threadId, sourceClientId: params.sourceClientId });
+        this.broadcast('thread/updated', { thread: result.thread });
+        return result;
+      });
       case 'thread/rename': return this.#threadRename(params);
       case 'thread/archive': return this.#threadArchive(params, true);
       case 'thread/delete': return this.#threadArchive(params, true);

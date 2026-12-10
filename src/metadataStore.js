@@ -278,6 +278,30 @@ export class MetadataStore {
 
   updateTurn(id, patch = {}) { return this.turnStore.updateTurn(id, patch); }
 
+  async clearThreadHistory(threadId) {
+    await this.ready;
+    const id = String(threadId || '').trim();
+    if (!id) return { turnsRemoved: 0, itemsRemoved: 0 };
+    if (this.mode === 'sqlite') {
+      await this.db.run('DELETE FROM turn_events WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)', id);
+      const itemsRes = await this.db.run('DELETE FROM items WHERE thread_id = ?', id);
+      const turnsRes = await this.db.run('DELETE FROM turns WHERE thread_id = ?', id);
+      return {
+        turnsRemoved: Number(turnsRes?.changes || 0),
+        itemsRemoved: Number(itemsRes?.changes || 0),
+      };
+    }
+    const itemIds = Object.values(this.state.items || {})
+      .filter((item) => item && item.threadId === id)
+      .map((item) => item.id);
+    const turnIds = Object.values(this.state.turns || {})
+      .filter((turn) => turn && !turn.ref && turn.threadId === id)
+      .map((turn) => turn.id);
+    for (const itemId of itemIds) await this.jsonStore.remove('items', itemId);
+    for (const turnId of turnIds) await this.jsonStore.remove('turns', turnId);
+    return { turnsRemoved: turnIds.length, itemsRemoved: itemIds.length };
+  }
+
   async createItem(item = {}) {
     await this.ready;
     const now = nowIso();

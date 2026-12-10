@@ -42,8 +42,9 @@ export class MetadataJsonStore {
     for (const name of await fs.readdir(this.directory)) {
       const file = path.join(this.directory, name);
       if (name.endsWith('.json')) {
-        const { section, id, record } = JSON.parse(await fs.readFile(file, 'utf8'));
-        this.#applyRecord(section, id, record);
+        const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (parsed.deleted) this.#removeRecord(parsed.section, parsed.id);
+        else this.#applyRecord(parsed.section, parsed.id, parsed.record);
       } else if (name.endsWith('.jsonl')) {
         const raw = await fs.readFile(file);
         const complete = raw.lastIndexOf(10) + 1;
@@ -66,6 +67,15 @@ export class MetadataJsonStore {
     }
   }
 
+  #removeRecord(section, id) {
+    const existing = this.state[section]?.[id];
+    if (section === 'turns') {
+      if (existing?.idempotencyKey) delete this.state.turns[`idempotency:${existing.idempotencyKey}`];
+      delete this.state.turnEvents[id];
+    }
+    if (this.state[section]) delete this.state[section][id];
+  }
+
   #write(operation) {
     const task = this.#writes.then(operation);
     this.#writes = task.catch(() => {});
@@ -85,6 +95,25 @@ export class MetadataJsonStore {
         throw error;
       }
       this.#applyRecord(section, id, JSON.parse(content).record);
+    });
+  }
+
+  remove(section, id) {
+    const file = path.join(this.directory, `${section}-${diskKey(String(id))}.json`);
+    const content = JSON.stringify({ section, id, deleted: true });
+    return this.#write(async () => {
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(temporary, content, { mode: 0o600 });
+        await fs.rename(temporary, file);
+      } catch (error) {
+        await fs.unlink(temporary).catch(() => {});
+        throw error;
+      }
+      if (section === 'turns') {
+        await fs.unlink(path.join(this.directory, `events-${diskKey(String(id))}.jsonl`)).catch(() => {});
+      }
+      this.#removeRecord(section, id);
     });
   }
 
