@@ -804,14 +804,6 @@
     .loop-flow-step.active { border-color:rgba(140,219,202,.45); color:var(--accent); background:rgba(140,219,202,.1); }
     .loop-flow-step.warn { border-color:rgba(210,153,34,.5); color:#e3b341; background:rgba(210,153,34,.1); }
     .loop-flow-arrow { color:var(--muted); font-size:11px; line-height:1; opacity:.7; user-select:none; }
-    .loop-preset-tags { display:flex; flex-wrap:nowrap; gap:4px; overflow:hidden; }
-    .loop-preset-tag {
-      font-size:10px; font-weight:600; padding:1px 5px; border-radius:5px; white-space:nowrap; flex:none;
-      background:rgba(255,255,255,.04); border:1px solid var(--border); color:var(--muted);
-    }
-    .loop-preset-card[aria-pressed=true] .loop-preset-tag {
-      border-color:rgba(140,219,202,.32); color:var(--accent); background:rgba(140,219,202,.08);
-    }
     .loop-model-stall.active {
       border-color:rgba(140,219,202,.35); background:rgba(140,219,202,.04);
     }
@@ -828,18 +820,16 @@
     .loop-header-sep { width:1px; height:18px; background:var(--border); flex:none; }
     .loop-header-workflow { display:flex; align-items:center; gap:8px; flex:1; min-width:0; }
     .loop-header-workflow select {
-      flex:0 1 220px; min-width:130px; max-width:230px; height:32px !important;
+      flex:1 1 280px; min-width:160px; max-width:420px; height:32px !important;
       padding:0 10px !important; line-height:30px !important; font-size:12.5px !important;
       overflow:hidden; text-overflow:ellipsis;
     }
-    #loopScenarioMeta { max-width:140px; overflow:hidden; text-overflow:ellipsis; }
     .loop-header-mode-label { font-size:13px; font-weight:550; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .loop-header-controls { display:flex; align-items:center; gap:8px; flex:none; margin-left:auto; }
     @media (max-width:640px) {
       .loop-header { flex-wrap:wrap; gap:8px; }
       .loop-header-main { flex:1 1 100%; }
-      .loop-header-workflow select { min-width:0; }
-      #loopScenarioMeta { max-width:32%; }
+      .loop-header-workflow select { min-width:0; max-width:none; }
     }
     .loop-mode-btn {
       display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 11px; height:32px;
@@ -860,21 +850,11 @@
     .loop-manage-body::-webkit-scrollbar { width:7px; }
     .loop-manage-body::-webkit-scrollbar-track { background:transparent; }
     .loop-manage-body::-webkit-scrollbar-thumb { background:#343c46; border-radius:999px; }
-    .loop-scenario-list { display:flex; flex-direction:column; gap:7px; }
-    .loop-scenario-item {
-      display:flex; align-items:center; justify-content:space-between; gap:10px;
-      padding:9px 12px; border:1px solid var(--border); border-radius:9px; background:var(--panel);
-    }
-    .loop-scenario-item.active { border-color:rgba(140,219,202,.5); background:rgba(140,219,202,.06); }
-    .loop-scenario-item-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
-    .loop-scenario-item-name { font-size:13px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .loop-scenario-item-sub { font-size:11.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .loop-scenario-item-actions { display:flex; align-items:center; gap:6px; flex:none; }
-    .loop-scenario-item-actions button { padding:4px 9px; font-size:12px; min-height:28px; }
-    .loop-save-drawer-row { display:flex; flex-wrap:wrap; align-items:end; gap:10px; }
-    .loop-save-drawer-row label { flex:1; min-width:190px; margin:0; font-size:12.5px; font-weight:550; color:var(--text); }
-    .loop-save-drawer-row label > input, .loop-save-drawer-row label > select { margin-top:5px; }
-    .loop-save-drawer-row button { white-space:nowrap; flex:none; min-height:36px; }
+    .loop-manage-card { flex:1; min-height:0; }
+    .loop-manage-prompt-group { flex:1; min-height:170px; display:flex; flex-direction:column; }
+    #loopScenarioPrompt { flex:1; min-height:140px; resize:vertical; }
+    .loop-manage-name-row { display:flex; flex-direction:column; gap:5px; }
+    .loop-manage-name-row label { margin:0; font-size:12.5px; font-weight:550; color:var(--text); }
     .loop-step-tabs { display:flex; gap:4px; overflow-x:auto; scrollbar-width:thin; margin-bottom:-1px; }
     .loop-step-tab {
       position:relative; display:inline-flex; align-items:center; gap:7px; padding:8px 12px 9px; flex:none;
@@ -903,26 +883,12 @@
       scrollbar-width:thin; scrollbar-color:#3a424c transparent;
     }
     .loop-tab-panel, #loopCheckpointOptions, #loopRolloverOptions { display:flex; flex-direction:column; gap:12px; }
-    .loop-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
-    @media (max-width: 680px) { .loop-presets { grid-template-columns:minmax(0,1fr); } }
-    .loop-preset-card {
-      position:relative; text-align:left; display:flex; flex-direction:column; align-items:stretch; gap:6px; padding:9px 11px;
-      border:1px solid var(--border); border-radius:9px; background:var(--panel2); color:var(--text);
-      transition:border-color .15s ease, background .15s ease;
-    }
-    .loop-preset-card:hover { border-color:#5b6770; background:#1c2328; }
-    .loop-preset-card[aria-pressed=true] {
-      border-color:var(--accent);
-      background:linear-gradient(160deg, rgba(140,219,202,.13), rgba(140,219,202,.04));
-      box-shadow:inset 0 0 0 1px rgba(140,219,202,.25);
-    }
     .loop-tooltip {
       position:fixed; z-index:60; pointer-events:none; max-width:270px;
       padding:8px 10px; border-radius:8px; border:1px solid rgba(140,219,202,.38); background:#0f1419;
       color:#d9e2ec; font-size:11.5px; font-weight:450; line-height:1.45;
       box-shadow:0 10px 26px rgba(0,0,0,.55);
     }
-    .loop-preset-head { width:100%; display:flex; align-items:center; justify-content:space-between; gap:6px; font-weight:650; font-size:12.5px; white-space:nowrap; }
     .loop-card {
       border:1px solid var(--border); border-radius:10px; padding:13px 15px; background:var(--panel2);
       display:flex; flex-direction:column; gap:11px;
@@ -1774,8 +1740,7 @@
       <h3 id="loopDialogTitle">Loop</h3>
       <span class="loop-header-sep" aria-hidden="true"></span>
       <div id="loopHeaderWorkflow" class="loop-header-workflow">
-        <select id="loopScenario" aria-label="Workflow"><option value="">Quick setup</option></select>
-        <span id="loopScenarioMeta" class="loop-pill" hidden></span>
+        <select id="loopScenario" aria-label="Workflow"></select>
       </div>
       <span id="loopHeaderModeLabel" class="loop-header-mode-label" hidden>Run history</span>
     </div>
@@ -1808,21 +1773,6 @@
 
         <div class="loop-body">
           <section id="loopPanelBasics" class="loop-tab-panel" role="tabpanel" aria-labelledby="loopTabBasics" data-loop-panel="basics">
-            <div class="loop-presets" data-run-setup role="group" aria-label="Quick-start templates">
-              <button type="button" class="loop-preset-card" data-loop-preset="deliverable" aria-pressed="false" data-tip="Continues in a new chat on context limit, carrying your opening prompt, starting files, and latest verified ZIP or deliverable artifact.">
-                <span class="loop-preset-head">ZIP + Rollover <span class="loop-pill active">Recommended</span></span>
-                <span class="loop-preset-tags"><span class="loop-preset-tag">≤50t</span><span class="loop-preset-tag">Rollover</span><span class="loop-preset-tag">Sole file</span></span>
-              </button>
-              <button type="button" class="loop-preset-card" data-loop-preset="simple" aria-pressed="false" data-tip="Keeps continuing in this single chat until ChatGPT finishes. Best for plans, writing, or multi-step text tasks without file checkpoints.">
-                <span class="loop-preset-head">Simple Loop <span class="loop-pill">1 chat</span></span>
-                <span class="loop-preset-tags"><span class="loop-preset-tag">≤25 turns</span><span class="loop-preset-tag">1 chat</span></span>
-              </button>
-              <button type="button" class="loop-preset-card" data-loop-preset="rollover" aria-pressed="false" data-tip="Automatically rolls over to a fresh chat on context limit without file checkpoints, reusing your opening prompt across chats.">
-                <span class="loop-preset-head">Long Text Task <span class="loop-pill">Rollover</span></span>
-                <span class="loop-preset-tags"><span class="loop-preset-tag">≤50 turns</span><span class="loop-preset-tag">≤2 chats</span></span>
-              </button>
-            </div>
-
             <div id="loopFlowPreview" data-run-setup class="loop-flow" aria-label="Loop execution preview"></div>
 
             <div class="loop-card">
@@ -2269,28 +2219,25 @@
       </div>
     </form>
   </div>
-  <section id="loopManagePane" aria-label="Manage workflows" hidden>
+  <section id="loopManagePane" aria-label="Manage workflow" hidden>
     <div class="loop-manage-body">
-      <div class="loop-card">
+      <div class="loop-card loop-manage-card">
         <div class="loop-card-head">
           <div>
-            <h4 class="loop-card-title">Save current setup as workflow</h4>
-            <p class="loop-card-sub">Saves your current settings, workflow files, and optional reusable prompt template.</p>
+            <h4 id="loopManageCardTitle" class="loop-card-title">Save current setup as workflow</h4>
+            <p id="loopManageCardSub" class="loop-card-sub">Saves your current Loop settings, workflow files, and optional reusable prompt template.</p>
           </div>
         </div>
-        <div class="loop-save-drawer-row">
-          <label>Workflow name<input id="loopScenarioName" type="text" maxlength="80" placeholder="e.g. Research &amp; ZIP deliverable"></label>
-          <div class="loop-row-actions">
-            <button id="loopSaveScenario" type="button" class="ghost loop-btn-accent">Save workflow</button>
-            <button id="loopDeleteScenario" type="button" class="ghost">Delete selected</button>
-          </div>
+        <div class="loop-manage-name-row">
+          <label for="loopScenarioName">Workflow name</label>
+          <input id="loopScenarioName" type="text" maxlength="80" placeholder="e.g. Research &amp; ZIP deliverable">
         </div>
-        <div class="loop-field-group">
+        <div class="loop-field-group loop-manage-prompt-group">
           <div class="loop-label-row">
             <label for="loopScenarioPrompt">Reusable prompt template (optional)</label>
             <button id="loopCopyPromptToScenario" type="button" class="loop-chip">Copy from composer</button>
           </div>
-          <textarea id="loopScenarioPrompt" rows="3" maxlength="20000" placeholder="Optional reusable instructions, deliverable format, or checklist loaded when you pick this workflow."></textarea>
+          <textarea id="loopScenarioPrompt" rows="8" maxlength="20000" placeholder="Optional reusable instructions, deliverable format, or checklist loaded when you pick this workflow."></textarea>
         </div>
         <div class="loop-field-group">
           <div class="loop-label-row">
@@ -2300,22 +2247,14 @@
           <ul id="loopManageAttachmentList" class="loop-file-list"></ul>
         </div>
       </div>
-      <div class="loop-card">
-        <div class="loop-card-head">
-          <div>
-            <h4 class="loop-card-title">Saved workflows</h4>
-            <p class="loop-card-sub">Load an existing workflow into Setup or remove ones you no longer need.</p>
-          </div>
-        </div>
-        <div id="loopScenarioList" class="loop-scenario-list"></div>
-      </div>
     </div>
     <div class="loop-footer">
       <div id="loopManageStatus" class="dialog-message" role="status"></div>
       <div class="loop-footer-actions">
+        <button id="loopDeleteScenario" type="button" class="danger" hidden>Delete workflow</button>
         <div class="dialog-actions">
-          <button id="loopManageBack" type="button" class="ghost">← Back to Setup</button>
           <button id="loopManageClose" type="button" class="ghost">Close</button>
+          <button id="loopSaveScenario" type="button" class="primary">Save workflow</button>
         </div>
       </div>
     </div>
@@ -2334,6 +2273,15 @@
     </div>
   </section>
   <div id="loopTooltip" class="loop-tooltip" role="tooltip" hidden></div>
+</dialog>
+
+<dialog id="loopDeleteConfirmDialog" aria-labelledby="loopDeleteConfirmTitle" aria-describedby="loopDeleteConfirmDesc">
+  <h3 id="loopDeleteConfirmTitle">Delete workflow?</h3>
+  <p id="loopDeleteConfirmDesc">Delete <strong id="loopDeleteConfirmName"></strong>? This permanently removes its saved Loop settings, prompt template, and workflow file list.</p>
+  <div class="dialog-actions">
+    <button id="cancelLoopDelete" type="button" class="ghost">Cancel</button>
+    <button id="confirmLoopDelete" type="button" class="danger">Delete workflow</button>
+  </div>
 </dialog>
 
 <dialog id="libraryDialog" aria-labelledby="libraryTitle" aria-describedby="libraryScope">

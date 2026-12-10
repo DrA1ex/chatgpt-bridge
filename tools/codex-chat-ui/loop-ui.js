@@ -20,6 +20,19 @@ const actions = {
   checkpoint: 'Save checkpoint and continue', rollover: 'Open a new chat', retry: 'Retry verified unsent turn',
 };
 
+const PRESET_PREFIX = 'preset:';
+const PRESET_OPTIONS = [
+  ['deliverable', 'ZIP + Rollover'],
+  ['simple', 'Simple Loop'],
+  ['rollover', 'Long Text Task'],
+];
+function presetKeyFromValue(value = '') {
+  const raw = String(value || '');
+  if (!raw.startsWith(PRESET_PREFIX)) return '';
+  const key = raw.slice(PRESET_PREFIX.length);
+  return Object.hasOwn(LOOP_PRESETS, key) ? key : '';
+}
+
 const SIGNAL_TEMPLATES = {
   no_progress: { name: 'No progress', action: 'blocked', instruction: 'Emit this marker if you have not made meaningful progress toward the goal after 3 consecutive turns.' },
   blocked: { name: 'Blocked', action: 'blocked', instruction: 'Emit this marker if required information, access, or files are missing and you cannot proceed.' },
@@ -136,7 +149,6 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   const scenarioSelect = $('loopScenario');
   const stepTabs = Array.from(dialog.querySelectorAll('[data-loop-tab]'));
   const stepPanels = Array.from(dialog.querySelectorAll('[data-loop-panel]'));
-  const presetCards = Array.from(dialog.querySelectorAll('[data-loop-preset]'));
   const perChatLimit = setupNumberMode($('loopMaxTurnsPerChat'), onLimitChange);
   const rolloverLimit = setupNumberMode($('loopRolloverMax'), onLimitChange);
   const runEditor = setupLoopRunEdit({ $, rpc, getContext, selectStepTab, readLimits: readDraftPolicy });
@@ -191,9 +203,39 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     $('loopCheckpointResult').textContent = '';
   }
 
+  function selectedScenarioId() {
+    const value = scenarioSelect.value;
+    return value && !value.startsWith(PRESET_PREFIX) && scenarios.some(scenario => scenario.id === value) ? value : '';
+  }
+
+  function syncManageControls() {
+    const selectedId = selectedScenarioId();
+    const selected = scenarios.find(scenario => scenario.id === selectedId) || null;
+    const titleEl = $('loopManageCardTitle');
+    const subEl = $('loopManageCardSub');
+    if (titleEl) titleEl.textContent = selected ? 'Edit workflow' : 'Save current setup as workflow';
+    if (subEl) {
+      subEl.textContent = selected
+        ? 'Edit the workflow name, prompt template, or attached files. Saving updates this workflow, or creates a new one if you change the name.'
+        : 'Saves your current Loop settings, workflow files, and optional reusable prompt template.';
+    }
+    const delBtn = $('loopDeleteScenario');
+    if (delBtn) {
+      delBtn.hidden = !selected;
+      delBtn.disabled = !selected;
+    }
+    const saveBtn = $('loopSaveScenario');
+    if (saveBtn) {
+      const typed = $('loopScenarioName').value.trim().toLowerCase();
+      if (selected && typed && typed === selected.name.toLowerCase()) saveBtn.textContent = 'Save changes';
+      else if (selected && typed) saveBtn.textContent = 'Save as new';
+      else saveBtn.textContent = 'Save workflow';
+    }
+  }
+
   function onLimitChange() { updateFields(); invalidatePreview(); }
   const workflowKey = (threadId = getContext().threadId) => `bridge.codex.loopWorkflow:${threadId}`;
-  const rememberWorkflow = (threadId, scenarioId = scenarioSelect.value) => globalThis.sessionStorage.setItem(workflowKey(threadId), scenarioId);
+  const rememberWorkflow = (threadId, scenarioId = selectedScenarioId()) => globalThis.sessionStorage.setItem(workflowKey(threadId), scenarioId);
 
   function activeArmed() {
     return armedByThread.get(getContext().threadId) || null;
@@ -356,22 +398,11 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     }
 
     // Scenario & disarm controls
-    const selectedScenario = scenarios.find(scenario => scenario.id === scenarioSelect.value);
-    const metaBadge = $('loopScenarioMeta');
-    if (selectedScenario) {
-      const savedCount = selectedScenario.attachments?.length || 0;
-      const tags = ['Saved'];
-      if (selectedScenario.promptTemplate) tags.push('prompt');
-      if (savedCount) tags.push(`${savedCount} ${savedCount === 1 ? 'file' : 'files'}`);
-      metaBadge.textContent = tags.length > 1 ? tags.join(' · ') : 'Saved workflow';
-      metaBadge.className = 'loop-pill active';
-      metaBadge.hidden = false;
-    } else {
-      metaBadge.hidden = true;
-    }
+    const selectedId = selectedScenarioId();
+    const selectedScenario = scenarios.find(scenario => scenario.id === selectedId);
     $('loopApplyScenarioPrompt').hidden = !selectedScenario?.promptTemplate;
-    $('loopDeleteScenario').disabled = !scenarioSelect.value;
     $('loopDisarm').hidden = !activeArmed();
+    syncManageControls();
 
     // Tab badges
     updatePill('loopBadgeCheckpoints', cpEnabled ? 'On' : 'Off', cpEnabled ? 'active' : '');
@@ -382,10 +413,17 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     else updatePill('loopBadgeRollover', 'Off', 'warn');
     updatePill('loopBadgeSignals', String(signalRows.length), signalRows.length ? 'active' : '');
 
-    // Preset highlight & live summary
-    const matchedPreset = detectLoopPreset(draft);
-    for (const card of presetCards) {
-      card.setAttribute('aria-pressed', String(card.dataset.loopPreset === matchedPreset));
+    // Keep preset dropdown in sync when editing an unsaved setup
+    if (!selectedScenario) {
+      const matchedPreset = detectLoopPreset(draft);
+      const customOption = Array.from(scenarioSelect.children).find(node => node.tagName === 'OPTION' && node.value === '');
+      if (matchedPreset) {
+        if (customOption) customOption.remove();
+        scenarioSelect.value = `${PRESET_PREFIX}${matchedPreset}`;
+      } else {
+        if (!customOption) scenarioSelect.prepend(option('Custom', ''));
+        scenarioSelect.value = '';
+      }
     }
     const summaryHost = $('loopLiveSummary');
     summaryHost.replaceChildren(
@@ -495,10 +533,20 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     } });
   }
 
-  function applyScenarioSelection(id, fallback = LOOP_PRESETS.simple) {
-    const selected = loadScenarioOptions(id);
+  function applyScenarioSelection(value, fallback = LOOP_PRESETS.simple) {
+    const presetKey = presetKeyFromValue(value);
+    if (presetKey) {
+      const preset = LOOP_PRESETS[presetKey];
+      loadScenarioOptions(value, preset);
+      workflowFiles = [];
+      rememberWorkflow(undefined, '');
+      fillPolicy(preset);
+      renderAttachments();
+      return;
+    }
+    const selected = loadScenarioOptions(value, fallback);
     workflowFiles = selected?.attachments || [];
-    rememberWorkflow();
+    rememberWorkflow(undefined, selected?.id || '');
     fillPolicy(selected?.rules || fallback);
     renderAttachments();
     if (selected?.promptTemplate && !getContext().message.trim() && setPrompt) {
@@ -507,33 +555,38 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     }
   }
 
-  function renderScenarioList() {
-    const host = $('loopScenarioList');
-    if (!scenarios.length) { host.replaceChildren(element('div', 'No saved workflows yet. Save your current setup above to reuse it later.', 'loop-empty')); return; }
-    const rows = scenarios.map(scenario => {
-      const item = element('div', '', `loop-scenario-item${scenario.id === scenarioSelect.value ? ' active' : ''}`);
-      const info = element('div', '', 'loop-scenario-item-info');
-      info.append(element('div', scenario.name, 'loop-scenario-item-name'), element('div', describeLoopPolicy(scenario.rules) || 'Saved workflow', 'loop-scenario-item-sub'));
-      const actionsBox = element('div', '', 'loop-scenario-item-actions');
-      actionsBox.append(
-        button('Load', () => { applyScenarioSelection(scenario.id); renderView('config'); }),
-        button('Delete', () => deleteScenarioById(scenario.id)),
-      );
-      item.append(info, actionsBox);
-      return item;
-    });
-    host.replaceChildren(...rows);
-  }
+  function loadScenarioOptions(id = '', policyForPreset = null) {
+    const groups = [];
+    const presetGroup = element('optgroup');
+    presetGroup.label = 'Presets';
+    for (const [key, label] of PRESET_OPTIONS) {
+      presetGroup.append(option(label, `${PRESET_PREFIX}${key}`));
+    }
+    groups.push(presetGroup);
+    if (scenarios.length) {
+      const savedGroup = element('optgroup');
+      savedGroup.label = 'Saved workflows';
+      for (const scenario of scenarios) savedGroup.append(option(scenario.name, scenario.id));
+      groups.push(savedGroup);
+    }
 
-  function loadScenarioOptions(id = '') {
-    scenarioSelect.replaceChildren(option('Quick setup', ''), ...scenarios.map(scenario => option(scenario.name, scenario.id)));
-    scenarioSelect.value = scenarios.some(scenario => scenario.id === id) ? id : '';
-    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
-    $('loopScenarioName').value = selected?.name || '';
-    $('loopScenarioPrompt').value = selected?.promptTemplate || '';
+    const matchedSaved = scenarios.find(scenario => scenario.id === id) || null;
+    const requestedPreset = presetKeyFromValue(id);
+    const detectedPreset = !matchedSaved && !requestedPreset && policyForPreset ? detectLoopPreset(policyForPreset) : '';
+    const targetPreset = requestedPreset || detectedPreset || (!matchedSaved && !policyForPreset ? 'simple' : '');
+
+    if (!matchedSaved && !targetPreset) {
+      scenarioSelect.replaceChildren(option('Custom', ''), ...groups);
+      scenarioSelect.value = '';
+    } else {
+      scenarioSelect.replaceChildren(...groups);
+      scenarioSelect.value = matchedSaved ? matchedSaved.id : `${PRESET_PREFIX}${targetPreset}`;
+    }
+
+    $('loopScenarioName').value = matchedSaved?.name || '';
+    $('loopScenarioPrompt').value = matchedSaved?.promptTemplate || '';
     updateFields();
-    renderScenarioList();
-    return selected;
+    return matchedSaved;
   }
 
   async function perform(task) {
@@ -572,7 +625,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     dialog.showModal();
     setMessage('loopHistoryStatus', '');
     setMessage('loopManageStatus', '');
-    const saved = loadScenarioOptions(id);
+    const saved = loadScenarioOptions(id, armedRules || null);
     workflowFiles = (armedRules && selected.workflowFiles) || saved?.attachments || [];
     updateRun(loop);
     $('loopScenario').disabled = $('loopToggleSaveDrawer').disabled = true;
@@ -584,7 +637,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       rpc('loop/scenarios/list', {}).then(result => {
         if (opened !== scope) return;
         scenarios = result.scenarios || [];
-        const fresh = loadScenarioOptions(id);
+        const fresh = loadScenarioOptions(id, armedRules || null);
         if (restoring) {
           workflowFiles = fresh?.attachments || [];
           if (activeView !== 'edit') fillPolicy(fresh?.rules);
@@ -636,22 +689,23 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   function renderView(view) {
     activeView = view;
     hideTooltip();
-    const isConfig = view === 'config', isRunning = current?.status === 'running';
+    const isConfig = view === 'config', isManage = view === 'manage', isRunning = current?.status === 'running';
     const editing = view === 'edit';
     runEditor.setMode(editing);
     $('loopConfigPane').hidden = !isConfig && !editing;
-    $('loopManagePane').hidden = view !== 'manage';
+    $('loopManagePane').hidden = !isManage;
     $('loopHistoryPane').hidden = view !== 'history';
-    $('loopHeaderWorkflow').hidden = !isConfig;
-    $('loopHeaderModeLabel').hidden = isConfig;
-    $('loopHeaderModeLabel').textContent = editing ? 'Edit run' : view === 'manage' ? 'Manage workflows' : 'Run history';
+    $('loopHeaderWorkflow').hidden = !isConfig && !isManage;
+    $('loopHeaderModeLabel').hidden = isConfig || isManage;
+    $('loopHeaderModeLabel').textContent = editing ? 'Edit run' : 'Run history';
     $('loopToggleSaveDrawer').hidden = !isConfig;
     $('loopHistoryTab').hidden = !isConfig;
     $('loopConfigTab').hidden = isConfig || isRunning;
     $('loopEditRun').hidden = view !== 'history' || !isRunning || !Number.isInteger(current.settingsRevision);
-    $('loopToggleSaveDrawer').setAttribute('aria-pressed', String(view === 'manage'));
+    $('loopToggleSaveDrawer').setAttribute('aria-pressed', String(isManage));
     $('loopConfigTab').setAttribute('aria-pressed', String(isConfig));
     $('loopHistoryTab').setAttribute('aria-pressed', String(view === 'history'));
+    if (isManage) syncManageControls();
   }
 
   async function resumeInNewChat(loop) {
@@ -847,16 +901,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     });
   }
 
-  // Quick-start preset cards & cursor-following tooltips
-  for (const card of presetCards) {
-    card.addEventListener('click', () => {
-      hideTooltip();
-      const preset = LOOP_PRESETS[card.dataset.loopPreset];
-      if (!preset) return;
-      applyScenarioSelection('', preset);
-      setMessage('loopConfigStatus', '');
-    });
-  }
+  // Cursor-following tooltips
   for (const node of dialog.querySelectorAll('[data-tip]')) {
     node.addEventListener('mouseenter', e => scheduleTooltip(node.dataset.tip, e.clientX, e.clientY));
     node.addEventListener('mousemove', e => placeTooltip(e.clientX, e.clientY));
@@ -868,7 +913,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     });
     node.addEventListener('blur', hideTooltip);
   }
-  $('loopToggleSaveDrawer').addEventListener('click', () => { renderView('manage'); renderScenarioList(); $('loopScenarioName').focus(); });
+  $('loopToggleSaveDrawer').addEventListener('click', () => { renderView('manage'); $('loopScenarioName').focus(); });
+  $('loopScenarioName').addEventListener('input', syncManageControls);
 
   // Contextual 1-click fixes & Gap A/B/D/E controls
   function ensureModelNoProgressSignal() {
@@ -926,7 +972,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   });
   $('loopEnableCpForRollover').addEventListener('click', () => { $('loopCheckpointEnabled').checked = true; updateFields(); invalidatePreview(); });
   $('loopApplyScenarioPrompt').addEventListener('click', () => {
-    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
+    const selected = scenarios.find(scenario => scenario.id === selectedScenarioId());
     if (!selected?.promptTemplate) return;
     setPrompt?.(selected.promptTemplate);
     setMessage('loopConfigStatus', `Loaded prompt template from "${selected.name}" into the composer.`);
@@ -986,16 +1032,16 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       setMessage('loopConfigStatus', dependencyError.message, true);
       return;
     }
-    const template = scenarios.find(scenario => scenario.id === scenarioSelect.value)?.promptTemplate;
+    const scenarioId = selectedScenarioId();
+    const template = scenarios.find(scenario => scenario.id === scenarioId)?.promptTemplate;
     if (template && !getContext().message.trim()) setPrompt?.(template);
-    arm({ threadId: getContext().threadId, scenarioId: scenarioSelect.value, rules, workflowFiles });
-    rememberWorkflow();
+    arm({ threadId: getContext().threadId, scenarioId, rules, workflowFiles });
+    rememberWorkflow(undefined, scenarioId);
     dialog.close();
   });
   dialog.addEventListener('close', () => { scope++; hideTooltip(); });
   $('loopConfigTab').addEventListener('click', () => renderView('config'));
   $('loopHistoryTab').addEventListener('click', () => renderView('history'));
-  $('loopManageBack').addEventListener('click', () => renderView('config'));
   $('loopEditRun').addEventListener('click', () => {
     if (current?.status !== 'running') return;
     runEditor.load(current);
@@ -1025,13 +1071,20 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       if (!stillOpen()) return;
       scenarios = scenarios.filter(scenario => scenario.id !== id);
       if (activeArmed()?.scenarioId === id) arm(null);
-      const wasSelected = scenarioSelect.value === id;
-      if (wasSelected) applyScenarioSelection('');
+      const wasSelected = selectedScenarioId() === id;
+      if (wasSelected) applyScenarioSelection(`${PRESET_PREFIX}simple`);
       else loadScenarioOptions(scenarioSelect.value);
       renderAttachments();
       setMessage('loopManageStatus', 'Workflow deleted.');
     });
   }
+  const deleteConfirmDialog = $('loopDeleteConfirmDialog');
+  $('cancelLoopDelete')?.addEventListener('click', () => deleteConfirmDialog?.close());
+  $('confirmLoopDelete')?.addEventListener('click', () => {
+    const id = selectedScenarioId();
+    deleteConfirmDialog?.close();
+    if (id) deleteScenarioById(id);
+  });
   $('loopSaveScenario').addEventListener('click', () => perform(async stillOpen => {
     const rules = readPolicy();
     if (!rules) { renderView('config'); return; }
@@ -1039,7 +1092,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     if (dependencyError) { renderView('config'); selectStepTab(dependencyError.tab); throw new Error(dependencyError.message); }
     const name = $('loopScenarioName').value.trim();
     if (!name) { $('loopScenarioName').focus(); throw new Error('Enter a workflow name.'); }
-    const selected = scenarios.find(scenario => scenario.id === scenarioSelect.value);
+    const selected = scenarios.find(scenario => scenario.id === selectedScenarioId());
     const params = { name, rules, promptTemplate: $('loopScenarioPrompt').value, attachments: workflowFiles.map(file => file.id),
       ...(selected?.name.toLowerCase() === name.toLowerCase() ? { id: selected.id } : {}) };
     const { scenario } = await rpc('loop/scenarios/save', params);
@@ -1047,14 +1100,24 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     scenarios = [...scenarios.filter(item => item.id !== scenario.id), scenario];
     workflowFiles = scenario.attachments || [];
     loadScenarioOptions(scenario.id);
-    rememberWorkflow();
+    rememberWorkflow(undefined, scenario.id);
     const armed = activeArmed();
     if (armed?.scenarioId === scenario.id) arm({ ...armed, rules: scenario.rules, workflowFiles });
     renderAttachments();
     setMessage('loopManageStatus', `Saved workflow "${scenario.name}".`);
     setMessage('loopConfigStatus', `Saved workflow "${scenario.name}".`);
   }));
-  $('loopDeleteScenario').addEventListener('click', () => deleteScenarioById(scenarioSelect.value));
+  $('loopDeleteScenario').addEventListener('click', () => {
+    const selected = scenarios.find(scenario => scenario.id === selectedScenarioId());
+    if (!selected) return;
+    if (deleteConfirmDialog) {
+      $('loopDeleteConfirmName').textContent = `“${selected.name}”`;
+      deleteConfirmDialog.showModal();
+      $('cancelLoopDelete')?.focus();
+    } else {
+      deleteScenarioById(selected.id);
+    }
+  });
   $('loopPreviewButton').addEventListener('click', () => perform(async stillOpen => {
     const rules = readPolicy();
     if (!rules) return;
@@ -1065,7 +1128,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     }
     const { threadId, sourceClientId, message, uploaded, pending, project } = getContext();
     const { opener, attachments, effectiveAttachments, checkpoint, blockedReason, attachmentNotice } = await rpc('loop/preview', {
-      threadId, sourceClientId, message, rules, scenarioId: scenarioSelect.value, workflowAttachments: workflowFiles.map(file => file.id),
+      threadId, sourceClientId, message, rules, scenarioId: selectedScenarioId(), workflowAttachments: workflowFiles.map(file => file.id),
       attachments: uploaded.map(file => file.id),
     });
     if (!stillOpen()) return;
