@@ -127,6 +127,7 @@ export const RequestEventType = Object.freeze({
   CONVERSATION_CHANGED: 'source.conversation_changed',
   REQUEST_REPLACED: 'source.request_replaced',
   EFFECT_STARTED: 'effect.started',
+  ATTACHMENT_UPLOAD_PROGRESS: 'effect.attachment_upload_progress',
   EFFECT_SUCCEEDED: 'effect.succeeded',
   EFFECT_FAILED: 'effect.failed',
   EFFECT_CANCELLED: 'effect.cancelled',

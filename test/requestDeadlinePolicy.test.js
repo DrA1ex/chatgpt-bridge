@@ -63,6 +63,27 @@ test('one large upload can outlast the generic liveness budget without treating 
     { occurredAt: deadline.dueAt, receivedAt: deadline.dueAt })).state;
   assert.equal(ended.terminal.evidence.code, 'ATTACHMENT_UPLOAD_UNCONFIRMED');
   assert.match(ended.terminal.message, /The prompt was not sent/);
+
+  const progress = (current, at, fields) => reduceRequestState(current, createRequestEvent(
+    RequestEventType.ATTACHMENT_UPLOAD_PROGRESS, request.requestId, { effectId: upload.effectId, ...fields },
+    { occurredAt: at, receivedAt: at },
+  ));
+  const lastProgressAt = deadline.dueAt - 100;
+  const advanced = progress(started, lastProgressAt, { visible: 1, percent: 45 });
+  assert.equal(advanced.accepted, true);
+  const updatedDeadline = deadlineIntentsForRequest(advanced.state, options).find(item => item.kind === RequestDeadlineKind.EFFECT);
+  assert.equal(updatedDeadline.dueAt, lastProgressAt + upload.preconditions.uploadWaitMs + options.meaningfulProgressTimeoutMs);
+  assert.equal(progress(advanced.state, deadline.dueAt, { visible: 1, percent: 41 }).accepted, false);
+  assert.equal(progress(advanced.state, deadline.dueAt, { effectId: 'stale-effect', percent: 90 }).accepted, false);
+
+  const completedAt = deadline.dueAt + 500;
+  const completed = reduceRequestState(advanced.state, createRequestEvent(RequestEventType.EFFECT_SUCCEEDED, request.requestId, {
+    effectId: upload.effectId, effectType: upload.kind,
+  }, { occurredAt: completedAt, receivedAt: completedAt }));
+  assert.equal(deadlineIntentsForRequest(completed.state, options).find(item => item.kind === RequestDeadlineKind.PROGRESS_LIVENESS).dueAt,
+    completedAt + options.meaningfulProgressTimeoutMs);
+  assert.ok(completed.effects.some(effect => effect.type === 'prompt.execution.step_requested'));
+
   const referencesOnly = createPromptExecutionPlan({ request, attachments: references });
   assert.equal(referencesOnly.steps.find(step => step.kind === 'attachments.upload').preconditions.uploadWaitMs, 0);
 });

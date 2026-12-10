@@ -197,7 +197,7 @@
           await runObservedRequestEffect(request, currentStepKind, async () => {
             if (options.loopTarget) requireLoopTarget();
             if (uploads.length) await attachFiles(uploads, request, {
-              timeoutMs: Number(currentStep.preconditions?.uploadWaitMs) || undefined,
+              effect: currentStep,
               beforeUpload() {
                 if (getActiveRequest() !== request) throw new Error('The request ended before the file upload could start');
                 if (options.loopTarget) requireLoopTarget();

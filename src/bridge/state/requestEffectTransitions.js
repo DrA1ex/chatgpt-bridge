@@ -7,11 +7,12 @@ import {
   SourceConnection,
   SubmissionState,
 } from './requestEvents.js';
-import { appendDiagnostics, applySourceConnection, terminalResult, transitionTime } from './requestTransitions.js';
+import { appendDiagnostics, applySourceConnection, terminalResult, transitionTime, updateProgressTimestamp } from './requestTransitions.js';
 import { effectDomain, effectSlot, withEffectSlot } from './requestMachineSupport.js';
 
 const EFFECT_EVENTS = new Set([
   RequestEventType.EFFECT_STARTED,
+  RequestEventType.ATTACHMENT_UPLOAD_PROGRESS,
   RequestEventType.EFFECT_SUCCEEDED,
   RequestEventType.EFFECT_CANCELLED,
   RequestEventType.EFFECT_FAILED,
@@ -24,9 +25,32 @@ export function reduceRequestEffectTransition(state, event) {
   const data = event.data || {};
   const at = transitionTime(event);
   switch (event.type) {
+    case RequestEventType.ATTACHMENT_UPLOAD_PROGRESS: {
+      const upload = effectSlot(state, 'browser');
+      if (upload.activeType !== 'attachments.upload' || !upload.activeId || upload.activeId !== data.effectId) {
+        return { state, effects: [], deadlines: [], diagnostics: [], accepted: false };
+      }
+      const progress = { ...upload.progress };
+      let advanced = false;
+      for (const field of ['transferredBytes', 'prepared', 'visible', 'ready', 'percent']) {
+        const value = data[field];
+        if (!Number.isSafeInteger(value) || value <= (progress[field] || 0)) continue;
+        if (field === 'percent' && value > 100) continue;
+        progress[field] = value;
+        advanced = true;
+      }
+      if (!advanced) return { state, effects: [], deadlines: [], diagnostics: [], accepted: false };
+      return {
+        state: withEffectSlot(state, 'browser', { ...upload, progress, progressAt: at }),
+        effects: [], deadlines: [], diagnostics: [],
+      };
+    }
     case RequestEventType.EFFECT_STARTED: {
       const domain = effectDomain(data);
       const slot = effectSlot(state, domain);
+      if (slot.activeId && slot.activeId === data.effectId) {
+        return { state, effects: [], deadlines: [], diagnostics: [], accepted: false };
+      }
       if (slot.activeId && slot.activeId !== data.effectId) {
         return terminalResult(
           state,
@@ -100,7 +124,7 @@ export function reduceRequestEffectTransition(state, event) {
         && state.submission !== SubmissionState.SUBMITTED
         && preparationKinds.has(String(data.effectType || ''));
       return {
-        state: nextState,
+        state: continueExecution ? updateProgressTimestamp(nextState, event) : nextState,
         effects: continueExecution ? [{
           id: `prompt-execution-next:${state.requestId}:${data.effectId || event.eventId}`,
           type: RequestEffectType.PROMPT_EXECUTION_STEP,

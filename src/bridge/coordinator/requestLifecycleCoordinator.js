@@ -485,5 +485,13 @@ export class RequestLifecycleCoordinator {
     return this.cancellation.cancel(state, reason);
   }
 
+  recordAttachmentProgress(state, payload) {
+    if (!payload.effectId || !['files.attach.progress', 'files.attach.preparation_progress'].includes(payload.eventType)) return;
+    this.ingestRequestTransition(state, this.canonicalEvent(state, RequestEventType.ATTACHMENT_UPLOAD_PROGRESS, {
+      effectId: payload.effectId, transferredBytes: payload.transferredBytes, prepared: payload.prepared,
+      visible: payload.visible, ready: payload.ready, percent: payload.percent,
+    }, 'attachment_observation'));
+  }
+
 
 }

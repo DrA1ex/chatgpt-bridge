@@ -111,6 +111,7 @@ handleClientMessage(clientId, payload, envelope = null) {
     const diagnosticState = diagnosticRequestId ? this.pending.get(diagnosticRequestId) : null;
     if (diagnosticState && (!diagnosticState.clientId || diagnosticState.clientId === clientId)) {
       this.results.attachmentProgress(diagnosticState, payload);
+      this.lifecycle.recordAttachmentProgress(diagnosticState, payload);
       const diagnosticEvent = makeEvent(`diagnostic.${diagnosticName}`, {
         requestId: diagnosticRequestId,
         clientId,
@@ -126,7 +127,6 @@ handleClientMessage(clientId, payload, envelope = null) {
     });
     return;
   }
-
 
   const requestId = payload?.requestId;
   if (!requestId) return;

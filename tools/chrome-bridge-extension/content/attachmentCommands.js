@@ -19,13 +19,20 @@
     } = deps;
     const uploadBaselines = new WeakMap();
 
-async function attachFiles(attachments, request, { timeoutMs, beforeUpload } = {}) {
+async function attachFiles(attachments, request, { effect, timeoutMs, beforeUpload } = {}) {
+  const effectId = effect?.effectId;
   emitChatEvent(request, 'files.attach.started', { count: attachments.length, files: attachments.map(stripAttachmentContent) });
   const files = [];
+  let transferredBytes = 0;
+  const reportPreparation = (bytes = 0) => {
+    transferredBytes += bytes;
+    emitChatEvent(request, 'files.attach.preparation_progress', { effectId, transferredBytes, prepared: files.length });
+  };
 
   for (const attachment of attachments) {
     try {
-      files.push(await attachmentToFile(attachment));
+      files.push(await attachmentToFile(attachment, reportPreparation));
+      reportPreparation();
       diagnostic('file.prepared', { requestId: request.requestId, id: attachment.id, name: attachment.name, size: attachment.size });
     } catch (err) {
       diagnostic('file.prepare_failed', { requestId: request.requestId, id: attachment.id, name: attachment.name, message: err.message });
@@ -50,7 +57,8 @@ async function attachFiles(attachments, request, { timeoutMs, beforeUpload } = {
   diagnostic('file.input.changed', { requestId: request.requestId, count: files.length, names: files.map((file) => file.name) });
   emitChatEvent(request, 'files.attach.changed', { count: files.length, names: files.map((file) => file.name) });
 
-  await waitForAttachmentChips(files, request, timeoutMs ?? CONFIG.attachmentUploadTimeoutMs);
+  const idleTimeoutMs = timeoutMs ?? (Number(effect?.preconditions?.uploadWaitMs) || CONFIG.attachmentUploadTimeoutMs);
+  await waitForAttachmentChips(files, request, idleTimeoutMs, effectId);
   emitChatEvent(request, 'files.attach.done', { count: files.length, names: files.map((file) => file.name) });
 }
 
@@ -60,7 +68,7 @@ function stripAttachmentContent(attachment) {
   return rest;
 }
 
-async function attachmentToFile(attachment) {
+async function attachmentToFile(attachment, reportProgress) {
   const name = String(attachment.name || attachment.filename || attachment.id || 'attachment');
   const mime = String(attachment.mime || attachment.type || 'application/octet-stream');
 
@@ -73,7 +81,7 @@ async function attachmentToFile(attachment) {
   } else if (attachment.content) {
     file = new File([String(attachment.content)], name, { type: mime || 'text/plain' });
   } else if (attachment.url) {
-    const blob = await fetchAttachmentBlob(attachment.url, mime, attachment.size);
+    const blob = await fetchAttachmentBlob(attachment.url, mime, attachment.size, reportProgress);
     file = new File([blob], name, { type: blob.type || mime });
   } else {
     throw new Error(`Attachment has no content: ${name}`);
@@ -93,7 +101,7 @@ function base64ToUint8Array(base64) {
   return bytes;
 }
 
-async function fetchAttachmentBlob(url, mime, size) {
+async function fetchAttachmentBlob(url, mime, size, reportProgress) {
   // The background serializes binary bodies as number arrays. Keep each
   // response well below Chrome's runtime message limit.
   const chunkSize = 4 * 1024 * 1024;
@@ -104,6 +112,7 @@ async function fetchAttachmentBlob(url, mime, size) {
       const data = await fetchAttachmentThroughExtension(url, { Range: `bytes=${start}-${end}` }, 206);
       if (data.byteLength !== end - start + 1) throw new Error('Bridge returned an incomplete attachment chunk');
       chunks.push(data);
+      reportProgress(data.byteLength);
     }
     return new Blob(chunks, { type: mime });
   }
@@ -177,13 +186,16 @@ function findAttachButton() {
   }) || null;
 }
 
-function waitForAttachmentChips(files, request, timeoutMs) {
+function waitForAttachmentChips(files, request, timeoutMs, effectId) {
   const started = Date.now();
   const names = files.map((file) => file.name);
   return new Promise((resolve, reject) => {
     let lastProgress = '';
+    let mostVisible = 0;
+    let mostReady = 0;
+    let highestPercent = 0;
     const observer = new MutationObserver(() => inspect());
-    const timer = setTimeout(() => inspect(true), timeoutMs);
+    let timer = setTimeout(() => inspect(true), timeoutMs);
     const poll = typeof setInterval === 'function' ? setInterval(() => inspect(), 400) : null;
     observer.observe(document.body, {
       subtree: true, childList: true, characterData: true, attributes: true,
@@ -206,16 +218,23 @@ function waitForAttachmentChips(files, request, timeoutMs) {
           uploadBaselines.get(request).confirmedCards = fileCardLabels.length > 0;
           diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: Date.now() - started });
           resolve();
-        } else if (timedOut) {
-          throw Object.assign(new Error(`ChatGPT did not finish uploading the attachments within ${Math.ceil(timeoutMs / 1000)} seconds (${visible}/${names.length} files visible). The prompt was not sent.`), {
-            code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
-          });
         } else {
+          if (visible > mostVisible || readyCount > mostReady || percent > highestPercent) {
+            mostVisible = Math.max(mostVisible, visible);
+            mostReady = Math.max(mostReady, readyCount);
+            highestPercent = Math.max(highestPercent, percent);
+            clearTimeout(timer);
+            timer = setTimeout(() => inspect(true), timeoutMs);
+          } else if (timedOut) {
+            throw Object.assign(new Error(`ChatGPT showed no attachment upload progress for ${Math.ceil(timeoutMs / 1000)} seconds (${visible}/${names.length} files visible). The prompt was not sent.`), {
+              code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
+            });
+          }
           const progress = `${visible}:${readyCount}:${busy}:${percent ?? ''}`;
           if (progress !== lastProgress) {
             lastProgress = progress;
             emitChatEvent(request, 'files.attach.progress', {
-              visible, ready: readyCount, total: names.length, busy,
+              effectId, visible, ready: readyCount, total: names.length, busy,
               ...(percent != null ? { percent } : {}),
             });
           }

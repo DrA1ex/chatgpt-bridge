@@ -213,22 +213,29 @@ test('ZIP attachments use the active composer file input alongside hidden camera
   assert.deepEqual(visibleNames, filenames);
 });
 
-for (const outcome of ['ready', 'timeout', 'error']) {
+for (const outcome of ['ready', 'progress', 'timeout', 'error']) {
   test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
     let state = uploadFixture.uploading;
     let notify;
     let expire;
+    let timerCount = 0;
     let disconnected = false;
     const events = [];
     const input = { getAttribute: () => null, hasAttribute: () => false, dispatchEvent() {} };
     const root = {
       getAttribute: name => name === 'aria-busy' && state.busy ? 'true' : null,
-      querySelectorAll: selector => selector === 'input[type="file"]' ? [input] : [],
+      querySelectorAll(selector) {
+        if (selector === 'input[type="file"]') return [input];
+        if (state.percent != null && selector.includes('[role="progressbar"]')) {
+          return [{ getAttribute: name => name === 'aria-valuenow' ? String(state.percent) : null }];
+        }
+        return [];
+      },
     };
     const body = {};
     const sandbox = vm.createContext({ File, Blob, Event: class {},
       document: { body },
-      setTimeout(callback, timeout) { assert.equal(timeout, 520_000); expire = callback; return 1; },
+      setTimeout(callback, timeout) { assert.equal(timeout, 520_000); expire = callback; return ++timerCount; },
       clearTimeout() { expire = null; },
       MutationObserver: class {
         constructor(callback) { notify = callback; }
@@ -243,7 +250,7 @@ for (const outcome of ['ready', 'timeout', 'error']) {
     const api = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
       CONFIG: { attachmentUploadTimeoutMs: 90_000 },
       emitChatEvent(_request, name, data) { events.push([name, data]); }, diagnostic() {},
-      findComposerRoot: () => root,
+      findComposerRoot: () => root, isVisible: () => true,
       findSendButton: () => state.sendEnabled ? {} : null,
       visibleText: node => (node === body || state.visibleFiles ? uploadFixture.name : '') + (state.error || ''),
     });
@@ -252,7 +259,17 @@ for (const outcome of ['ready', 'timeout', 'error']) {
     assert.ok(events.some(([name, data]) => name === 'files.attach.progress' && data.visible === 1 && data.busy));
     assert.ok(!disconnected);
 
-    if (outcome === 'ready') {
+    if (outcome === 'progress') {
+      const before = timerCount;
+      state = { ...uploadFixture.uploading, percent: 40 };
+      expire();
+      assert.equal(timerCount, before + 1, 'forward progress at the old deadline renews the idle budget');
+      assert.equal(events.at(-1)[1].percent, 40);
+      state = { ...state, percent: 30 };
+      notify();
+      assert.equal(timerCount, before + 1, 'a percentage regression cannot renew the idle budget');
+    }
+    if (outcome === 'ready' || outcome === 'progress') {
       state = uploadFixture.settled;
       notify();
       await pending;
