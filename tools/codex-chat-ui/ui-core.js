@@ -346,6 +346,60 @@ export function diagnosticPreview(value) {
   return typeof projected === 'string' ? projected : JSON.stringify(projected);
 }
 
+export function reconcileChildren(parent, children, beforeChange) {
+  const desired = new Set(children);
+  for (const child of Array.from(parent.children)) {
+    if (!desired.has(child)) {
+      beforeChange();
+      child.remove();
+    }
+  }
+
+  let next = parent.firstElementChild;
+  for (const child of children) {
+    if (child === next) {
+      next = next.nextElementSibling;
+    } else {
+      beforeChange();
+      parent.insertBefore(child, next);
+    }
+  }
+}
+
+export function preserveTranscriptScroll(scroll, host, itemKeys) {
+  let position;
+  let anchor;
+
+  return {
+    capture() {
+      if (position) return;
+      const top = scroll.scrollTop;
+      position = { top, atBottom: scroll.scrollHeight - scroll.clientHeight - top <= 2 };
+      if (position.atBottom) return;
+      const viewportTop = scroll.getBoundingClientRect().top;
+      for (const child of host.children) {
+        if (!itemKeys.has(child.dataset.itemKey)) continue;
+        const bounds = child.getBoundingClientRect();
+        if (bounds.bottom <= viewportTop) continue;
+        anchor = { child, offset: bounds.top - viewportTop };
+        break;
+      }
+    },
+    restore() {
+      if (!position) return;
+      if (position.atBottom) {
+        scroll.scrollTop = scroll.scrollHeight;
+      } else if (anchor) {
+        const offset = anchor.child.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+        const difference = offset - anchor.offset;
+        if (Math.abs(difference) > 0.5) scroll.scrollTop += difference;
+      } else if (scroll.scrollTop !== position.top) {
+        scroll.scrollTop = position.top;
+      }
+    },
+  };
+}
+
 function observedBrowserCounts({ second, minute }) {
   if (!second || !minute) return '';
   return `${second.count}/${second.limit} in 1s, ${minute.count}/${minute.limit} in 60s`;

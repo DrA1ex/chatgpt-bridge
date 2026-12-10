@@ -144,11 +144,11 @@ for (const scenario of [
 ]) {
   test(`URL attachment ${scenario.name}`, async () => {
     const inputEvents = [];
-    const input = { dispatchEvent(event) { inputEvents.push(event.type); } };
-    const root = { getAttribute: () => null, querySelectorAll: () => [] };
+    const input = { getAttribute: () => null, hasAttribute: () => false, dispatchEvent(event) { inputEvents.push(event.type); } };
+    const root = { getAttribute: () => null, querySelectorAll: selector => selector === 'input[type="file"]' ? [input] : [] };
     const sandbox = vm.createContext({ File, Blob, Event: class { constructor(type) { this.type = type; } },
       fetch: async () => new Response(scenario.content),
-      document: { body: {}, querySelectorAll: () => [input] },
+      document: { body: {} },
       setTimeout, clearTimeout,
       MutationObserver: class { observe() {} disconnect() {} },
       DataTransfer: class {
@@ -174,6 +174,45 @@ for (const scenario of [
 
 const uploadFixture = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/attachment-upload-observations.json', import.meta.url), 'utf8'));
 
+test('ZIP attachments use the active composer file input alongside hidden camera and media inputs', async () => {
+  const filenames = ['archive.zip', 'notes.zip'];
+  const selected = [];
+  let visibleNames = [];
+  const surfaces = uploadFixture.composerInputs.map(surface => ({
+    active: surface.active,
+    inputs: surface.inputs.map(attributes => ({
+      multiple: 'multiple' in attributes,
+      getAttribute: name => attributes[name] ?? null,
+      hasAttribute: name => name in attributes,
+      dispatchEvent(event) {
+        if (event.type !== 'change') return;
+        selected.push([surface.active, attributes['aria-label']]);
+        if (surface.active && !attributes.accept) visibleNames = this.files.map(file => file.name);
+      },
+    })),
+  }));
+  const root = {
+    getAttribute: () => null,
+    querySelectorAll: selector => selector === 'input[type="file"]' ? surfaces.find(surface => surface.active).inputs : [],
+  };
+  const sandbox = vm.createContext({
+    File, Event: class { constructor(type) { this.type = type; } }, setTimeout, clearTimeout,
+    document: { body: {}, querySelectorAll: () => surfaces.flatMap(surface => surface.inputs) },
+    MutationObserver: class { observe() {} disconnect() {} },
+    DataTransfer: class {
+      constructor() { this.files = []; this.items = { add: file => this.files.push(file) }; }
+    },
+  });
+  vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/attachmentCommands.js', 'utf8'), sandbox);
+  const { attachFiles } = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
+    CONFIG: { attachmentUploadTimeoutMs: 30 }, emitChatEvent() {}, diagnostic() {},
+    findComposerRoot: () => root, visibleText: () => visibleNames.join('\n'),
+  });
+  await attachFiles(filenames.map(name => ({ name, content: 'fixture' })), { requestId: 'upload' });
+  assert.deepEqual(selected, [[true, 'Прикрепить файлы']]);
+  assert.deepEqual(visibleNames, filenames);
+});
+
 for (const outcome of ['ready', 'timeout', 'error']) {
   test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
     let state = uploadFixture.uploading;
@@ -181,14 +220,14 @@ for (const outcome of ['ready', 'timeout', 'error']) {
     let expire;
     let disconnected = false;
     const events = [];
+    const input = { getAttribute: () => null, hasAttribute: () => false, dispatchEvent() {} };
     const root = {
       getAttribute: name => name === 'aria-busy' && state.busy ? 'true' : null,
-      querySelectorAll: () => [],
+      querySelectorAll: selector => selector === 'input[type="file"]' ? [input] : [],
     };
     const body = {};
-    const input = { dispatchEvent() {} };
     const sandbox = vm.createContext({ File, Blob, Event: class {},
-      document: { body, querySelectorAll: () => [input] },
+      document: { body },
       setTimeout(callback, timeout) { assert.equal(timeout, 520_000); expire = callback; return 1; },
       clearTimeout() { expire = null; },
       MutationObserver: class {

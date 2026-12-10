@@ -33,7 +33,7 @@ async function attachFiles(attachments, request, { timeoutMs, beforeUpload } = {
   }
 
   beforeUpload?.();
-  const input = await waitForFileInput(request);
+  const input = await waitForFileInput(request, files.length);
   beforeUpload?.();
   const dataTransfer = new DataTransfer();
   for (const file of files) dataTransfer.items.add(file);
@@ -126,8 +126,8 @@ function fetchAttachmentThroughExtension(url, headers, expectedStatus = 200) {
   });
 }
 
-async function waitForFileInput(request, timeoutMs = 10_000) {
-  const existing = findFileInput();
+async function waitForFileInput(request, fileCount, timeoutMs = 10_000) {
+  const existing = findFileInput(fileCount);
   if (existing) return existing;
 
   const attachButton = findAttachButton();
@@ -141,20 +141,29 @@ async function waitForFileInput(request, timeoutMs = 10_000) {
 
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    const input = findFileInput();
+    const input = findFileInput(fileCount);
     if (input) return input;
     await delay(200);
   }
 
-  throw new Error('File input not found in ChatGPT composer');
+  throw Object.assign(new Error('The active ChatGPT composer did not expose a file attachment control. The prompt was not sent.'), {
+    code: 'ATTACHMENT_UPLOAD_FAILED',
+  });
 }
 
-function findFileInput() {
-  return Array.from(document.querySelectorAll('input[type="file"]')).find((input) => !input.disabled) || null;
+function findFileInput(fileCount) {
+  const root = findComposerRoot();
+  if (!root || root === document.body) return null;
+  // The composer also mounts separate hidden camera and media inputs.
+  return Array.from(root.querySelectorAll('input[type="file"]')).find(input =>
+    !input.disabled && !input.getAttribute('accept')?.trim() && !input.hasAttribute('capture')
+    && (fileCount === 1 || input.multiple)) || null;
 }
 
 function findAttachButton() {
-  const buttons = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isUsableButton);
+  const root = findComposerRoot();
+  if (!root || root === document.body) return null;
+  const buttons = Array.from(root.querySelectorAll('button, [role="button"]')).filter(isUsableButton);
   return buttons.find((button) => {
     const text = [button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-testid'), button.innerText || button.textContent || ''].filter(Boolean).join(' ');
     return /attach|upload|file|add photos|paperclip|прикреп|загруз|файл|скреп/i.test(text);

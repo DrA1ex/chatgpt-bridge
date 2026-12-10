@@ -1,6 +1,26 @@
 {
-  "source": "Sanitized browser observation of a background upload. The settled state models the expected composer change.",
+  "source": "Sanitized browser observations of background upload states and a ChatGPT page with two mounted composers. The settled state models the expected composer change.",
   "name": "sample.txt",
   "uploading": { "visibleFiles": 1, "busy": true, "sendEnabled": false },
-  "settled": { "visibleFiles": 1, "busy": false, "sendEnabled": false }
+  "settled": { "visibleFiles": 1, "busy": false, "sendEnabled": false },
+  "composerInputs": [
+    {
+      "active": false,
+      "inputs": [
+        { "aria-label": "Сделать фото", "accept": "image/*", "capture": "environment" },
+        { "aria-label": "Прикрепить фото или видео", "accept": "image/*,video/*", "multiple": "" },
+        { "aria-label": "Прикрепить фото", "accept": "image/*", "multiple": "" },
+        { "aria-label": "Прикрепить файлы", "multiple": "" }
+      ]
+    },
+    {
+      "active": true,
+      "inputs": [
+        { "aria-label": "Сделать фото", "accept": "image/*", "capture": "environment" },
+        { "aria-label": "Прикрепить фото или видео", "accept": "image/*,video/*", "multiple": "" },
+        { "aria-label": "Прикрепить фото", "accept": "image/*", "multiple": "" },
+        { "aria-label": "Прикрепить файлы", "multiple": "" }
+      ]
+    }
+  ]
 }

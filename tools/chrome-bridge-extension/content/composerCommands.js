@@ -286,7 +286,11 @@ async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesCompos
         if (found) finish(found);
       });
       observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ['aria-disabled', 'aria-label', 'data-testid', 'disabled', 'value'] });
+        attributeFilter: [
+          'aria-disabled', 'aria-hidden', 'aria-label', 'class', 'data-appearance', 'data-state',
+          'data-testid', 'disabled', 'hidden', 'style', 'type', 'value',
+          'chatgpt-library-file-mention-id', 'chatgpt-library-file-mention-file-id',
+        ] });
       const timer = setTimeout(() => finish(ready() || null), limit);
     });
   } else {
@@ -296,15 +300,35 @@ async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesCompos
     }
   }
   diagnostic(button ? 'prompt.submit.ready' : 'prompt.submit.waiting', {
-    requestId: request?.requestId || '', waitedMs: Date.now() - started, sendButtonVisible: Boolean(button),
+    requestId: request?.requestId || '', waitedMs: Date.now() - started,
+    sendButtonVisible: Boolean(button || findSendButton([findComposerRootStrict()].filter(Boolean))),
+    composerMatches: Boolean(button || matchesComposer()),
   });
   return button || null;
+}
+
+function composerSubmissionError(code, message, reason) {
+  return Object.assign(new Error(message), {
+    code, provenNotExecuted: true,
+    cancellationEvidence: { source: 'composer', reason },
+  });
+}
+
+function composerTextChangedError() {
+  return composerSubmissionError('COMPOSER_TEXT_CHANGED', 'ChatGPT changed the composer text before it could be sent',
+    'composer_text_changed_before_submit');
+}
+
+function promptSendNotReadyError() {
+  return composerSubmissionError('PROMPT_SUBMIT_NOT_READY', 'ChatGPT showed the Library files but did not enable Send. The prompt was not sent.',
+    'prompt_send_control_not_available');
 }
 
 async function enterPrompt(message, request, options = {}) {
   const kind = String(options.kind || 'prompt');
   const expectedText = options.submittedText ?? message;
   const mentions = options.libraryReferences || [];
+  const library = mentions.length ? globalThis.ChatGptLibraryFileMentions : null;
   const ackTimeoutMs = resolveSubmissionAckTimeoutMs(request, kind);
   const baselineTurnKeys = new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
 
@@ -323,12 +347,19 @@ async function enterPrompt(message, request, options = {}) {
   if (!findChatMain()) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
-  if (mentions.length) {
-    const library = globalThis.ChatGptLibraryFileMentions;
+  if (library) {
     composer.focus();
     setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
-    const matches = () => composerMatchesText(findComposer(), expectedText) && library.matches(findComposer(), mentions);
-    if (!await waitForPromptSendButton(request, 900, matches)) throw library.missingReferenceError();
+    const matches = () => {
+      const liveComposer = findComposer();
+      return library.matches(liveComposer, mentions) && composerMatchesText(liveComposer, expectedText);
+    };
+    if (!await waitForPromptSendButton(request, 10_000, matches)) {
+      const liveComposer = findComposer();
+      if (!library.matches(liveComposer, mentions)) throw library.missingReferenceError();
+      if (!composerMatchesText(liveComposer, expectedText)) throw composerTextChangedError();
+      throw promptSendNotReadyError();
+    }
   } else if (message.trim()) {
     await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer' });
     diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
@@ -346,14 +377,18 @@ async function enterPrompt(message, request, options = {}) {
     } else {
       evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
       // Read the live send control again after React settles the composer.
-      const readyButton = await waitForPromptSendButton(request, 1_000);
+      const readyButton = library ? null : await waitForPromptSendButton(request, 1_000);
       method = submitComposer(composer, request, {
         kind,
         attempt: 1,
         button: readyButton || undefined,
+        requireSendButton: Boolean(library),
         expectedText,
-        onSubmissionBoundary: mentions.length ? () => {
-          const library = globalThis.ChatGptLibraryFileMentions;
+        onSubmissionBoundary: library ? () => {
+          if (getActiveRequest() !== request) {
+            throw composerSubmissionError('PROMPT_SUBMIT_NOT_READY', 'The request ended before the prompt could be sent.',
+              'request_ended_before_submit');
+          }
           if (!library.matches(findComposer(), mentions)) throw library.missingReferenceError();
           options.onSubmissionBoundary?.();
         } : options.onSubmissionBoundary,
@@ -407,11 +442,7 @@ function submitComposer(composer, request, options = {}) {
   const kind = String(options.kind || 'prompt');
   const attempt = Number(options.attempt || 1);
   if (options.expectedText?.trim() && !composerMatchesText(findComposer(), options.expectedText)) {
-    const error = new Error('ChatGPT changed the composer text before it could be sent');
-    error.code = 'COMPOSER_TEXT_CHANGED';
-    error.provenNotExecuted = true;
-    error.cancellationEvidence = { source: 'composer', reason: 'composer_text_changed_before_submit' };
-    throw error;
+    throw composerTextChangedError();
   }
   const composerRoot = findComposerRootStrict();
   const roots = [composerRoot].filter(Boolean);
@@ -435,6 +466,7 @@ function submitComposer(composer, request, options = {}) {
     throw error;
   }
 
+  if (options.requireSendButton) throw promptSendNotReadyError();
   const form = composer.closest?.('form') || (composerRoot?.tagName === 'FORM' ? composerRoot : composerRoot?.closest?.('form')) || null;
   if (form && typeof form.requestSubmit === 'function') {
     diagnostic('send_button.not_found_form_submit_fallback', { requestId: request.requestId, kind, attempt });

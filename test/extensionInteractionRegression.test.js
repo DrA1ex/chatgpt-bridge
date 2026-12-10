@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import { bootstrapExtensionContentRuntime } from './helpers/extensionContentRuntime.js';
 
 function composerDependencies(overrides = {}) {
@@ -67,6 +68,122 @@ test('ordinary send becomes ready on a DOM mutation while hidden-tab timers are 
   observeMutation();
   assert.equal(await result, send);
 });
+
+const libraryComposer = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/library-composer-readiness.json', import.meta.url), 'utf8'));
+
+for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed text', 'ended request']) {
+  test(`Library submission handles ${outcome}`, async () => {
+    const { sandbox } = await bootstrapExtensionContentRuntime();
+    const library = sandbox.ChatGptLibraryFileMentions;
+    const references = libraryComposer.references.map(library.parse);
+    const submittedText = [libraryComposer.message, ...references.map(file => file.name)].join('\n');
+    let time = 0;
+    const observers = new Set();
+    const timers = new Map();
+    sandbox.Date = { now: () => time };
+    sandbox.setTimeout = (run, timeout) => {
+      const id = Symbol();
+      timers.set(id, { run, at: time + timeout });
+      return id;
+    };
+    sandbox.clearTimeout = id => timers.delete(id);
+    sandbox.MutationObserver = class {
+      constructor(notify) { this.notify = notify; }
+      observe(_target, options) { this.attributes = options.attributeFilter; observers.add(this); }
+      disconnect() { observers.delete(this); }
+    };
+    sandbox.DataTransfer = class extends Map {
+      setData(type, data) { this.set(type, data); }
+    };
+    sandbox.ClipboardEvent = class { constructor(type, data) { Object.assign(this, { type }, data); } };
+    sandbox.InputEvent = class { constructor(type) { this.type = type; } };
+    sandbox.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    sandbox.document.createRange = () => ({ selectNodeContents() {} });
+    const advance = (to) => {
+      time = to;
+      for (const [id, timer] of timers) {
+        if (timer.at > to) continue;
+        timers.delete(id);
+        timer.run();
+      }
+    };
+
+    let clicks = 0;
+    let pastes = 0;
+    let sendEnabled = outcome === 'wrong file ID' || outcome === 'changed text';
+    const send = {
+      isConnected: true,
+      getAttribute(name) {
+        return name === 'aria-disabled' ? String(!sendEnabled) : libraryComposer.sendButton[name] ?? null;
+      },
+      click() { clicks++; editor.innerText = ''; editor.textContent = ''; },
+    };
+    const form = {
+      tagName: 'FORM', matches: () => false,
+      querySelectorAll: selector => selector === 'button[type="submit"]' ? [send] : [],
+      requestSubmit() { assert.fail('Library submission needs a verified Send button'); },
+    };
+    const main = { isConnected: true, contains: node => node === editor, querySelectorAll: () => [] };
+    const editor = {
+      tagName: 'DIV', isContentEditable: true, innerText: '', textContent: '',
+      getAttribute: name => name === 'contenteditable' ? 'true' : null,
+      closest: selector => selector === 'form' ? form : main,
+      focus() {},
+      querySelectorAll: () => libraryComposer.mentions.map((attributes, index) => ({
+        getAttribute: name => outcome === 'wrong file ID' && index === 1 && name === 'chatgpt-library-file-mention-file-id'
+          ? 'file_000000000003' : attributes[name] ?? null,
+      })),
+      dispatchEvent(event) {
+        if (event.type !== 'paste') return;
+        pastes++;
+        const text = event.clipboardData.get('text/plain');
+        this.innerText = this.textContent = outcome === 'changed text' ? `${text}\nExtra text` : text;
+      },
+    };
+    sandbox.document.querySelectorAll = selector => selector.includes('#prompt-textarea[contenteditable]') ? [editor] : [];
+    const request = { requestId: 'library-submit', options: {} };
+    let activeRequest = request;
+    const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
+      CONFIG: { promptSubmitAckTimeoutMs: 1_000 },
+      getActiveRequest: () => activeRequest,
+    }));
+    let checkedBoundary = 0;
+    const pending = commands.enterPrompt(libraryComposer.message, request, {
+      libraryReferences: references, submittedText,
+      onSubmissionBoundary: () => { checkedBoundary++; },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pastes, 1);
+    assert.equal(clicks, 0);
+
+    if (outcome === 'late Send' || outcome === 'ended request') {
+      advance(1_600);
+      if (outcome === 'ended request') activeRequest = null;
+      sendEnabled = true;
+      for (const observer of observers) {
+        if (observer.attributes.includes('aria-disabled')) observer.notify();
+      }
+      if (activeRequest) {
+        assert.equal((await pending).confirmed, true);
+        assert.equal(checkedBoundary, 1);
+        assert.equal(clicks, 1);
+      } else {
+        await assert.rejects(pending, { code: 'PROMPT_SUBMIT_NOT_READY', provenNotExecuted: true });
+        assert.equal(checkedBoundary, 0);
+        assert.equal(clicks, 0);
+      }
+    } else {
+      const codes = { 'disabled Send': 'PROMPT_SUBMIT_NOT_READY', 'wrong file ID': 'ATTACHMENTS_MISSING_BEFORE_SUBMIT',
+        'changed text': 'COMPOSER_TEXT_CHANGED' };
+      const rejected = assert.rejects(pending, { code: codes[outcome], provenNotExecuted: true });
+      advance(10_000);
+      await rejected;
+      assert.equal(checkedBoundary, 0);
+      assert.equal(clicks, 0);
+    }
+    assert.equal(pastes, 1);
+  });
+}
 
 test('reuses verified readiness only for the same request and mounted chat surface', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();

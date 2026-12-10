@@ -18,6 +18,8 @@ import {
   isUiActionText,
   keepManualBrowserTab,
   mergeItemsById,
+  preserveTranscriptScroll,
+  reconcileChildren,
   recoveredArtifactItems,
   reconcileArtifactItems,
 } from '../tools/codex-chat-ui/ui-core.js';
@@ -35,6 +37,73 @@ import {
   planResumeFiles,
 } from '../tools/codex-chat-ui/loop-ui.js';
 import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
+
+test('transcript updates keep surviving rows in place and preserve the reader position', () => {
+  const children = [];
+  const changes = [];
+  const remove = node => children.splice(children.indexOf(node), 1);
+  const host = {
+    children,
+    get firstElementChild() { return children[0] || null; },
+    insertBefore(node, next) {
+      if (children.includes(node)) remove(node);
+      children.splice(next ? children.indexOf(next) : children.length, 0, node);
+      changes.push(['insert', node.dataset.itemKey]);
+    },
+  };
+  let scrollTop = 320;
+  const scroll = {
+    clientHeight: 300,
+    get scrollHeight() { return children.reduce((total, row) => total + row.height, 0); },
+    get scrollTop() { return scrollTop; },
+    set scrollTop(value) {
+      changes.push(['scroll']);
+      scrollTop = Math.min(value, this.scrollHeight - this.clientHeight);
+    },
+    getBoundingClientRect: () => ({ top: 0 }),
+  };
+  const row = itemKey => ({
+    dataset: { itemKey },
+    height: 100,
+    get nextElementSibling() { return children[children.indexOf(this) + 1] || null; },
+    getBoundingClientRect() {
+      const top = children.slice(0, children.indexOf(this)).reduce((total, child) => total + child.height, 0) - scrollTop;
+      return { top, bottom: top + this.height };
+    },
+    remove() {
+      remove(this);
+      changes.push(['remove', itemKey]);
+    },
+  });
+  const original = Array.from({ length: 7 }, (_, index) => row(String(index)));
+  children.push(...original);
+  const update = (rows, mutate = () => {}) => {
+    const position = preserveTranscriptScroll(scroll, host, new Set(rows.map(node => node.dataset.itemKey)));
+    mutate(position.capture);
+    reconcileChildren(host, rows, position.capture);
+    position.restore();
+  };
+
+  update(original);
+  assert.deepEqual(changes, []);
+  const readingOffset = original[3].getBoundingClientRect().top;
+  const appended = [...original, row('new')];
+  update(appended);
+  assert.equal(scroll.scrollTop, 320, '80 px from the bottom still counts as reading history');
+  assert.deepEqual(changes.splice(0), [['insert', 'new']]);
+
+  const revised = [row('earlier'), ...appended.slice(1)];
+  update(revised, capture => {
+    capture();
+    original[1].height += 40;
+  });
+  assert.equal(original[3].getBoundingClientRect().top, readingOffset);
+  assert.deepEqual(changes.splice(0), [['remove', '0'], ['insert', 'earlier'], ['scroll']]);
+
+  scroll.scrollTop = scroll.scrollHeight;
+  update([...revised, row('tail')]);
+  assert.equal(scroll.scrollTop, scroll.scrollHeight - scroll.clientHeight);
+});
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');

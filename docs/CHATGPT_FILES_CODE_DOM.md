@@ -27,9 +27,11 @@ This document covers:
 
 ## 3. Input attachment discovery
 
-Prefer a real file input reached through the composer attachment trigger. Do not assign `input.files` with ordinary page JavaScript. Use the extension/browser file chooser path that activates the same React upload flow as a user action.
+Use the general-purpose file input inside the active composer. Other mounted forms and the active composer's camera and media inputs may appear earlier in document order. The extension sets the files on the composer input and dispatches the input and change events that start ChatGPT's upload flow.
 
 Attachment readiness requires evidence that each requested file has mounted in the composer and no longer has an active upload or error state. The extension observes composer changes so an inactive tab can surface upload completion without timer polling. Send may become enabled only after prompt text is entered. The server budgets upload confirmation by the total bytes in the upload stage, excluding native Library mentions. If the live upload times out, the request stops before submission and reports the upload error. An interrupted or reloaded stage still requires evidence-based reconciliation. Do not infer the number of files from the number of visible remove buttons because grouped attachments and previews can add unrelated controls.
+
+For Library mentions, the extension waits for the composer text, exact Library and file IDs, and an enabled Send control. It rechecks the IDs at the click boundary and reports a missing reference separately from an unavailable Send control.
 
 A pre-submit attachment record should include:
 

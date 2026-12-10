@@ -1,0 +1,33 @@
+{
+  "source": "Sanitized ChatGPT composer with a binary upload and two inline Library references. The regression models Send becoming ready after the old wait expired.",
+  "message": "Compare the two Library files with the uploaded archive.",
+  "references": [
+    {
+      "name": "first.zip",
+      "libraryReference": "chatgpt-library-file://libfile_000000000001?fileId=file_000000000001&mimeType=application%2Fzip&entrypoint=composer_library_picker"
+    },
+    {
+      "name": "second.zip",
+      "libraryReference": "chatgpt-library-file://libfile_000000000002?fileId=file_000000000002&mimeType=application%2Fzip&entrypoint=composer_library_picker"
+    }
+  ],
+  "mentions": [
+    {
+      "data-appearance": "inline-mention",
+      "role": "button",
+      "contenteditable": "false",
+      "chatgpt-library-file-mention-id": "libfile_000000000001",
+      "chatgpt-library-file-mention-file-id": "file_000000000001",
+      "chatgpt-library-file-mention-title": "first.zip"
+    },
+    {
+      "data-appearance": "inline-mention",
+      "role": "button",
+      "contenteditable": "false",
+      "chatgpt-library-file-mention-id": "libfile_000000000002",
+      "chatgpt-library-file-mention-file-id": "file_000000000002",
+      "chatgpt-library-file-mention-title": "second.zip"
+    }
+  ],
+  "sendButton": { "type": "submit", "aria-label": "Отправить", "data-state": "closed" }
+}

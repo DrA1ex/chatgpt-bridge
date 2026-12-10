@@ -200,10 +200,12 @@
         });
         throw error;
       }
-      const cancelled = Boolean(error?.provenNotExecuted === true);
+      const sendStoppedBeforeClick = effectType === 'prompt.submit' && error?.code === 'PROMPT_SUBMIT_NOT_READY'
+        && error.provenNotExecuted === true;
+      const cancelled = error?.provenNotExecuted === true && !sendStoppedBeforeClick;
       const uploadStoppedBeforeSubmit = effectType === 'attachments.upload'
         && ['ATTACHMENT_UPLOAD_FAILED', 'ATTACHMENT_UPLOAD_UNCONFIRMED'].includes(error?.code);
-      const uncertain = !cancelled && !uploadStoppedBeforeSubmit && (browserActionCompleted || writeEffect);
+      const uncertain = !cancelled && !uploadStoppedBeforeSubmit && !sendStoppedBeforeClick && (browserActionCompleted || writeEffect);
       const status = cancelled ? 'cancelled' : (uncertain ? 'uncertain' : 'failed');
       const failure = {
         ...basePayload,

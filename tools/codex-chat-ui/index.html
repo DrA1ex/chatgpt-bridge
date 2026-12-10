@@ -2483,6 +2483,8 @@ import {
   isUiActionText,
   keepManualBrowserTab,
   mergeItemsById,
+  preserveTranscriptScroll,
+  reconcileChildren,
   diagnosticPreview,
   browserRateNoticeText,
   browserRateBudgetText
@@ -3103,6 +3105,7 @@ import katex from './vendor/katex.mjs';
       const previous = currentItems.find(item => item.id === params.itemId);
       if (previous?.status === 'completed') return;
       answerRevision++;
+      if (previous?.status === 'in_progress' && itemText(previous) === params.text) return;
       currentItems = mergeItemsById(currentItems, [{
         id: params.itemId, threadId: currentThreadId, turnId: notifiedTurnId, type: 'agent_message',
         status: 'in_progress', createdAt: previous?.createdAt || new Date().toISOString(),
@@ -3431,7 +3434,6 @@ import katex from './vendor/katex.mjs';
       dismissBtn.className = 'ghost status-banner-dismiss icon-close';
       dismissBtn.title = 'Dismiss for this version';
       dismissBtn.setAttribute('aria-label', 'Dismiss extension update notice');
-      dismissBtn.textContent = '×';
       dismissBtn.addEventListener('click', () => {
         extensionUpdateDismissedKey = extensionUpdateKey(status);
         renderExtensionUpdateBanner();
@@ -4585,19 +4587,25 @@ import katex from './vendor/katex.mjs';
       const revision = answerRevision;
       const result = await rpc('turn/get', { turnId: requestedTurn, view: 'chat' });
       if (!result?.turn || currentTurnId !== requestedTurn) return;
+      const previousActive = currentTurnIsActive();
+      const previousArtifacts = syntheticArtifactsFromCurrentTurn();
       currentTurn = result.turn;
       const incoming = Array.isArray(result.items) ? result.items : [];
       const live = revision === answerRevision ? [] : currentItems.filter(item => item.type === 'agent_message' &&
         !incoming.some(stored => stored.id === item.id && stored.status === 'completed'));
-      currentItems = mergeItemsById(incoming, live);
+      const nextItems = mergeItemsById(incoming, live);
+      const itemsChanged = JSON.stringify(nextItems) !== JSON.stringify(currentItems);
+      if (itemsChanged) currentItems = nextItems;
       currentThreadId = currentTurn.threadId || currentThreadId;
       const terminal = terminalStatuses.has(String(currentTurn.status || ''));
+      const transcriptChanged = terminal || itemsChanged || previousActive !== currentTurnIsActive()
+        || JSON.stringify(previousArtifacts) !== JSON.stringify(syntheticArtifactsFromCurrentTurn());
       if (terminal) {
         // A raw turn snapshot cannot restore a dismissed or stale local
         // message after the canonical transcript has replaced it.
         await syncThreadHistory({ quiet: true });
         if (currentTurnId !== requestedTurn) return;
-      } else {
+      } else if (itemsChanged) {
         mergeCurrentItemsIntoHistory();
         historicalStepsByTurn.set(requestedTurn, historicalReasoningSteps(currentItems, requestedTurn));
       }
@@ -4613,7 +4621,7 @@ import katex from './vendor/katex.mjs';
       }
 
       renderTurn();
-      renderItems();
+      if (transcriptChanged) renderItems();
       updateInterruptButton();
 
       if (!currentTurnIsActive()) {
@@ -5061,15 +5069,19 @@ import katex from './vendor/katex.mjs';
     return wrap;
   }
 
-  function updateReasoningRow(row, step, active, completed) {
+  function updateReasoningRow(row, step, active, completed, beforeChange) {
     const className = `reasoning-step ${active ? 'active' : completed ? 'completed' : ''}`;
-    if (row.className !== className) row.className = className;
+    if (row.className !== className) {
+      beforeChange();
+      row.className = className;
+    }
 
     const dot = row._dot;
     const expectedDot = completed ? '✓' : '';
     if (dot.textContent !== expectedDot) dot.textContent = expectedDot;
 
     if (row._text.textContent !== (step.text || '…')) {
+      beforeChange();
       row._text.textContent = step.text || '…';
     }
 
@@ -5078,9 +5090,7 @@ import katex from './vendor/katex.mjs';
     if (step.state) bits.push(step.state);
     if (Number(step.revision) > 0) bits.push(`r${step.revision}`);
     const meta = bits.join(' · ');
-    row.title = meta;
-    if (row._meta.textContent) row._meta.textContent = '';
-    row._meta.hidden = true;
+    if (row.title !== meta) row.title = meta;
   }
 
   function createReasoningRow() {
@@ -5102,19 +5112,20 @@ import katex from './vendor/katex.mjs';
 
     const meta = document.createElement('div');
     meta.className = 'reasoning-meta';
+    meta.hidden = true;
 
     body.append(text, meta);
     row.append(marker, body);
 
     row._dot = dot;
     row._text = text;
-    row._meta = meta;
     return row;
   }
 
-  function renderReasoningItem(box, item) {
+  function renderReasoningItem(box, item, beforeChange) {
     const turnId = item.turnId || currentTurnId;
     const steps = normalizeReasoningForDisplay(turnId, item);
+    if (!box.firstElementChild) beforeChange();
     const wrap = ensureReasoningStructure(box);
     const summary = wrap.querySelector('.reasoning-summary');
     const timeline = wrap.querySelector('.reasoning-timeline');
@@ -5124,51 +5135,31 @@ import katex from './vendor/katex.mjs';
     const completedCount = steps.length - activeCount;
     const summaryText = `${steps.length} step${steps.length === 1 ? '' : 's'} · ${completedCount} completed` +
       (activeCount ? ` · ${activeCount} active` : '');
-    if (summary.textContent !== summaryText) summary.textContent = summaryText;
-
-    const desired = new Set();
-
+    if (summary.textContent !== summaryText) {
+      beforeChange();
+      summary.textContent = summaryText;
+    }
     if (!steps.length && item?.status !== 'completed') {
-      const pendingId = '__pending__';
-      desired.add(pendingId);
-      let row = rows.get(pendingId);
-      if (!row) {
-        row = createReasoningRow();
-        rows.set(pendingId, row);
-      }
-      updateReasoningRow(row, {
+      steps.push({
+        _uiId: '__pending__',
         sequence: 0,
         state: 'active',
         active: true,
         text: 'Reasoning…'
-      }, true, false);
-      timeline.appendChild(row);
+      });
     }
 
+    const desired = new Map();
     for (const step of steps) {
       const stepId = String(step._uiId || `step-${step.sequence || 0}-${normalizedReasoningText(step.text).slice(0, 24)}`);
-      desired.add(stepId);
-
-      let row = rows.get(stepId);
-      if (!row) {
-        row = createReasoningRow();
-        rows.set(stepId, row);
-      }
-
+      const row = rows.get(stepId) || createReasoningRow();
       const active = Boolean(step.active || step.state === 'active');
       const completed = !active && step.state === 'completed';
-      updateReasoningRow(row, step, active, completed);
-
-      // appendChild on an existing node only moves it into the correct order. It does not
-      // recreate the element, so an active CSS animation keeps its phase.
-      timeline.appendChild(row);
+      updateReasoningRow(row, step, active, completed, beforeChange);
+      desired.set(stepId, row);
     }
-
-    for (const [stepId, row] of [...rows]) {
-      if (desired.has(stepId)) continue;
-      row.remove();
-      rows.delete(stepId);
-    }
+    reconcileChildren(timeline, [...desired.values()], beforeChange);
+    timeline._rows = desired;
   }
 
   function itemText(item) {
@@ -5359,7 +5350,7 @@ import katex from './vendor/katex.mjs';
     return String(item?.id || `${turnId}:${item?.type || 'item'}:${index}`);
   }
 
-  function ensureItemBox(key, item) {
+  function ensureItemBox(key) {
     let box = itemDomByKey.get(key);
     if (box) return box;
 
@@ -5378,14 +5369,17 @@ import katex from './vendor/katex.mjs';
 
     head.append(type, status);
 
+    const contentHost = document.createElement('div');
+    contentHost.className = 'item-content-host';
     const content = document.createElement('div');
-    content.className = 'item-content-host';
+    const controls = document.createElement('div');
+    contentHost.append(content, controls);
 
-    box.append(head, content);
+    box.append(head, contentHost);
     box._type = type;
     box._status = status;
     box._content = content;
-    box._renderSignature = '';
+    box._controls = controls;
 
     itemDomByKey.set(key, box);
     return box;
@@ -5532,15 +5526,21 @@ import katex from './vendor/katex.mjs';
     }
   }
 
-  function renderRegularItemContent(box, item, relatedArtifacts, canRegenerate, editableMessageId) {
+  function renderRegularItemContent(box, item, relatedArtifacts, canRegenerate, editableMessageId, beforeChange) {
     const artifacts = artifactsFromItem(item);
     const historySource = $('browserClientSelect').value;
     const attachments = item.attachments || [];
     const text = itemText(item);
     const sources = item.type === 'agent_message' && Array.isArray(item.content?.sources) ? item.content.sources : [];
+    const showArtifact = artifacts.length || item.type === 'artifact';
+    const delivery = !showArtifact && text && item.type === 'user_message'
+      && ['not_sent', 'unconfirmed'].includes(item.delivery?.state) ? item.delivery : null;
+    const regenerateId = canRegenerate ? item.content.sourceMessageId : '';
+    const rawPreview = !showArtifact && !text && !attachments.length && !editableMessageId && !regenerateId
+      ? diagnosticPreview(item) : null;
+    renderMessageControls(box, item, delivery, editableMessageId, regenerateId, beforeChange);
     const signature = JSON.stringify({
       type: item.type || '',
-      status: item.status || '',
       artifacts: artifacts.map(artifact => [
         artifact.id, artifact.name, artifact.filename, artifact.fileName, artifact.mime,
         artifact.kind, artifact.type, artifact.size, artifact.phase, artifact.storedFileId, artifact.fromHistory,
@@ -5550,18 +5550,17 @@ import katex from './vendor/katex.mjs';
       relatedArtifacts: relatedArtifacts.map(file => [file.id, file.phase, file.url, file.src, file.downloadUrl, file.historyUrl, file.fromHistory]),
       historySource: attachments.some(file => file.artifactId)
         || [...artifacts, ...relatedArtifacts].some(file => file.fromHistory) ? historySource : '',
-      delivery: item.delivery || null,
       sources,
-      canRegenerate,
-      editableMessageId,
+      rawPreview,
     });
 
     if (box._renderSignature === signature && box._renderedText === text) return;
     box._renderSignature = signature;
     box._renderedText = text;
+    beforeChange();
     box._content.replaceChildren();
 
-    if (artifacts.length || item.type === 'artifact') {
+    if (showArtifact) {
       const stack = document.createElement('div');
       stack.className = 'artifact-stack';
 
@@ -5719,64 +5718,67 @@ import katex from './vendor/katex.mjs';
         if (sourceLinks.childElementCount > 1) content.appendChild(sourceLinks);
       }
       box._content.appendChild(content);
-      if (item.type === 'user_message' && ['not_sent', 'unconfirmed'].includes(item.delivery?.state)) {
-        const controls = document.createElement('div');
-        controls.className = 'delivery-warning';
-        const label = document.createElement('span');
-        label.textContent = item.delivery.state === 'not_sent' ? 'Not sent' : 'Delivery unconfirmed';
-        label.title = item.delivery.code === 'CLIENT_SELECTION_REQUIRED' ? 'Choose a ChatGPT tab before retrying.'
-          : item.delivery.reason || '';
-        controls.appendChild(label);
-        for (const [retry, title] of [[true, 'Retry'], [false, 'Remove']]) {
-          if (retry && item.delivery.retryBlocked) continue;
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = retry && item.delivery.loop ? 'Continue Loop' : title;
-          button.title = retry ? 'Send this prompt again' : 'Remove local attempt from history only';
-          button.addEventListener('click', () => resolveUnsentPrompt(item, retry));
-          controls.appendChild(button);
-        }
-        box._content.appendChild(controls);
-      }
-      if (!editableMessageId && !canRegenerate) return;
     }
 
-    if (editableMessageId || canRegenerate) {
-      const actions = document.createElement('div');
-      const addAction = (label, action) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'response-action';
-        button.textContent = label;
-        button.addEventListener('click', action);
-        actions.appendChild(button);
-      };
-      if (editableMessageId) {
-        addAction('Edit message', () => openMessageEditor(item, editableMessageId));
-        addAction('View versions', () => openMessageVersions(item, editableMessageId));
-      }
-      if (canRegenerate) addAction('Regenerate', () => changeConversationBranch(item, 'thread/history/regenerate', {
-        assistantMessageId: item.content.sourceMessageId,
-      }));
-      box._content.appendChild(actions);
-      return;
-    }
-
-    if (attachments.length) return;
+    if (rawPreview === null) return;
     const raw = document.createElement('details');
     const summary = document.createElement('summary');
     summary.textContent = 'Raw item';
     const pre = document.createElement('pre');
     pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px';
-    pre.textContent = diagnosticPreview(item);
+    pre.textContent = rawPreview;
     raw.append(summary, pre);
     box._content.appendChild(raw);
   }
 
+  function renderMessageControls(box, item, delivery, editableMessageId, regenerateId, beforeChange) {
+    box._item = item;
+    const signature = JSON.stringify([delivery, editableMessageId, regenerateId]);
+    if (box._controlsSignature === signature) return;
+    box._controlsSignature = signature;
+    if (!delivery && !editableMessageId && !regenerateId && !box._controls.firstChild) return;
+    beforeChange();
+    box._controls.replaceChildren();
+
+    if (delivery) {
+      const warning = document.createElement('div');
+      warning.className = 'delivery-warning';
+      const label = document.createElement('span');
+      label.textContent = delivery.state === 'not_sent' ? 'Not sent' : 'Delivery unconfirmed';
+      label.title = delivery.code === 'CLIENT_SELECTION_REQUIRED' ? 'Choose a ChatGPT tab before retrying.'
+        : delivery.reason || '';
+      warning.appendChild(label);
+      for (const [retry, title] of [[true, 'Retry'], [false, 'Remove']]) {
+        if (retry && delivery.retryBlocked) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = retry && delivery.loop ? 'Continue Loop' : title;
+        button.title = retry ? 'Send this prompt again' : 'Remove local attempt from history only';
+        button.addEventListener('click', () => resolveUnsentPrompt(box._item, retry));
+        warning.appendChild(button);
+      }
+      box._controls.appendChild(warning);
+    }
+
+    const addAction = (label, action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'response-action';
+      button.textContent = label;
+      button.addEventListener('click', action);
+      box._controls.appendChild(button);
+    };
+    if (editableMessageId) {
+      addAction('Edit message', () => openMessageEditor(box._item, editableMessageId));
+      addAction('View versions', () => openMessageVersions(box._item, editableMessageId));
+    }
+    if (regenerateId) addAction('Regenerate', () => changeConversationBranch(box._item, 'thread/history/regenerate', {
+      assistantMessageId: regenerateId,
+    }));
+  }
+
   function renderItems() {
     const host = $('items');
-    const scroll = $('chatScroll');
-    const stickToBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 180;
     lastAnswer = '';
 
     let items = mergeItemsById(threadItems, currentItems);
@@ -5813,10 +5815,10 @@ import katex from './vendor/katex.mjs';
       return;
     }
 
-    const empty = host.querySelector(':scope > .empty');
-    if (empty) empty.remove();
-
-    const desired = new Set();
+    const keys = items.map(itemDomKey);
+    const desired = new Set(keys);
+    const scroll = preserveTranscriptScroll($('chatScroll'), host, desired);
+    const boxes = [];
     const latestMessage = items.findLast(item => ['user_message', 'agent_message'].includes(item.type));
     const canChangeBranch = !branchChangeBusy() && !submittingTurn && !currentTurnIsActive() && !loopIsRunning() && branchChangeSource();
     const regenerativeAnswer = canChangeBranch && latestMessage?.type === 'agent_message' && latestMessage.status === 'completed'
@@ -5833,41 +5835,40 @@ import katex from './vendor/katex.mjs';
 
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
-      const key = itemDomKey(item, index);
-      desired.add(key);
-
-      const box = ensureItemBox(key, item);
+      const box = ensureItemBox(keys[index]);
+      boxes.push(box);
       const isProgress = isTurnProgressItem(item);
       const itemTypeClass = String(isProgress ? 'reasoning' : item.type || 'item').replace(/[^a-zA-Z0-9_-]/g, '_');
       const deliveryFailed = item.type === 'user_message' && ['not_sent', 'unconfirmed'].includes(item.delivery?.state);
-      box.className = `item item-${itemTypeClass}${deliveryFailed ? ' delivery-failed' : ''}`;
+      const className = `item item-${itemTypeClass}${deliveryFailed ? ' delivery-failed' : ''}`;
+      if (box.className !== className) {
+        scroll.capture();
+        box.className = className;
+      }
       const typeText = item.type || 'item';
       const statusText = deliveryFailed ? (item.delivery.state === 'not_sent' ? 'NOT SENT' : 'UNCONFIRMED') : item.status || '';
       if (box._type.textContent !== typeText) box._type.textContent = typeText;
       if (box._status.textContent !== statusText) box._status.textContent = statusText;
 
       if (isProgress) {
-        box._renderSignature = '';
-        renderReasoningItem(box._content, item);
+        renderReasoningItem(box._content, item, scroll.capture);
       } else {
         const userId = item.type === 'user_message' && (item.content?.sourceMessageId || userIdsByTurn.get(item.turnId));
         const editableMessageId = canChangeBranch && !deliveryFailed && item.status === 'completed' && nativeMessageId(userId) ? userId : '';
-        renderRegularItemContent(box, item, item.type === 'agent_message' ? artifactsByTurn.get(item.turnId) || [] : [], item === regenerativeAnswer, editableMessageId);
+        renderRegularItemContent(box, item, item.type === 'agent_message' ? artifactsByTurn.get(item.turnId) || [] : [],
+          item === regenerativeAnswer, editableMessageId, scroll.capture);
         if (item.type === 'agent_message') lastAnswer = itemText(item);
       }
-
-      const currentAtIndex = host.children[index];
-      if (currentAtIndex !== box) host.insertBefore(box, currentAtIndex || null);
     }
 
-    for (const [key, box] of [...itemDomByKey]) {
-      if (desired.has(key)) continue;
-      box.remove();
-      itemDomByKey.delete(key);
+    reconcileChildren(host, boxes, scroll.capture);
+    for (const key of itemDomByKey.keys()) {
+      if (!desired.has(key)) itemDomByKey.delete(key);
     }
 
-    $('copyAnswerBtn').disabled = !lastAnswer;
-    if (stickToBottom) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+    const copyAnswer = $('copyAnswerBtn');
+    if (copyAnswer.disabled !== !lastAnswer) copyAnswer.disabled = !lastAnswer;
+    scroll.restore();
   }
 
   async function resolveArtifact(artifactId) {
