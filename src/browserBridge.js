@@ -312,11 +312,17 @@ export class BrowserBridge {
     const total = upload?.activeType === 'attachments.upload'
       ? pending?.promptPayload?.attachments?.filter(file => !file.libraryReference).length : 0;
     const progress = pending?.attachmentUpload;
+    const activeProgress = progress?.at >= upload?.startedAt ? progress : null;
     return {
       submitted: state?.submission === SubmissionState.SUBMITTED,
       generating: state?.generation === GenerationState.ACTIVE,
-      ...(total ? { attachmentUpload: { total, ready: progress?.at >= upload.startedAt
-        ? Math.max(0, Math.min(total, progress.ready)) : null } } : {}),
+      ...(total ? {
+        attachmentUpload: {
+          total,
+          ready: activeProgress ? Math.max(0, Math.min(total, activeProgress.ready)) : null,
+          ...(activeProgress?.percent != null ? { percent: Math.max(0, Math.min(100, Math.round(activeProgress.percent))) } : {}),
+        },
+      } : {}),
     };
   }
 

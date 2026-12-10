@@ -254,4 +254,38 @@ test('named ChatGPT upload indicators reveal partial file completion while the s
   visible = [];
   assert.equal(readAttachmentUploadState(names).readyCount, 3);
   assert.equal(readAttachmentUploadState(names).ready, true);
+  assert.equal(readAttachmentUploadState(names).percent, 100);
+});
+
+test('upload progress extraction reads aria-valuenow, hover title percentages, and SVG rings', async () => {
+  const sandbox = vm.createContext({ document: { body: {} } });
+  vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/attachmentCommands.js', 'utf8'), sandbox);
+  let indicators = [];
+  const root = {
+    getAttribute: () => null,
+    querySelectorAll: selector => selector.includes('aria-busy') ? indicators : [],
+  };
+  const { readAttachmentUploadState } = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
+    findComposerRoot: () => root, isVisible: () => true, visibleText: () => 'bundle.zip\nnotes.md',
+  });
+
+  // 1. aria-valuenow / aria-valuemax on single file
+  indicators = [{ getAttribute: name => ({ 'aria-label': 'bundle.zip', 'aria-valuenow': '42', 'aria-valuemax': '100' }[name] ?? null) }];
+  assert.equal(readAttachmentUploadState(['bundle.zip']).percent, 42);
+
+  // 2. Hover title percentage on parent chip + multi-file aggregation (1 ready + 1 at 50% => 75%)
+  const parentChip = { getAttribute: name => (name === 'title' ? 'Uploading 50%' : null), parentElement: root };
+  indicators = [{ getAttribute: name => (name === 'aria-label' ? 'bundle.zip' : null), parentElement: parentChip }];
+  const multi = readAttachmentUploadState(['bundle.zip', 'notes.md']);
+  assert.equal(multi.readyCount, 1);
+  assert.equal(multi.percent, 75);
+
+  // 3. SVG circle stroke-dasharray / stroke-dashoffset (60% done)
+  const circle = {
+    tagName: 'circle',
+    style: { strokeDasharray: '100', strokeDashoffset: '40' },
+    getAttribute: () => null,
+  };
+  indicators = [{ getAttribute: () => null, querySelectorAll: () => [circle] }];
+  assert.equal(readAttachmentUploadState(['bundle.zip']).percent, 60);
 });

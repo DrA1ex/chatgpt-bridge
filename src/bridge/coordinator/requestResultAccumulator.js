@@ -15,7 +15,12 @@ function progressSignature(items = []) {
 export class RequestResultAccumulator {
   attachmentProgress(state, payload) {
     if (payload.eventType === 'files.attach.progress') {
-      state.attachmentUpload = { ready: Number(payload.ready) || 0, at: Date.now() };
+      const hasPercent = payload.percent !== null && payload.percent !== undefined && payload.percent !== '' && Number.isFinite(Number(payload.percent));
+      state.attachmentUpload = {
+        ready: Number(payload.ready) || 0,
+        ...(hasPercent ? { percent: Math.max(0, Math.min(100, Math.round(Number(payload.percent)))) } : {}),
+        at: Date.now(),
+      };
     }
   }
 

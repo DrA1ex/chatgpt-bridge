@@ -168,14 +168,19 @@ function waitForAttachmentChips(files, request, timeoutMs) {
     let lastProgress = '';
     const observer = new MutationObserver(() => inspect());
     const timer = setTimeout(() => inspect(true), timeoutMs);
+    const poll = typeof setInterval === 'function' ? setInterval(() => inspect(), 400) : null;
     observer.observe(document.body, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['aria-busy', 'aria-label', 'role', 'hidden', 'class', 'style', 'data-testid'],
+      attributeFilter: [
+        'aria-busy', 'aria-label', 'aria-valuenow', 'aria-valuemax', 'aria-valuemin', 'aria-valuetext',
+        'value', 'max', 'title', 'role', 'hidden', 'class', 'style', 'data-testid',
+        'stroke-dasharray', 'stroke-dashoffset',
+      ],
     });
 
     function inspect(timedOut = false) {
       try {
-        const { ready, visibleNames, readyCount, busy, error } = readAttachmentUploadState(names);
+        const { ready, visibleNames, readyCount, busy, error, percent } = readAttachmentUploadState(names);
         const visible = visibleNames.length;
         if (error) {
           diagnostic('file.upload_error', { requestId: request.requestId, message: error });
@@ -189,10 +194,13 @@ function waitForAttachmentChips(files, request, timeoutMs) {
             code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
           });
         } else {
-          const progress = `${visible}:${readyCount}:${busy}`;
+          const progress = `${visible}:${readyCount}:${busy}:${percent ?? ''}`;
           if (progress !== lastProgress) {
             lastProgress = progress;
-            emitChatEvent(request, 'files.attach.progress', { visible, ready: readyCount, total: names.length, busy });
+            emitChatEvent(request, 'files.attach.progress', {
+              visible, ready: readyCount, total: names.length, busy,
+              ...(percent != null ? { percent } : {}),
+            });
           }
           return;
         }
@@ -201,6 +209,7 @@ function waitForAttachmentChips(files, request, timeoutMs) {
       }
       observer.disconnect();
       clearTimeout(timer);
+      if (poll != null && typeof clearInterval === 'function') clearInterval(poll);
     }
     inspect();
   });
@@ -209,7 +218,7 @@ function waitForAttachmentChips(files, request, timeoutMs) {
 function readAttachmentUploadState(names) {
   const root = findComposerRoot();
   const known = Boolean(root && root !== document.body);
-  if (!known) return { known, ready: false, visibleNames: [], readyCount: 0, busy: false, error: '' };
+  if (!known) return { known, ready: false, visibleNames: [], readyCount: 0, busy: false, error: '', percent: null };
   const composer = findComposer?.();
   const textParts = [];
   if (composer && root.contains(composer)) {
@@ -231,7 +240,122 @@ function readAttachmentUploadState(names) {
   const pendingNames = visibleNames.filter(name => labels.some(label => label === name || label.endsWith(` ${name}`)));
   const namedProgress = labels.length > 0 && pendingNames.length === labels.length && !error;
   const readyCount = ready ? names.length : namedProgress ? visibleNames.length - pendingNames.length : 0;
-  return { known, ready, visibleNames, readyCount, busy, error };
+  const percent = ready ? 100 : readUploadPercent(root, composer, indicators, names.length, readyCount);
+  return { known, ready, visibleNames, readyCount, busy, error, percent };
+}
+
+function readUploadPercent(root, composer, indicators, total, readyCount) {
+  const values = [];
+  const seen = new Set();
+  const pushFrom = (element) => {
+    if (!element || seen.has(element) || (composer && composer.contains(element))) return;
+    seen.add(element);
+    const pct = extractElementPercent(element);
+    if (pct != null) values.push(pct);
+  };
+  for (const indicator of indicators) {
+    let found = extractElementPercent(indicator);
+    if (found == null) {
+      for (let parent = indicator.parentElement, depth = 0; parent && parent !== root && depth < 3; parent = parent.parentElement, depth += 1) {
+        if (composer && composer.contains(parent)) break;
+        found = extractElementPercent(parent);
+        if (found != null) break;
+      }
+    }
+    if (found != null) values.push(found);
+  }
+  if (!values.length) {
+    const extra = root.querySelectorAll('[aria-valuenow], progress, [title*="%"], [aria-label*="%"], [aria-valuetext*="%"]');
+    for (const element of extra) {
+      if (isVisible(element)) pushFrom(element);
+    }
+  }
+  if (!values.length) return null;
+  if (total <= 1) return Math.max(0, Math.min(99, Math.round(values[0])));
+  const pendingSlots = Math.max(1, total - readyCount);
+  const active = values.slice(0, pendingSlots);
+  const totalPct = readyCount * 100 + active.reduce((sum, v) => sum + v, 0);
+  return Math.max(0, Math.min(99, Math.round(totalPct / total)));
+}
+
+function extractElementPercent(element) {
+  if (!element || typeof element.getAttribute !== 'function') return null;
+  const nowAttr = element.getAttribute('aria-valuenow');
+  if (nowAttr != null && nowAttr !== '') {
+    const now = Number(nowAttr);
+    const min = Number(element.getAttribute('aria-valuemin') || 0);
+    const max = Number(element.getAttribute('aria-valuemax') || 100);
+    if (Number.isFinite(now) && Number.isFinite(min) && Number.isFinite(max) && max > min) {
+      return Math.max(0, Math.min(100, ((now - min) / (max - min)) * 100));
+    }
+  }
+  if (element.tagName === 'PROGRESS') {
+    const value = Number(element.value ?? element.getAttribute('value'));
+    const max = Number(element.max || element.getAttribute('max') || 100);
+    if (Number.isFinite(value) && Number.isFinite(max) && max > 0) {
+      return Math.max(0, Math.min(100, (value / max) * 100));
+    }
+  }
+  for (const attr of ['aria-valuetext', 'title', 'aria-label', 'data-progress', 'data-percent']) {
+    const raw = element.getAttribute(attr);
+    const parsed = parsePercentText(raw, attr.startsWith('data-'));
+    if (parsed != null) return parsed;
+  }
+  const ownText = visibleText(element);
+  const textPct = parsePercentText(ownText, false);
+  if (textPct != null) return textPct;
+
+  const svgPct = extractSvgCirclePercent(element);
+  if (svgPct != null) return svgPct;
+
+  const widthMatch = String(element.style?.width || '').match(/^(\d{1,3}(?:\.\d+)?)%$/);
+  if (widthMatch && /progressbar|progress|upload/i.test(`${element.getAttribute('role') || ''} ${element.getAttribute('data-testid') || ''} ${element.className || ''}`)) {
+    const pct = Number(widthMatch[1]);
+    if (pct >= 0 && pct <= 100) return pct;
+  }
+  const scaleMatch = String(element.style?.transform || '').match(/scaleX\(\s*([0-9]*\.?[0-9]+)\s*\)/i);
+  if (scaleMatch) {
+    const f = Number(scaleMatch[1]);
+    if (Number.isFinite(f) && f >= 0 && f <= 1) return f * 100;
+  }
+  return null;
+}
+
+function parsePercentText(raw, allowBareNumber) {
+  if (raw == null || raw === '') return null;
+  const text = String(raw).trim();
+  const pctMatch = text.match(/\b(\d{1,3}(?:\.\d+)?)\s*%/);
+  if (pctMatch) {
+    const n = Number(pctMatch[1]);
+    if (Number.isFinite(n) && n >= 0 && n <= 100) return n;
+  }
+  if (allowBareNumber && /^\d{1,3}(?:\.\d+)?$/.test(text)) {
+    const n = Number(text);
+    if (Number.isFinite(n) && n >= 0 && n <= 100) return n;
+  }
+  return null;
+}
+
+function extractSvgCirclePercent(element) {
+  const circles = element.tagName?.toLowerCase() === 'circle'
+    ? [element]
+    : typeof element.querySelectorAll === 'function' ? Array.from(element.querySelectorAll('circle')) : [];
+  for (const circle of circles) {
+    const dashArrayRaw = circle.style?.strokeDasharray || circle.getAttribute('stroke-dasharray') || '';
+    const dashOffsetRaw = circle.style?.strokeDashoffset || circle.getAttribute('stroke-dashoffset') || '';
+    const dashNums = String(dashArrayRaw).match(/\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) || [];
+    if (!dashNums.length) continue;
+    if (dashOffsetRaw !== '') {
+      const offset = Number(String(dashOffsetRaw).replace(/px$/i, '').trim());
+      const circumference = dashNums[0];
+      if (Number.isFinite(offset) && circumference > 0 && offset >= 0 && offset <= circumference * 1.05) {
+        return Math.max(0, Math.min(100, (1 - offset / circumference) * 100));
+      }
+    } else if (dashNums.length >= 2 && dashNums[1] > 0 && dashNums[0] <= dashNums[1]) {
+      return Math.max(0, Math.min(100, (dashNums[0] / dashNums[1]) * 100));
+    }
+  }
+  return null;
 }
 
 function visibleUploadIndicators(root) {
