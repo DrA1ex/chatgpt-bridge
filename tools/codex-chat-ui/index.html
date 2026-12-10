@@ -638,6 +638,7 @@
     .dialog-actions button.ghost { background:#21262d; color:var(--text); }
     .dialog-message { margin-top:10px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
     .dialog-message.error { color:#ff7b72; }
+    .dialog-message.warn { padding:8px 10px; border-radius:8px; border:1px solid rgba(210,153,34,.42); background:rgba(210,153,34,.09); color:var(--text); line-height:1.45; }
     .dialog-message:empty { display:none; }
     #deleteThreadName { color:var(--text); overflow-wrap:anywhere; }
     #filePreviewDialog { width:min(780px,calc(100vw - 32px)); }
@@ -1673,6 +1674,7 @@
           </div>
           <div id="loopStatus" class="status-banner" role="status"></div>
           <div id="browserRateNotice" class="status-banner" data-tone="warn" role="status"></div>
+          <div id="extensionUpdateBanner" class="status-banner" data-tone="warn" role="status" hidden></div>
         </div>
         <div id="attachments" class="attachments"></div>
         <div id="composer" class="composer">
@@ -1725,6 +1727,17 @@
       <button id="confirmThreadDelete" type="submit" class="danger" autofocus>Remove chat</button>
     </div>
   </form>
+</dialog>
+<dialog id="extensionUpdateDialog" aria-labelledby="extensionUpdateTitle">
+  <h3 id="extensionUpdateTitle">Update browser extension</h3>
+  <p id="extensionUpdateSummary"></p>
+  <p id="extensionUpdateWarning">Updating deploys the latest extension files, reloads the Chrome extension, and reloads open ChatGPT tabs. Because the extension runtime context resets, any replies or Loops currently running may be interrupted and may not automatically resume.</p>
+  <div id="extensionUpdateActiveNotice" class="dialog-message warn" role="alert" hidden></div>
+  <div id="extensionUpdateError" class="dialog-message error" role="alert"></div>
+  <div class="dialog-actions">
+    <button id="cancelExtensionUpdate" type="button" class="ghost">Cancel</button>
+    <button id="confirmExtensionUpdate" type="button" class="primary">Update &amp; reload</button>
+  </div>
 </dialog>
 <dialog id="promptTabDialog" aria-labelledby="promptTabTitle" aria-describedby="promptTabStatus">
   <h3 id="promptTabTitle">Choose a ChatGPT tab</h3>
@@ -2988,6 +3001,7 @@ import katex from './vendor/katex.mjs';
         const init = await rpc('initialize', { view: 'chat' });
         logLine('·', { initialized: init });
         await loadBrowserClients();
+        void refreshExtensionStatus();
         startBrowserClientPolling();
         if (currentThreadId) await loadThreadConversation({ id: currentThreadId }, { quiet: true });
         const threads = await loadThreads();
@@ -3398,7 +3412,173 @@ import katex from './vendor/katex.mjs';
     if (previousBranchChangeSource !== branchChangeSource()) renderItems();
     renderHistoryRateLimit();
     renderBrowserRateNotice();
+    const extSignature = JSON.stringify(
+      (data?.clients || [])
+        .filter(client => client?.ready)
+        .map(client => [client.id, client.extensionVersion || '', client.clientVersion || '', client.extensionBundleId || '', client.compatible !== false])
+        .sort(),
+    );
+    if (extSignature !== extensionClientSignature) {
+      extensionClientSignature = extSignature;
+      void refreshExtensionStatus();
+    }
   }
+
+  let extensionClientSignature = '';
+  let extensionStatusData = null;
+  let extensionUpdateDismissedKey = '';
+  let extensionUpdateInFlight = false;
+
+  function extensionUpdateKey(status) {
+    if (!status) return '';
+    return `${status.bundledVersion || ''}:${status.bundledContentVersion || ''}:${status.bundledBundleId || ''}`;
+  }
+
+  function formatExtensionVersion(extVer, contentVer) {
+    const ext = extVer ? `v${extVer}` : 'unknown';
+    return contentVer ? `${ext} (content ${contentVer})` : ext;
+  }
+
+  function renderExtensionUpdateBanner() {
+    const banner = $('extensionUpdateBanner');
+    if (!banner) return;
+    const status = extensionStatusData;
+    const dismissed = Boolean(status && !status.incompatible && extensionUpdateDismissedKey === extensionUpdateKey(status));
+    if (!status || !status.updateAvailable || dismissed) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+    banner.dataset.tone = status.incompatible ? 'failed' : 'warn';
+    const main = document.createElement('div');
+    main.className = 'status-banner-main';
+    const title = document.createElement('strong');
+    title.className = 'status-banner-text';
+    title.textContent = status.incompatible ? 'Extension update required' : 'Extension update available';
+    const detail = document.createElement('span');
+    detail.className = 'status-banner-text';
+    const currentLabel = status.connectedVersion ? `v${status.connectedVersion}` : 'installed build';
+    const targetLabel = status.bundledVersion ? `v${status.bundledVersion}` : 'latest build';
+    detail.textContent = currentLabel === targetLabel
+      ? `A newer build of ${targetLabel} is ready to reload.`
+      : `${currentLabel} → ${targetLabel}. Updating reloads ChatGPT tabs and may interrupt running chats.`;
+    main.append(title, detail);
+
+    const actions = document.createElement('div');
+    actions.className = 'status-banner-actions';
+    const updateBtn = document.createElement('button');
+    updateBtn.type = 'button';
+    updateBtn.className = 'primary';
+    updateBtn.textContent = extensionUpdateInFlight ? 'Updating…' : 'Update extension…';
+    updateBtn.disabled = extensionUpdateInFlight;
+    updateBtn.addEventListener('click', () => { void openExtensionUpdateDialog(); });
+    actions.appendChild(updateBtn);
+
+    if (!status.incompatible) {
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'ghost status-banner-dismiss icon-close';
+      dismissBtn.title = 'Dismiss for this version';
+      dismissBtn.setAttribute('aria-label', 'Dismiss extension update notice');
+      dismissBtn.textContent = '×';
+      dismissBtn.addEventListener('click', () => {
+        extensionUpdateDismissedKey = extensionUpdateKey(status);
+        renderExtensionUpdateBanner();
+      });
+      actions.appendChild(dismissBtn);
+    }
+
+    banner.replaceChildren(main, actions);
+    banner.hidden = false;
+  }
+
+  async function refreshExtensionStatus() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return null;
+    try {
+      extensionStatusData = await rpc('browser/extension/status', {});
+      renderExtensionUpdateBanner();
+      return extensionStatusData;
+    } catch {
+      return null;
+    }
+  }
+
+  function populateExtensionUpdateDialog(status) {
+    const summary = $('extensionUpdateSummary');
+    const activeNotice = $('extensionUpdateActiveNotice');
+    const errorEl = $('extensionUpdateError');
+    const confirmBtn = $('confirmExtensionUpdate');
+    const cancelBtn = $('cancelExtensionUpdate');
+    errorEl.textContent = '';
+
+    const currentText = formatExtensionVersion(status?.connectedVersion, status?.connectedContentVersion);
+    const bundledText = formatExtensionVersion(status?.bundledVersion, status?.bundledContentVersion);
+    summary.textContent = status?.connectedVersion && status?.bundledVersion && status.connectedVersion === status.bundledVersion
+      ? `Installed: ${currentText}. A newer local extension bundle (${bundledText}) is ready to deploy and reload.`
+      : `Installed: ${currentText} → Available: ${bundledText}.`;
+
+    const activeParts = [];
+    if (status?.activeRequestsCount > 0) {
+      activeParts.push(`${status.activeRequestsCount} running ${status.activeRequestsCount === 1 ? 'request' : 'requests'}`);
+    }
+    if (status?.activeLoopsCount > 0) {
+      activeParts.push(`${status.activeLoopsCount} active ${status.activeLoopsCount === 1 ? 'Loop' : 'Loops'}`);
+    }
+    if (activeParts.length) {
+      activeNotice.textContent = `Currently active: ${activeParts.join(' and ')}. Updating now will reset the extension context and may stop them from continuing automatically.`;
+      activeNotice.hidden = false;
+    } else {
+      activeNotice.textContent = '';
+      activeNotice.hidden = true;
+    }
+
+    if (status && !status.canReload) {
+      errorEl.textContent = 'The connected extension does not support automatic reload. Reload it manually in chrome://extensions.';
+      confirmBtn.disabled = true;
+    } else {
+      confirmBtn.disabled = extensionUpdateInFlight;
+    }
+    cancelBtn.disabled = extensionUpdateInFlight;
+    confirmBtn.textContent = extensionUpdateInFlight ? 'Updating…' : 'Update & reload';
+  }
+
+  async function openExtensionUpdateDialog() {
+    const dialog = $('extensionUpdateDialog');
+    if (!dialog) return;
+    const latest = await refreshExtensionStatus();
+    populateExtensionUpdateDialog(latest || extensionStatusData);
+    if (!dialog.open) dialog.showModal();
+  }
+
+  $('cancelExtensionUpdate')?.addEventListener('click', () => {
+    if (!extensionUpdateInFlight) $('extensionUpdateDialog')?.close();
+  });
+
+  $('confirmExtensionUpdate')?.addEventListener('click', async () => {
+    if (extensionUpdateInFlight) return;
+    extensionUpdateInFlight = true;
+    populateExtensionUpdateDialog(extensionStatusData);
+    renderExtensionUpdateBanner();
+    try {
+      const result = await rpc('browser/extension/update', { reloadTabs: true });
+      if (result?.status === 'blocked') {
+        $('extensionUpdateError').textContent = 'The connected extension cannot be reloaded automatically. Update it manually in chrome://extensions.';
+        return;
+      }
+      $('extensionUpdateDialog')?.close();
+      const ver = result?.reconnectedVersion || result?.bundledVersion || '';
+      toast(ver ? `Extension updated to v${ver}` : 'Extension updated');
+      extensionUpdateDismissedKey = '';
+      await loadBrowserClients();
+      await refreshExtensionStatus();
+    } catch (err) {
+      $('extensionUpdateError').textContent = err?.message || 'Failed to update extension.';
+    } finally {
+      extensionUpdateInFlight = false;
+      populateExtensionUpdateDialog(extensionStatusData);
+      renderExtensionUpdateBanner();
+    }
+  });
 
   function restoreThreadBrowserTab() {
     const select = $('browserClientSelect');

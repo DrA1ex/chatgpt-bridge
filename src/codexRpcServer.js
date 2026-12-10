@@ -12,6 +12,11 @@ import { publicThread } from './turn/turnManagerSupport.js';
 import { AsyncMutex } from './mutex.js';
 import { isConcreteChatSessionId } from './browserLaunch.js';
 import { sessionIdFromClient } from './bridge/clientSelection.js';
+import {
+  extensionClientMatchesBundle,
+  maybeReloadExtensionAtStartup,
+  readBundledExtensionInfo,
+} from './extensionStartup.js';
 
 function getClientIp(req) { return req.socket?.remoteAddress || ''; }
 function isLocalAddress(address) { return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) || address.endsWith(':127.0.0.1'); }
@@ -67,8 +72,10 @@ function chatItem(item) {
 export class CodexRpcServer extends EventEmitter {
   #historyActions = new AsyncMutex();
   #turnStarts = new AsyncMutex();
+  #extensionUpdates = new AsyncMutex();
+  #extensionUpdating = false;
 
-  constructor({ turnManager, bridge, fileStore, metadataStore, eventBus, projectService = null }) {
+  constructor({ turnManager, bridge, fileStore, metadataStore, eventBus, projectService = null, extensionUpdater = null }) {
     super();
     this.turnManager = turnManager;
     this.bridge = bridge;
@@ -76,6 +83,10 @@ export class CodexRpcServer extends EventEmitter {
     this.metadataStore = metadataStore;
     this.eventBus = eventBus;
     this.projectService = projectService;
+    this.extensionUpdater = extensionUpdater || {
+      readBundledExtensionInfo,
+      maybeReloadExtensionAtStartup,
+    };
     this.existingChats = new ExistingChatConnector({ bridge, turnManager, metadataStore });
     const loopRpc = createPromptLoopRpc({ turnManager, fileStore, metadataStore, bridge, projectService,
       existingChats: this.existingChats, notify: (loop) => this.broadcast('loop/updated', { loop }) });
@@ -192,6 +203,8 @@ export class CodexRpcServer extends EventEmitter {
       case 'turn/interrupt': return this.#turnInterrupt(params);
       case 'turn/steer': return this.turnManager.steerTurn(params.turnId, params.message);
       case 'browser/tabs/open': return this.#openBrowserTab(params);
+      case 'browser/extension/status': return this.#extensionStatus();
+      case 'browser/extension/update': return this.#extensionUpdate(params);
       case 'browser/rateLimits': return this.bridge.browserRateLimits?.() || null;
       case 'browser/rateLimits/update': return this.bridge.updateBrowserRateLimits?.(params) || null;
       case 'models/list': return await this.bridge.listModels({ sourceClientId: params.sourceClientId, timeoutMs: Number(params.timeoutMs) || 10_000, allowPartial: params.allowPartial === true });
@@ -520,6 +533,76 @@ export class CodexRpcServer extends EventEmitter {
       ...(sessionId ? { url: `https://chatgpt.com/c/${encodeURIComponent(sessionId)}` } : {}),
     });
     return { sourceClientId: opened.client.id, browserTabId: opened.tabId ?? opened.client.browserTabId ?? null };
+  }
+
+  async #extensionStatus() {
+    const info = await this.extensionUpdater.readBundledExtensionInfo();
+    const health = await Promise.resolve(this.bridge?.health?.() || {});
+    const clients = Array.isArray(health.clients) ? health.clients : [];
+    const connected = clients.filter((client) => client?.ready);
+    const outdated = connected.filter((client) => !extensionClientMatchesBundle(client, info));
+    const incompatible = connected.filter((client) => client.compatible === false || client.compatibility?.compatible === false);
+    const activeClient = connected.find((client) => client.id === health.selectedClientId || client.id === health.activeClient?.id) || null;
+    const referenceClient = outdated[0] || activeClient || connected[0] || null;
+    const canReload = connected.some((client) => Number(client.extensionProtocolVersion) === 5);
+    const trackedTurns = (this.turnManager?.controllers?.size || 0) + (this.turnManager?.turnQueue?.size || 0);
+    const bridgeActive = Array.isArray(health.activeRequests)
+      ? health.activeRequests.length
+      : Number(health.activeRequestCount ?? (health.activeRequest ? 1 : 0)) || 0;
+    const activeRequestsCount = Math.max(trackedTurns, bridgeActive);
+    let activeLoopsCount = 0;
+    for (const item of this.promptLoops?.activity?.()?.values() || []) {
+      if (item?.status === 'running' || item?.status === 'paused') activeLoopsCount += 1;
+    }
+    return {
+      bundledVersion: String(info.version || ''),
+      bundledContentVersion: String(info.contentVersion || ''),
+      bundledBundleId: String(info.bundleId || ''),
+      connectedCount: connected.length,
+      outdatedCount: outdated.length,
+      incompatibleCount: incompatible.length,
+      connectedVersion: String(referenceClient?.extensionVersion || ''),
+      connectedContentVersion: String(referenceClient?.clientVersion || ''),
+      connectedBundleId: String(referenceClient?.extensionBundleId || ''),
+      updateAvailable: outdated.length > 0,
+      incompatible: incompatible.length > 0,
+      canReload,
+      activeRequestsCount,
+      activeLoopsCount,
+      updating: this.#extensionUpdating,
+    };
+  }
+
+  async #extensionUpdate(params = {}) {
+    if (typeof this.bridge?.reloadExtension !== 'function') {
+      throw new Error('Extension reload is not supported by this bridge');
+    }
+    return this.#extensionUpdates.runExclusive(async () => {
+      this.#extensionUpdating = true;
+      try {
+        const result = await this.extensionUpdater.maybeReloadExtensionAtStartup({
+          policy: 'always',
+          mode: 'webui',
+          reloadTabs: params.reloadTabs !== false,
+          preferredClientId: String(params.sourceClientId || '').trim(),
+          initialWaitTimeoutMs: 2_500,
+          reloadTimeoutMs: Number(params.timeoutMs) || 30_000,
+          getHealth: async () => await Promise.resolve(this.bridge.health()),
+          reload: async (options) => await this.bridge.reloadExtension(options),
+        });
+        return {
+          status: result.status,
+          reason: result.reason || '',
+          bundledVersion: String(result.version || ''),
+          bundledContentVersion: String(result.contentVersion || ''),
+          reconnectedVersion: String(result.reconnectedVersion || result.connectedVersion || ''),
+          reconnectedContentVersion: String(result.reconnectedContentVersion || result.connectedContentVersion || ''),
+          deployed: Boolean(result.deployment?.deployed),
+        };
+      } finally {
+        this.#extensionUpdating = false;
+      }
+    });
   }
 
   async #fileUpload(params) {
