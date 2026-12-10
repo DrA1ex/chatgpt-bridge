@@ -106,7 +106,7 @@ export class BridgeOperations {
     const history = response.history;
     if (history?.conversationId !== sessionId || !['available', 'unavailable'].includes(history?.status)
       || (history.status === 'available' && !Array.isArray(history.messages))
-      || (history.source === 'visible-dom' && response.session?.id !== sessionId)) {
+      || ((options.requireCurrentSession || history.source === 'visible-dom') && response.session?.id !== sessionId)) {
       throw new Error('ChatGPT history response has the wrong conversation or requires an extension update');
     }
     if (history.live && (response.session?.id !== sessionId || !Array.isArray(history.live.messages))) {

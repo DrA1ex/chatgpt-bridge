@@ -11,7 +11,7 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
   const files = fileStore?.openVerifiedReadable ? new LoopFiles(dependencies) : null;
   const checkpoints = files ? new LoopCheckpoints({ ...dependencies, files }) : null;
   const rollover = typeof bridge?.openBrowserTab === 'function' ? { open: opts => openLoopRollover(bridge, opts) } : null;
-  const loops = new PromptLoopController({ turnManager, store, files, checkpoints, rollover, notify });
+  const loops = new PromptLoopController({ turnManager, bridge, store, files, checkpoints, rollover, notify });
   const methods = new Map([
     ['loop/get', ({ threadId }) => ({ loop: loops.get(threadId) })],
     ['loop/update', params => loops.update(params)],

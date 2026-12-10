@@ -1,10 +1,11 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { AsyncMutex } from '../mutex.js';
 import { log } from '../logger.js';
-import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, loopPrompt, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
+import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRolloverAttachments } from './loopRollover.js';
+import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
 
 export { hasCompletionMarker, loopPrompt } from './promptLoopRules.js';
 
@@ -27,6 +28,7 @@ function publicLoop(loop) {
   if (!loop) return null;
   const { params, startKey, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
   if (params?.message) status.prompt = params.message;
+  if (['failed', 'interrupted'].includes(loop.status) && isLoopConversationFailure(loop.decision)) status.canRecover = true;
   if (pendingRollover) {
     const { task, launchToken, ...target } = pendingRollover;
     status.pendingRollover = target;
@@ -38,8 +40,9 @@ export class PromptLoopController {
   #loops = new Map();
   #admission = new AsyncMutex();
 
-  constructor({ turnManager, store = new PromptLoopStore(), files, checkpoints, rollover, notify = () => {}, checkIntervalMs = 5_000, continuationDelayMs = 3_000 }) {
+  constructor({ turnManager, bridge, store = new PromptLoopStore(), files, checkpoints, rollover, notify = () => {}, checkIntervalMs = 5_000, continuationDelayMs = 3_000 }) {
     this.turnManager = turnManager;
+    this.bridge = bridge;
     this.store = store;
     this.files = files;
     this.checkpoints = checkpoints;
@@ -85,6 +88,13 @@ export class PromptLoopController {
   }
 
   list(threadId) { return this.#forThread(threadId).slice(0, 30).map(publicLoop); }
+
+  rebuildTurnIds(threadId) {
+    const [loop] = this.#forThread(threadId);
+    if (loop?.currentThreadId !== threadId || !['failed', 'interrupted'].includes(loop.status)
+      || !isLoopConversationFailure(loop.decision)) return [];
+    return [loop.turnId, lastCompletedLoopStep(loop)?.turnId].filter(Boolean);
+  }
 
   activity() {
     const activity = new Map();
@@ -150,6 +160,42 @@ export class PromptLoopController {
         }
         this.#notify(loop);
       }
+      return { loop: publicLoop(loop) };
+    });
+  }
+
+  async recover({ threadId, loopId, turnId, fromIteration }) {
+    await this.ready;
+    return this.#admission.runExclusive(async () => {
+      const loop = this.#forThread(threadId)[0];
+      if (!this.bridge || loop?.id !== loopId || loop.currentThreadId !== threadId || loop.turnId !== turnId
+        || !isLoopConversationFailure(loop.decision)) throw new Error('This Loop attempt is no longer available for recovery');
+      if (loop.status === 'running' && loop.phase === 'recovering') return { loop: publicLoop(loop) };
+      if (!['failed', 'interrupted'].includes(loop.status)) throw new Error('This Loop attempt is no longer interrupted');
+      if (fromIteration != null && fromIteration !== loop.recovery?.fromIteration) {
+        throw new Error('Check the original chat again before continuing from an earlier turn');
+      }
+      const thread = await this.turnManager.getThread(threadId);
+      const sessionId = loop.sessionId || thread?.sessionId;
+      if (!thread || thread.archived || thread.sessionId !== sessionId || !isConcreteChatSessionId(sessionId)) {
+        throw new Error('Could not verify the original ChatGPT conversation for this Loop');
+      }
+      if ([...this.#loops.values()].some(other => other !== loop && other.status === 'running'
+        && (other.currentThreadId === threadId || other.sessionId === sessionId))) {
+        throw new Error('Another Loop is running in this ChatGPT conversation');
+      }
+      const [latest] = await this.turnManager.listTurns({ threadId, limit: 1 });
+      if (latest && latest.id !== turnId) throw new Error('A newer turn exists in this chat. Review its history before continuing.');
+      if (!latest && !thread.metadata?.importedChat) throw new Error('The saved Loop turn is unavailable in this chat.');
+
+      const deadlineAt = loop.deadlineAt ? loop.deadlineAt + (Date.now() - loop.finishedAt) : 0;
+      const patch = { status: 'running', phase: 'recovering', finishedAt: 0, deadlineAt, nextIterationAt: 0,
+        recovery: { requestedIteration: fromIteration, waiting: false }, abort: new AbortController(), transitions: new AsyncMutex() };
+      await this.store.saveRun(runRecord({ ...loop, ...patch }));
+      Object.assign(loop, patch);
+      this.#notify(loop);
+      this.#scheduleDeadline(loop);
+      void this.#check(loop);
       return { loop: publicLoop(loop) };
     });
   }
@@ -226,7 +272,9 @@ export class PromptLoopController {
     try { await loop.transitions.runExclusive(() => loop.status === 'running' && loop.phase !== 'paused' && this.#advance(loop)); }
     catch (error) {
       if (loop.status === 'running') {
-        await this.#finish(loop, 'failed', error.message || String(error)).catch(saveError => {
+        const failed = loop.phase === 'recovering' ? this.#failRecovery(loop, error.message || String(error))
+          : this.#finish(loop, 'failed', error.message || String(error));
+        await failed.catch(saveError => {
           log('Could not persist Loop failure', { loopId: loop.id, message: saveError.message });
         });
       }
@@ -265,6 +313,12 @@ export class PromptLoopController {
     log('Prompt loop stopped', { loopId: loop.id, turnId: loop.turnId, iteration: loop.iteration, status, reason });
     try { await this.#publish(loop); }
     finally { if (turnId) await this.turnManager.cancelTurn(turnId, `Loop cancelled: ${reason}`); }
+  }
+
+  async #failRecovery(loop, message, fromIteration) {
+    loop.recovery = { message, ...(fromIteration ? { fromIteration } : {}) };
+    loop.phase = 'turn';
+    await this.#finish(loop, 'failed', loop.reason);
   }
 
   async start(params = {}) {
@@ -338,7 +392,7 @@ export class PromptLoopController {
     return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : loop.params.attachments, project: loop.params.project };
   }
 
-  async #submit(loop, attempt = { task: continuation, attachments: [], project: null }, { retry = false } = {}) {
+  async #submit(loop, attempt = { task: continuation, attachments: [], project: null }, { retry = false, replacesTurn = '' } = {}) {
     const { signal } = loop.abort;
     signal.throwIfAborted();
     const thread = await this.turnManager.getThread(loop.currentThreadId);
@@ -348,15 +402,16 @@ export class PromptLoopController {
     }
     if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
     signal.throwIfAborted();
-    const iteration = loop.iteration + 1;
+    const iteration = replacesTurn ? loop.iteration : loop.iteration + 1;
     const instruction = !retry && iteration > 1 ? loop.instruction : null;
     if (instruction) attempt = { ...attempt, task: `${attempt.task}\n\n${instruction.text}` };
     const effective = attempt.effective;
-    const message = effective?.message || loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
+    const message = loopAttemptMessage(loop, attempt);
     loop.phase = 'submitting';
     loop.nextIterationAt = 0;
     loop.attempt = attempt;
-    const plannedTurnId = `turn_loop_${loop.id}_${iteration}`;
+    const suffix = replacesTurn ? `_retry_${createHash('sha256').update(replacesTurn).digest('hex').slice(0, 16)}` : '';
+    const plannedTurnId = `turn_loop_${loop.id}_${iteration}${suffix}`;
     loop.pendingTurnId = plannedTurnId;
     await this.#publish(loop);
     signal.throwIfAborted();
@@ -374,7 +429,7 @@ export class PromptLoopController {
       metadata: { ...loop.params.metadata, promptLoopId: loop.id, promptLoopIteration: iteration,
         promptLoopMarker: loop.signals.completion, promptLoopTask: attempt.task,
         promptLoopSignals: loop.signals.custom.map(({ marker, action }) => ({ marker, action })) },
-    }, { idempotencyKey: `loop:${loop.id}:${iteration}`, signal, loopBinding: binding,
+    }, { idempotencyKey: `loop:${loop.id}:${iteration}${suffix}`, signal, loopBinding: binding,
       ...(this.files ? { beforeBrowserDispatch: async ({ message: effectiveMessage, attachments = [], projectFileId }) => {
         signal.throwIfAborted();
         await this.files.verify(attachments.filter(id => id !== projectFileId), loop.attachments, loop.checkpoints);
@@ -403,6 +458,7 @@ export class PromptLoopController {
 
   async #advance(loop) {
     if (!loop.turnId) return;
+    if (loop.phase === 'recovering' && !await this.#advanceRecovery(loop)) return;
     if (loop.nextIterationAt) {
       if (Date.now() < loop.nextIterationAt) return;
       const previous = loop.decision;
@@ -482,6 +538,66 @@ export class PromptLoopController {
       loop.timer = null;
     }
     await this.#publish(loop);
+  }
+
+  async #advanceRecovery(loop) {
+    const { signal } = loop.abort;
+    const turn = await this.turnManager.getTurn(loop.turnId);
+    const thread = await this.turnManager.getThread(loop.currentThreadId);
+    const sessionId = loop.sessionId || thread?.sessionId;
+    if ((!turn && !thread?.metadata?.importedChat) || thread?.archived || thread?.sessionId !== sessionId || !isConcreteChatSessionId(sessionId)) {
+      await this.#failRecovery(loop, 'Could not verify the original Loop turn and conversation.');
+      return false;
+    }
+    if (['completed', 'completed_without_artifact'].includes(turn?.status)) {
+      loop.recovery = null;
+      loop.reason = '';
+      loop.phase = 'turn';
+      return true;
+    }
+
+    const evidence = await inspectLoopRecovery({ bridge: this.bridge, turnManager: this.turnManager, loop, turn, sessionId, signal });
+    signal.throwIfAborted();
+    if (evidence.state === 'waiting' || evidence.state === 'settling') {
+      const settling = evidence.state === 'settling';
+      const settleUntil = settling ? loop.recovery.settleUntil || Date.now() + 20_000 : 0;
+      const following = !settling || Boolean(loop.recovery.following);
+      if (settling && Date.now() >= settleUntil) {
+        await this.#failRecovery(loop, 'ChatGPT has not provided a verifiable final answer. Check again in the original chat.');
+      } else if (loop.recovery.settleUntil !== settleUntil || !loop.recovery.waiting) {
+        Object.assign(loop.recovery, { waiting: true, following, settleUntil });
+        await this.#publish(loop);
+      }
+      return false;
+    }
+    if (evidence.state === 'ready') {
+      await this.turnManager.saveRecoveredLoopResponse(loop.turnId, evidence.response, signal, evidence.restoredTurn);
+      signal.throwIfAborted();
+      loop.recovery = null;
+      loop.reason = '';
+      loop.phase = 'turn';
+      return true;
+    }
+
+    const retry = evidence.state === 'retry';
+    const skip = evidence.fromIteration && evidence.fromIteration === loop.recovery.requestedIteration;
+    if (!(retry || skip) || (retry && !loop.attempt)) {
+      await this.#failRecovery(loop, evidence.message || 'The original prompt is unavailable for retry.', evidence.fromIteration);
+      return false;
+    }
+    const [latest] = await this.turnManager.listTurns({ threadId: loop.currentThreadId, limit: 1 });
+    signal.throwIfAborted();
+    if (latest?.id !== turn?.id || loop.attempt?.rollover) {
+      await this.#failRecovery(loop, 'Could not verify the Loop position for another message in this chat.');
+      return false;
+    }
+    loop.sessionId = sessionId;
+    loop.sourceClientId = evidence.sourceClientId;
+    loop.chats.at(-1).sessionId = sessionId;
+    loop.recovery = null;
+    loop.reason = '';
+    await this.#submit(loop, retry ? loop.attempt : undefined, { retry, replacesTurn: retry ? turn.id : '' });
+    return false;
   }
 
   async #bindConversation(loop, turn, decision, { limit = false } = {}) {

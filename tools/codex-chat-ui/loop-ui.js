@@ -13,6 +13,7 @@ const outcomeTones = {
 };
 const phases = {
   preparing: 'Preparing', submitting: 'Submitting', turn: 'Waiting for the turn', waiting: 'Waiting to continue',
+  recovering: 'Checking the original ChatGPT conversation',
   verifying_checkpoint: 'Verifying checkpoint', opening_tab: 'Opening a new ChatGPT tab', paused: 'Paused',
 };
 const actions = {
@@ -141,7 +142,7 @@ function listFiles(host, files, noFilesText) {
   host.replaceChildren(...(files.length ? files.map(file => element('li', fileDescription(file))) : [element('li', noFilesText, 'loop-file-empty')]));
 }
 
-export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachment, onArmedChange, navigate, createNewChat, retryLoop, notify, stop, togglePause }) {
+export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replaceAttachments, uploadAttachment, onArmedChange, navigate, createNewChat, retryLoop, recoverLoop, notify, stop, togglePause }) {
   const $ = id => globalThis.document.getElementById(id);
   const dialog = $('loopDialog');
   const form = $('loopForm');
@@ -780,12 +781,14 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       if (loop.status === 'running') {
         if (typeof loop.pauseRequested === 'boolean') actionsRow.append(button(loopPauseAction(loop), togglePause));
         const stopBtn = button('Stop Loop', stop);
-        stopBtn.title = 'End the Loop and interrupt its active turn';
+        stopBtn.title = loop.phase === 'recovering' ? 'Stop following the ChatGPT reply and end the Loop' : 'End the Loop and interrupt its active turn';
         stopBtn.classList.add('loop-btn-danger');
         actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
         const lastChat = loop.chats?.at(-1);
-        if (loop.status === 'failed' && loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED' && retryLoop) {
+        if (loop.canRecover && recoverLoop && index === 0) {
+          actionsRow.append(button('Resume in this chat', () => { dialog.close(); void recoverLoop(loop); }));
+        } else if (loop.status === 'failed' && loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED' && retryLoop) {
           actionsRow.append(button('Continue Loop', () => { dialog.close(); void retryLoop(loop); }));
         } else if (lastChat && navigate) {
           const btn = button('Resume in last chat', async () => {

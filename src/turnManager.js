@@ -3,7 +3,7 @@ import { VisibleProgressTracker } from './visibleProgressTracker.js';
 import { TurnQueueCoordinator } from './turn/turnQueueCoordinator.js';
 import { loopCompletesTask } from './turn/promptLoopRules.js';
 import { bindSubmittedChat, completionStatusForResult, createAdoptedRecoveryTurn, resolveExpectedOutput } from './turn/turnManagerRecoverySupport.js';
-import { recoverTurnFromLatestResponse, recoverUntrackedTextTurns, resumeActiveTurn } from './turn/turnRecoveryService.js';
+import { recoverTurnFromLatestResponse, recoverUntrackedTextTurns, resumeActiveTurn, saveRecoveredLoopResponse } from './turn/turnRecoveryService.js';
 import {
   clean,
   compactId,
@@ -172,7 +172,7 @@ export class TurnManager extends EventEmitter {
     const status = reason.toLowerCase().includes('cancel') ? 'cancelled' : 'interrupted';
     const updated = await this.metadataStore.updateTurn(id, { status, completedAt: nowIso(), error: { code: status === 'cancelled' ? 'TURN_CANCELLED' : 'TURN_INTERRUPTED', message: reason } });
     await this.#record(id, status === 'cancelled' ? 'turn/cancelled' : 'turn/interrupted', { reason });
-    this.#pump();
+    this.turnQueue.pump();
     return publicTurn(updated);
   }
 
@@ -206,6 +206,10 @@ export class TurnManager extends EventEmitter {
     return await resumeActiveTurn(this.#recoveryRuntime(), id, options);
   }
 
+  async saveRecoveredLoopResponse(turnId, response, signal, restoredTurn) {
+    return await saveRecoveredLoopResponse(this.#recoveryRuntime(), turnId, response, signal, restoredTurn);
+  }
+
   #recoveryRuntime() {
     return {
       ready: this.ready,
@@ -215,7 +219,7 @@ export class TurnManager extends EventEmitter {
       isTurnActive: (id) => this.isTurnActive(id),
       claimTurn: (turnId, sourceClientId) => this.turnQueue.claim(turnId, sourceClientId),
       releaseTurn: (turnId) => this.turnQueue.release(turnId),
-      pump: () => this.#pump(),
+      pump: () => this.turnQueue.pump(),
       record: (turnId, type, data) => this.#record(turnId, type, data),
       createAdoptedRecoveryTurn: (options) => createAdoptedRecoveryTurn({
         metadataStore: this.metadataStore,
@@ -232,10 +236,6 @@ export class TurnManager extends EventEmitter {
       }),
       completionStatusForResult,
     };
-  }
-
-  #pump() {
-    this.turnQueue.pump();
   }
 
   #clearTurnRuntime(turnId, controller) {

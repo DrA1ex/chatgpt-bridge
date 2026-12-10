@@ -77,10 +77,7 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
         links.set(managed[0], { url: file.url, messageId });
         continue;
       }
-      const hash = createHash('sha256').update(JSON.stringify([thread.sessionId, messageId, file.url])).digest('hex');
-      const artifact = { id: `history_${hash}`, kind: 'file', name: file.name, url: file.url,
-        phase: 'READY', downloadable: true, fromHistory: true,
-      };
+      const artifact = historyFileArtifact(thread.sessionId, messageId, file);
       registered.push({ ...artifact, historySource: { sessionId: thread.sessionId, messageId } });
       cards.push({ id: `${thread.id}:${artifact.id}`, threadId: thread.id, turnId: item.turnId,
         type: 'artifact', status: 'completed', artifactId: artifact.id,
@@ -99,6 +96,21 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
       } }
       : { ...item, historyOrder };
   });
+}
+
+function historyFileArtifact(sessionId, messageId, file) {
+  const hash = createHash('sha256').update(JSON.stringify([sessionId, messageId, file.url])).digest('hex');
+  return { id: `history_${hash}`, kind: 'file', name: file.name, url: file.url,
+    phase: 'READY', downloadable: true, fromHistory: true };
+}
+
+export function registerHistoryFiles(bridge, sessionId, message, { requestId, sourceClientId, turnKey }) {
+  const files = (message.historyFiles || []).filter(file => typeof file?.name === 'string'
+    && file.name.length > 0 && file.name.length <= 255 && typeof file.url === 'string' && file.url.startsWith('sandbox:/mnt/data/'));
+  return bridge.registerObservedArtifacts([...new Map(files.map(file => [file.url, {
+    ...historyFileArtifact(sessionId, message.id, file), requestId, sourceClientId, sourceTurnKey: turnKey,
+    historySource: { sessionId, messageId: message.id },
+  }])).values()], { sessionId });
 }
 
 export function libraryUploadItems(sessionId, messages, bridge) {
@@ -527,7 +539,7 @@ export class ExistingChatConnector {
     });
   }
 
-  async rebuild({ threadId = '', sourceClientId = '' } = {}) {
+  async rebuild({ threadId = '', sourceClientId = '', keepTurnIds = [] } = {}) {
     const id = String(threadId || '').trim();
     if (!id) throw new Error('No threadId provided');
     const initial = await this.metadataStore.getThread(id);
@@ -580,7 +592,7 @@ export class ExistingChatConnector {
         await this.turnManager?.cancelTurn?.(turn.id, 'Thread rebuilt from ChatGPT').catch(() => {});
         this.turnManager?.controllers?.delete?.(turn.id);
       }
-      const cleared = await this.metadataStore.clearThreadHistory(existing.id);
+      const cleared = await this.metadataStore.clearThreadHistory(existing.id, keepTurnIds);
       this.#branchChanges.delete(existing.id);
       this.#live.delete(existing.id);
 

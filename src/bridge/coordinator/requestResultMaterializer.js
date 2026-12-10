@@ -211,8 +211,10 @@ export class RequestResultMaterializer {
     const uploadStoppedBeforeSubmit = terminal.evidence?.effectType === 'attachments.upload'
       && ['ATTACHMENT_UPLOAD_FAILED', 'ATTACHMENT_UPLOAD_UNCONFIRMED'].includes(error.code);
     const targetSelectionRejected = terminal.evidence?.code === 'CLIENT_SELECTION_REQUIRED';
+    const loopTargetRejected = error.code === 'LOOP_SOURCE_CHANGED' && terminal.evidence?.effectType === 'prompt.submit'
+      && terminal.evidence?.provenNotExecuted === true;
     if (canonicalState.submission !== SubmissionState.SUBMITTED && !state.promptPayload?.responseRetry
-      && (localDispatchDenied || physicalNonDelivery || uploadStoppedBeforeSubmit || targetSelectionRejected)) {
+      && (localDispatchDenied || physicalNonDelivery || uploadStoppedBeforeSubmit || targetSelectionRejected || loopTargetRejected)) {
       error.delivery = 'proved_not_started';
     }
     if (code === RequestTerminalCode.CHATGPT_CONVERSATION_LIMIT) {

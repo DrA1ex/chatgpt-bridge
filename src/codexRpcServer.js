@@ -196,10 +196,12 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/rebuild': return this.#turnStarts.runExclusive(async () => {
         const threadId = String(params.threadId || params.id || '').trim();
         if (!threadId) throw new Error('No threadId provided');
+        await this.promptLoops.ready;
         if (this.promptLoops.get(threadId)?.status === 'running') {
           throw new Error('Stop the active Loop before rebuilding this chat');
         }
-        const result = await this.existingChats.rebuild({ threadId, sourceClientId: params.sourceClientId });
+        const keepTurnIds = this.promptLoops.rebuildTurnIds(threadId);
+        const result = await this.existingChats.rebuild({ threadId, sourceClientId: params.sourceClientId, keepTurnIds });
         this.broadcast('thread/updated', { thread: result.thread });
         return result;
       });
@@ -208,6 +210,10 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/delete': return this.#threadArchive(params, true);
       case 'turn/start': return this.#turnStart(params);
       case 'loop/start': return this.#loopStart(params);
+      case 'loop/recover': return this.#turnStarts.runExclusive(() => {
+        if (this.existingChats.isBranchChanging(params.threadId)) throw new Error('Wait for ChatGPT to finish changing the conversation');
+        return this.promptLoops.recover(params);
+      });
       case 'turn/get': return this.#turnGet(params);
       case 'turn/list': return { turns: (await this.turnManager.listTurns(params)).map(turn => this.#withTurnActivity(turn)) };
       case 'turn/interrupt': return this.#turnInterrupt(params);

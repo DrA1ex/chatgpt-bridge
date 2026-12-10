@@ -1,5 +1,6 @@
 import { VisibleProgressTracker } from '../visibleProgressTracker.js';
 import { submittedUserTurn } from './conversationHistoryView.js';
+import { loopCompletesTask } from './promptLoopRules.js';
 import {
   clean,
   compactId,
@@ -8,6 +9,74 @@ import {
   publicTurn,
   TurnItemWrites,
 } from './turnManagerSupport.js';
+
+export async function saveRecoveredLoopResponse(runtime, turnId, response, signal, restoredTurn) {
+  if (!runtime.claimTurn(turnId, response.sourceClientId)) throw new Error('Wait for the current browser turn to finish, then check again.');
+  try {
+    signal.throwIfAborted();
+    const stored = await runtime.metadataStore.getTurn(turnId);
+    const turn = stored || restoredTurn;
+    const thread = turn && await runtime.metadataStore.getThread(turn.threadId);
+    if (!turn?.input?.metadata?.promptLoopId || thread?.archived || thread?.sessionId !== response.session.id) {
+      throw new Error('The interrupted Loop is no longer bound to this ChatGPT conversation');
+    }
+    if (['completed', 'completed_without_artifact'].includes(turn.status)) return publicTurn(turn);
+    if (turn.status !== 'failed') throw new Error('The interrupted turn is no longer available for recovery');
+
+    const restoredUserMessageId = turn.input.metadata.restoredUserMessageId;
+    if (restoredUserMessageId && restoredUserMessageId !== response.userTurnKey) {
+      throw new Error('ChatGPT no longer shows the rebuilt Loop message');
+    }
+    if (!stored) {
+      const [latest] = await runtime.metadataStore.listTurns({ threadId: turn.threadId, limit: 1 });
+      signal.throwIfAborted();
+      if (latest) throw new Error('A newer turn exists in this chat. Review its history before continuing.');
+      await runtime.metadataStore.createTurn(turn);
+    }
+    const record = (type, data) => runtime.record(turnId, type, data);
+    const { promptLoopMarker, promptLoopSignals } = turn.input.metadata;
+    const output = loopCompletesTask(response.answer, promptLoopMarker, promptLoopSignals) ? turn.input.output || {} : {};
+    const result = await runtime.resolveExpectedOutput(turnId, output, response, { recovered: true });
+    signal.throwIfAborted();
+    if (result.type === 'zip') result.sessionId = response.session.id;
+
+    const items = await runtime.metadataStore.listItems({ turnId });
+    if (restoredUserMessageId && !items.some(item => item.type === 'user_message')) {
+      await runtime.metadataStore.createItem({ id: compactId('item'), threadId: turn.threadId, turnId,
+        type: 'user_message', content: { text: turn.input.message, sourceMessageId: restoredUserMessageId, recovered: true } });
+    }
+    const writer = createAgentMessageWriter({ metadataStore: runtime.metadataStore, threadId: turn.threadId, turnId, record,
+      existingItemId: items.findLast(item => item.type === 'agent_message')?.id });
+    const itemId = await writer.finish(response);
+    if (itemId && response.sources?.length) {
+      const item = await runtime.metadataStore.getItem(itemId);
+      await runtime.metadataStore.updateItem(itemId, { content: { ...item.content, sources: response.sources } });
+    }
+    for (const artifact of response.artifacts) {
+      if (!artifact.id) continue;
+      const existing = items.find(item => item.artifactId === artifact.id);
+      const status = artifact.phase === 'FAILED' ? 'failed' : 'completed';
+      const content = { artifact, recovered: true };
+      const item = existing ? await runtime.metadataStore.updateItem(existing.id, { status, content })
+        : await runtime.metadataStore.createItem({ id: compactId('item'), threadId: turn.threadId, turnId,
+          type: 'artifact', artifactId: artifact.id, status, content });
+      await record('item/artifact/recovered', { item, artifact });
+    }
+    for (const item of items) {
+      if (['reasoning', 'progress'].includes(item.type) && item.status === 'in_progress') {
+        await runtime.metadataStore.updateItem(item.id, {
+          status: 'completed', content: { ...item.content, active: false, state: 'completed' },
+        });
+      }
+    }
+    signal.throwIfAborted();
+    const status = runtime.completionStatusForResult(result);
+    const updated = await runtime.metadataStore.updateTurn(turnId, { status, completedAt: nowIso(), output: result, error: null });
+    await record('turn/recovered', { turn: updated, output: result, source: response.source });
+    await record(`turn/${status}`, { turn: updated, output: result, recovered: true });
+    return publicTurn(updated);
+  } finally { runtime.releaseTurn(turnId); }
+}
 
 export async function recoverUntrackedTextTurns(runtime, thread, history, sourceClientId) {
   if (history.source !== 'conversation-record' || history.conversationId !== thread.sessionId

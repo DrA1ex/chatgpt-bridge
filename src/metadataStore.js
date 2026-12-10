@@ -278,24 +278,27 @@ export class MetadataStore {
 
   updateTurn(id, patch = {}) { return this.turnStore.updateTurn(id, patch); }
 
-  async clearThreadHistory(threadId) {
+  async clearThreadHistory(threadId, keepTurnIds = []) {
     await this.ready;
     const id = String(threadId || '').trim();
     if (!id) return { turnsRemoved: 0, itemsRemoved: 0 };
     if (this.mode === 'sqlite') {
-      await this.db.run('DELETE FROM turn_events WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)', id);
-      const itemsRes = await this.db.run('DELETE FROM items WHERE thread_id = ?', id);
-      const turnsRes = await this.db.run('DELETE FROM turns WHERE thread_id = ?', id);
+      const placeholders = keepTurnIds.map(() => '?').join(', ');
+      const exclude = column => placeholders ? ` AND ${column} NOT IN (${placeholders})` : '';
+      const turnFilter = 'thread_id = ?' + exclude('id');
+      await this.db.run(`DELETE FROM turn_events WHERE turn_id IN (SELECT id FROM turns WHERE ${turnFilter})`, id, ...keepTurnIds);
+      const itemsRes = await this.db.run('DELETE FROM items WHERE thread_id = ?' + exclude('turn_id'), id, ...keepTurnIds);
+      const turnsRes = await this.db.run('DELETE FROM turns WHERE ' + turnFilter, id, ...keepTurnIds);
       return {
         turnsRemoved: Number(turnsRes?.changes || 0),
         itemsRemoved: Number(itemsRes?.changes || 0),
       };
     }
     const itemIds = Object.values(this.state.items || {})
-      .filter((item) => item && item.threadId === id)
+      .filter((item) => item && item.threadId === id && !keepTurnIds.includes(item.turnId))
       .map((item) => item.id);
     const turnIds = Object.values(this.state.turns || {})
-      .filter((turn) => turn && !turn.ref && turn.threadId === id)
+      .filter((turn) => turn && !turn.ref && turn.threadId === id && !keepTurnIds.includes(turn.id))
       .map((turn) => turn.id);
     for (const itemId of itemIds) await this.jsonStore.remove('items', itemId);
     for (const turnId of turnIds) await this.jsonStore.remove('turns', turnId);
