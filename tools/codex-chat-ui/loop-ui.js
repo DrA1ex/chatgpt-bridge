@@ -28,7 +28,8 @@ const SIGNAL_TEMPLATES = {
 };
 
 export function planResumeFiles(loop) {
-  const base = (loop?.attachments || []).filter(file => file?.id);
+  const source = loop?.workflowAttachments?.length ? loop.workflowAttachments : (loop?.attachments || []);
+  const base = source.filter(file => file?.id);
   const files = [...new Map(base.map(file => [file.id, file])).values()];
   const latest = loop?.checkpoints?.at(-1);
   if (!latest?.id) return { files, skippedCheckpoint: false };
@@ -662,7 +663,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       if (replaceAttachments) replaceAttachments(files);
       else for (const file of files) addAttachment?.(file);
       setPrompt?.(buildResumeOpener(loop));
-      arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy });
+      arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy,
+        ...(loop.workflowAttachments?.length ? { workflowFiles: loop.workflowAttachments } : {}) });
       const latest = loop.checkpoints?.at(-1);
       notify?.(skippedCheckpoint
         ? 'The checkpoint shares a name with a different starting file. Review the attachments before starting the Loop.'
@@ -859,7 +861,11 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     node.addEventListener('mouseenter', e => scheduleTooltip(node.dataset.tip, e.clientX, e.clientY));
     node.addEventListener('mousemove', e => placeTooltip(e.clientX, e.clientY));
     node.addEventListener('mouseleave', hideTooltip);
-    node.addEventListener('focus', () => { const r = node.getBoundingClientRect(); scheduleTooltip(node.dataset.tip, r.left + 8, r.bottom - 4); });
+    node.addEventListener('focus', () => {
+      if (!node.matches?.(':focus-visible')) return;
+      const r = node.getBoundingClientRect();
+      scheduleTooltip(node.dataset.tip, r.left + 8, r.bottom - 4);
+    });
     node.addEventListener('blur', hideTooltip);
   }
   $('loopToggleSaveDrawer').addEventListener('click', () => { renderView('manage'); renderScenarioList(); $('loopScenarioName').focus(); });
@@ -1057,9 +1063,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       selectStepTab(dependencyError.tab);
       throw new Error(dependencyError.message);
     }
-    const { threadId, message, uploaded, pending, project } = getContext();
+    const { threadId, sourceClientId, message, uploaded, pending, project } = getContext();
     const { opener, attachments, effectiveAttachments, checkpoint, blockedReason, attachmentNotice } = await rpc('loop/preview', {
-      threadId, message, rules, scenarioId: scenarioSelect.value, workflowAttachments: workflowFiles.map(file => file.id),
+      threadId, sourceClientId, message, rules, scenarioId: scenarioSelect.value, workflowAttachments: workflowFiles.map(file => file.id),
       attachments: uploaded.map(file => file.id),
     });
     if (!stillOpen()) return;
@@ -1076,7 +1082,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   $('loopTestCheckpoint').addEventListener('click', () => perform(async stillOpen => {
     const threadId = $('loopCheckpointThread').value;
     if (!threadId) throw new Error('Select an existing chat.');
-    const { checkpoint } = await rpc('loop/checkpoint/preview', { threadId, checkpoint: readCheckpoint() });
+    const { checkpoint } = await rpc('loop/checkpoint/preview', { threadId, sourceClientId: getContext().sourceClientId, checkpoint: readCheckpoint() });
     if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint));
   }));
   return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments, resumeInNewChat, rememberWorkflow };

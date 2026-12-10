@@ -162,39 +162,41 @@ export class PromptLoopController {
   }
 
   async #attachments(params, scenario, options) {
-    if (!this.files) return [];
+    if (!this.files) return { workflow: [], initial: [], all: [] };
     const saved = scenario?.attachments || [];
     const plannedIds = params.workflowAttachments;
     const pinned = plannedIds === undefined ? saved : saved.filter(file => Array.isArray(plannedIds) && plannedIds.includes(file.id));
     await this.files.verify(pinned.map(file => file.id), pinned);
     const workflow = params.workflowAttachments === undefined
       ? saved : await this.files.capture(params.workflowAttachments, options);
-    const current = await this.files.capture(params.attachments || params.fileIds, options);
-    const attachments = [...new Map([...workflow, ...current].map(file => [file.id, file])).values()];
-    if (attachments.length > 32) throw new Error('Choose up to 32 attachments including workflow files');
-    return attachments;
+    const initial = await this.files.capture(params.attachments || params.fileIds, options);
+    const all = [...new Map([...workflow, ...initial].map(file => [file.id, file])).values()];
+    if (all.length > 32) throw new Error('Choose up to 32 attachments including workflow files');
+    return { workflow, initial, all };
   }
 
   async preflightFiles(params) {
     const scenario = await this.#scenario(params);
-    const files = await this.#attachments(params, scenario, { retain: false });
-    return { verified: files.length };
+    const { all } = await this.#attachments(params, scenario, { retain: false });
+    return { verified: all.length };
   }
 
   async preview(params) {
     const scenario = await this.#scenario(params);
     const policy = normalizeLoopRules(params.rules ?? scenario?.rules, params.maxIterations);
-    const attachments = await this.#attachments(params, scenario, { retain: false });
+    const { workflow, all: attachments } = await this.#attachments(params, scenario, { retain: false });
+    const carryInitial = policy.rollover.openerMode === 'original' && policy.rollover.checkpoint === 'none';
+    const rolloverBase = !carryInitial && workflow.length ? workflow : attachments;
     const thread = params.threadId ? await this.turnManager.getThread(params.threadId) : null;
     const checkpoint = this.checkpoints && thread && policy.rollover.checkpoint !== 'none'
-      ? await this.checkpoints.select(thread.id, policy.checkpoint, { preview: true }) : null;
+      ? await this.checkpoints.select(thread.id, policy.checkpoint, { preview: true, sourceClientId: params.sourceClientId || thread.metadata?.sourceClientId || '' }) : null;
     const opener = renderRolloverOpener(policy, { prompt: String(params.message || '').trim(),
       sessionId: thread?.sessionId || '', checkpointName: checkpoint?.state === 'matched' ? checkpoint.file.name : '' });
-    const plan = planLoopRolloverAttachments(attachments, policy.rollover.checkpoint, checkpoint);
+    const plan = planLoopRolloverAttachments(rolloverBase, policy.rollover.checkpoint, checkpoint);
     if (!plan.blockedReason && !opener.trim() && policy.rollover.openerMode === 'template') {
       plan.blockedReason = 'The rollover opener is empty with these template values';
     }
-    return { opener, attachments, checkpoint, ...plan };
+    return { opener, attachments, workflowAttachments: workflow, checkpoint, ...plan };
   }
 
   async #publish(loop) {
@@ -303,7 +305,7 @@ export class PromptLoopController {
       const turns = await this.turnManager.listTurns({ threadId: thread.id, limit: 1000 });
       if (turns.some(turn => !TERMINAL.has(turn.status))) throw new Error('Wait for the current turn to finish before starting a loop');
       const sourceClientId = params.sourceClientId || params.clientId || thread.metadata?.sourceClientId || '';
-      const attachments = await this.#attachments(params, scenario);
+      const { workflow: workflowAttachments, all: attachments } = await this.#attachments(params, scenario);
       const startedAt = Date.now();
       const loop = {
         id: randomBytes(16).toString('hex'), threadId: thread.id, currentThreadId: thread.id,
@@ -313,7 +315,7 @@ export class PromptLoopController {
         settingsRevision: 0, settingsHistory: [], transitions: new AsyncMutex(), pauseRequested: false,
         errors: 0, noProgress: 0, rollovers: 0, completedTurns: 0, history: [],
         checkpoints: [], checkpointDigests: [], checkpointFailures: [], chats: [{ threadId: thread.id, sessionId, completedTurns: 0 }],
-        attachments, abort: new AbortController(),
+        attachments, workflowAttachments, abort: new AbortController(),
         params: structuredClone(turnOptions(params, prompt, !this.files)),
       };
       this.#loops.set(loop.id, loop);
@@ -550,7 +552,9 @@ export class PromptLoopController {
     if (!this.rollover || !loop.sourceClientId) throw new Error('Rollover requires the exact source tab');
     const mode = loop.policy.rollover.checkpoint;
     const selected = mode === 'none' ? null : await this.#snapshot(loop, 'Rollover');
-    const { effectiveAttachments, blockedReason } = planLoopRolloverAttachments(loop.attachments, mode, selected);
+    const carryInitial = loop.policy.rollover.openerMode === 'original' && loop.policy.rollover.checkpoint === 'none';
+    const rolloverBase = !carryInitial && loop.workflowAttachments?.length ? loop.workflowAttachments : loop.attachments;
+    const { effectiveAttachments, blockedReason } = planLoopRolloverAttachments(rolloverBase, mode, selected);
     if (blockedReason) return this.#finish(loop, 'blocked', blockedReason);
     const task = renderRolloverOpener(loop.policy, {
       prompt: loop.params.message, sessionId: loop.sessionId, checkpointName: selected?.file?.name,

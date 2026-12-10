@@ -408,10 +408,17 @@ function artifactState(element, root, extra = {}) {
   const progressVisible = Boolean(block?.querySelector?.('[role="progressbar"], [aria-busy="true"]'));
   const disabled = Boolean(element?.disabled || element?.getAttribute?.('aria-disabled') === 'true');
   const state = [element?.getAttribute?.('data-state'), block?.getAttribute?.('data-state')].filter(Boolean).join(' ');
-  const text = normalizeText(`${artifactActionSignal(element)} ${visibleText(block)}`);
+  const isDedicatedCard = Boolean(block?.matches?.(`[data-testid*="artifact" i], [data-testid*="file" i], ${RESOURCE_ROW_SELECTOR}`));
+  const ownSignal = artifactActionSignal(element);
+  const blockText = visibleText(block);
+  // Ambient prose around an inline download link (e.g. "0 errors, pending next phase")
+  // must not demote a ready download control to FAILED or GENERATING.
+  const phaseText = isDedicatedCard || (!extra.downloadable && !extra.downloadActionPresent && !extra.href)
+    ? normalizeText(`${ownSignal} ${blockText}`)
+    : ownSignal;
   const phase = DOM_PARSER.classifyArtifactPhase({
     state,
-    text,
+    text: phaseText,
     busy,
     progressVisible,
     disabled,
@@ -420,7 +427,7 @@ function artifactState(element, root, extra = {}) {
     downloadActionPresent: Boolean(extra.downloadActionPresent),
     href: extra.href || '',
   });
-  return { phase, state, busy, progressVisible, disabled, text };
+  return { phase, state, busy, progressVisible, disabled, text: normalizeText(`${ownSignal} ${blockText}`) };
 }
 
 function collectArtifactsFromNode(node, meta = {}) {

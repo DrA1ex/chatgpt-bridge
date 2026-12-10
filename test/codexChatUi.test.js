@@ -694,4 +694,14 @@ test('resume helpers preserve starting attachments, latest checkpoint, and opene
     checkpoints: [cp],
   }), 'Resume chat-1 with result.zip: Build the model');
   assert.equal(buildResumeOpener({ prompt: 'Build the model', policy: LOOP_PRESETS.simple }), 'Build the model');
+  const wf = { id: 'wf1', name: 'workflow.md', size: 50, sha256: 'wf-sha' };
+  const seed = { id: 'seed1', name: 'initial-only.zip', size: 80, sha256: 'seed-sha' };
+  assert.deepEqual(planResumeFiles({ attachments: [wf, seed], workflowAttachments: [wf], checkpoints: [cp] }), {
+    files: [wf, cp],
+    skippedCheckpoint: false,
+  });
+  assert.deepEqual(planResumeFiles({ attachments: [wf, seed], workflowAttachments: [wf], checkpoints: [] }), {
+    files: [wf],
+    skippedCheckpoint: false,
+  });
 });

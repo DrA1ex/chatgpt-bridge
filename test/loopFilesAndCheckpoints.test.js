@@ -1032,3 +1032,119 @@ test('the cached picker searches and reuses a verified attachment from a differe
   assert.equal((await files.select(request)).id, reuse.id);
   assert.equal((await files.list('target', '', '', { view: 'cached', query: 'brief' })).total, 1);
 });
+
+test('multi-rollover checkpoint loop falls back to live conversation history and carries only workflow files plus checkpoint', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const store = new PromptLoopStore(root);
+  const manager = new Manager();
+  const files = new LoopFiles({
+    fileStore, metadataStore: manager, turnManager: manager,
+    existingChats: { historyView: async () => ({ items: [] }) },
+  });
+  const wf1 = await fileStore.putUpload({ name: 'spec.md', content: 'Spec' });
+  const wf2 = await fileStore.putUpload({ name: 'rules.md', content: 'Rules' });
+  const seed = await fileStore.putUpload({ name: 'init-only.txt', content: 'Only for chat 1' });
+  const savedAttachments = await files.capture([wf1.id, wf2.id]);
+  const scenario = await store.saveScenario({
+    name: 'Long AoE4 chain',
+    savedAttachments,
+    rules: {
+      maxIterations: 0,
+      contextLimitAction: 'rollover',
+      checkpoint: { enabled: true, selector: 'glob', filename: 'AoE4*HANDOFF*.zip' },
+      rollover: { unlimited: true, maxTurnsPerChat: 1, checkpoint: 'required', openerMode: 'template', template: 'Continue from {{checkpointName}}' },
+    },
+  });
+  const historyBySession = new Map([
+    ['chat-1', [{
+      id: 'msg-1', role: 'assistant', status: 'finished_successfully',
+      text: 'Saved [AoE4_s1_HANDOFF_01.zip](sandbox:/mnt/data/AoE4_s1_HANDOFF_01.zip)',
+      historyFiles: [{ name: 'AoE4_s1_HANDOFF_01.zip', url: 'sandbox:/mnt/data/AoE4_s1_HANDOFF_01.zip' }],
+    }]],
+    ['chat-2', [{
+      id: 'msg-2', role: 'assistant', status: 'finished_successfully',
+      text: 'Saved [AoE4_s2_HANDOFF_02.zip](sandbox:/mnt/data/AoE4_s2_HANDOFF_02.zip)',
+      historyFiles: [{ name: 'AoE4_s2_HANDOFF_02.zip', url: 'sandbox:/mnt/data/AoE4_s2_HANDOFF_02.zip' }],
+    }]],
+  ]);
+  const registered = new Map();
+  let activeSession = 'chat-1';
+  let activeClient = 'tab-1';
+  const bridge = {
+    health: () => ({ clients: [{ id: activeClient, ready: true, url: `https://chatgpt.com/c/${activeSession}` }] }),
+    registerObservedArtifacts: artifacts => { for (const a of artifacts) registered.set(a.id, a); },
+    readConversationHistory: async sessionId => ({ status: 'available', source: 'conversation-record', messages: historyBySession.get(sessionId) || [] }),
+    fetchArtifact: async id => {
+      const a = registered.get(id);
+      const zipPath = path.join(root, a.name);
+      await writeZip(zipPath, [{ name: 'handoff.txt', data: `state-for-${a.name}` }]);
+      return fileStore.importArtifactPath({ artifactId: id, filePath: zipPath, name: a.name, mime: 'application/zip', metadata: a });
+    },
+  };
+  const checkpoints = new LoopCheckpoints({ files, turnManager: manager, fileStore, bridge, metadataStore: manager });
+  let nextTab = 2;
+  const controller = new PromptLoopController({
+    turnManager: manager, store, files, checkpoints, checkIntervalMs: 5, continuationDelayMs: 5,
+    rollover: {
+      open: async () => {
+        const clientId = `tab-${nextTab++}`;
+        activeClient = clientId;
+        return { sourceClientId: clientId, browserTabId: nextTab * 10 };
+      },
+    },
+  });
+  manager.threads.get('target').sessionId = 'chat-1';
+  await controller.start({
+    threadId: 'target', sourceClientId: 'tab-1', scenarioId: scenario.id,
+    message: 'Start task', attachments: [seed.id],
+  });
+  assert.deepEqual(manager.sends[0].input.attachments, [wf1.id, wf2.id, seed.id]);
+
+  // Turn 1 completes with NO DOM artifacts on the turn; rollover 1 must find AoE4_s1_HANDOFF_01.zip from live history.
+  manager.finish({ status: 'completed', output: { answer: 'Phase 1 done', artifacts: [], sessionId: 'chat-1', sourceClientId: 'tab-1' } });
+  await until(() => manager.sends.length === 2);
+  const send2 = manager.sends[1].input;
+  assert.equal(send2.metadata.promptLoopTask, 'Continue from AoE4_s1_HANDOFF_01.zip');
+  assert.equal(send2.attachments.length, 3);
+  assert.deepEqual(send2.attachments.slice(0, 2), [wf1.id, wf2.id]);
+  assert.ok(!send2.attachments.includes(seed.id));
+  const cp1Record = await fileStore.get(send2.attachments[2]);
+  assert.equal(cp1Record.name, 'AoE4_s1_HANDOFF_01.zip');
+
+  // Turn 2 completes in chat-2; rollover 2 must find AoE4_s2_HANDOFF_02.zip and open chat-3.
+  activeSession = 'chat-2';
+  manager.threads.get(send2.threadId).sessionId = 'chat-2';
+  manager.finish({ status: 'completed', output: { answer: 'Phase 2 done', artifacts: [], sessionId: 'chat-2', sourceClientId: 'tab-2' } });
+  await until(() => manager.sends.length === 3);
+  const send3 = manager.sends[2].input;
+  assert.equal(send3.metadata.promptLoopTask, 'Continue from AoE4_s2_HANDOFF_02.zip');
+  assert.equal(send3.attachments.length, 3);
+  assert.deepEqual(send3.attachments.slice(0, 2), [wf1.id, wf2.id]);
+  assert.ok(!send3.attachments.includes(seed.id));
+  const cp2Record = await fileStore.get(send3.attachments[2]);
+  assert.equal(cp2Record.name, 'AoE4_s2_HANDOFF_02.zip');
+  await controller.stop({ threadId: send3.threadId });
+});
+
+test('Current chat library view does not query browser history for a brand-new Bridge chat without a sessionId', async t => {
+  const { fileStore } = await makeStore(t);
+  let historyReads = 0;
+  const metadataStore = {
+    getThread: async id => id === 'fresh-thread' ? { id: 'fresh-thread', sessionId: '', archived: false } : null,
+  };
+  const turnManager = {
+    listTurns: async () => [],
+    getItems: async () => [],
+  };
+  const bridge = {
+    health: () => ({ clients: [{ id: 'tab-1', ready: true, url: 'https://chatgpt.com/c/unrelated-chat' }] }),
+    readConversationHistory: async () => { historyReads += 1; return { status: 'available', messages: [] }; },
+  };
+  const files = new LoopFiles({
+    fileStore, metadataStore, turnManager, bridge,
+    existingChats: { historyView: async () => ({ items: [] }) },
+  });
+  const result = await files.list('fresh-thread', '', 'tab-1', { view: 'chat' });
+  assert.deepEqual(result.files, []);
+  assert.equal(historyReads, 0);
+});

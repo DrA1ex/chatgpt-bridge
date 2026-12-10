@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
@@ -82,8 +83,9 @@ export class LoopCheckpoints {
     turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [],
   } = {}) {
     const match = matchesName(policy);
+    const thread = await this.metadataStore?.getThread?.(threadId);
     const candidateGroups = turnId
-      ? [localCandidates(await this.metadataStore.getThread(threadId), await this.turnManager.getTurn(turnId))]
+      ? [localCandidates(thread, await this.turnManager.getTurn(turnId))]
       : await this.#chatCandidates(threadId);
     for (const candidates of candidateGroups) {
       const matches = matchingCandidates(candidates, match);
@@ -91,6 +93,18 @@ export class LoopCheckpoints {
         return this.#selectCandidate(threadId, matches, {
           sourceClientId, signal, preview, retain, previousFailures, checkArchiveLimits: policy.checkArchiveLimits === true,
         });
+      }
+    }
+    if (!turnId && thread && !thread.archived && isConcreteChatSessionId(thread.sessionId)) {
+      const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
+      for (const candidates of live.groups) {
+        const matches = matchingCandidates(candidates, match);
+        if (matches.length) {
+          return this.#selectCandidate(threadId, matches, {
+            sourceClientId: live.clientId || sourceClientId, signal, preview, retain, previousFailures,
+            checkArchiveLimits: policy.checkArchiveLimits === true,
+          });
+        }
       }
     }
     return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
@@ -151,6 +165,58 @@ export class LoopCheckpoints {
     }
   }
 
+  async #liveHistoryCandidates(thread, sourceClientId, { preview = false, signal } = {}) {
+    if (typeof this.bridge?.readConversationHistory !== 'function') return { clientId: '', groups: [] };
+    signal?.throwIfAborted();
+    const eligibleClients = (this.bridge.health?.()?.clients || []).filter(client => client.id && client.ready
+      && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined
+      && !client.activeRequest?.requestId && !client.releasePending
+      && clientMatchesSession(client, thread.sessionId));
+    const client = sourceClientId
+      ? eligibleClients.find(candidate => candidate.id === sourceClientId)
+      : (preview && eligibleClients.length === 1 ? eligibleClients[0] : null);
+    if (!client) return { clientId: '', groups: [] };
+    let history;
+    try {
+      history = await this.bridge.readConversationHistory(thread.sessionId, { sourceClientId: client.id, background: true });
+    } catch {
+      return { clientId: client.id, groups: [] };
+    }
+    signal?.throwIfAborted();
+    if (history?.status !== 'available' || history.source !== 'conversation-record' || !Array.isArray(history.messages)) {
+      return { clientId: client.id, groups: [] };
+    }
+    const groups = [];
+    const registered = [];
+    for (let i = history.messages.length - 1; i >= 0; i--) {
+      const message = history.messages[i];
+      if (!message?.id || message.role !== 'assistant' || message.status === 'in_progress' || !Array.isArray(message.historyFiles) || !message.historyFiles.length) continue;
+      const seen = new Set();
+      const candidates = [];
+      for (const file of message.historyFiles) {
+        if (typeof file?.name !== 'string' || typeof file.url !== 'string' || !file.url.startsWith('sandbox:/mnt/data/')
+          || !safeName(file.name) || seen.has(file.url)) continue;
+        seen.add(file.url);
+        const hash = createHash('sha256').update(JSON.stringify([thread.sessionId, message.id, file.url])).digest('hex');
+        const artifact = {
+          id: `history_${hash}`, kind: 'file', name: file.name, url: file.url,
+          phase: 'READY', downloadable: true, fromHistory: true,
+        };
+        if (!eligible(artifact)) continue;
+        registered.push({ ...artifact, historySource: { sessionId: thread.sessionId, messageId: message.id } });
+        candidates.push({
+          artifact,
+          turnId: `${thread.id}:history:${message.id}`,
+          sessionId: thread.sessionId,
+          owner: { name: artifact.name, url: artifact.url, historySource: { sessionId: thread.sessionId, messageId: message.id } },
+        });
+      }
+      if (candidates.length) groups.push(candidates);
+    }
+    if (registered.length) this.bridge.registerObservedArtifacts?.(registered, { sessionId: thread.sessionId });
+    return { clientId: client.id, groups };
+  }
+
   async #chatCandidates(threadId) {
     const { thread, turns, items } = await this.files.threadHistory(threadId);
     if (!isConcreteChatSessionId(thread.sessionId)) return [];
@@ -158,6 +224,16 @@ export class LoopCheckpoints {
     const sourceByTurn = new Map(turns.map(turn => [turn.id, turn]));
     const turnsInView = new Set();
     const groups = [];
+    const importedArtifactsFor = (turnId, messageId) => {
+      if (!messageId || thread.metadata?.importedHistory?.source !== 'conversation-record') return [];
+      if (!thread.metadata.importedMessages?.some(message => message.id === messageId && message.role === 'assistant' && message.status !== 'in_progress')) return [];
+      const artifacts = items.filter(candidate => candidate.type === 'artifact' && candidate.turnId === turnId
+        && candidate.status === 'completed' && candidate.content?.imported && candidate.content?.sourceMessageId === messageId)
+        .map(candidate => candidate.content.artifact).filter(eligible);
+      return artifacts.map(artifact => ({ artifact, turnId, sessionId: thread.sessionId,
+        owner: { name: artifact.name, url: artifact.url, historySource: { sessionId: thread.sessionId, messageId } },
+      }));
+    };
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
       if (item.status !== 'completed' || turnsInView.has(item.turnId)) continue;
@@ -165,17 +241,18 @@ export class LoopCheckpoints {
       if (turn && ['agent_message', 'artifact'].includes(item.type)) {
         turnsInView.add(item.turnId);
         const candidates = localCandidates(thread, turn);
-        if (candidates.length) groups.push(candidates);
+        if (candidates.length) {
+          groups.push(candidates);
+        } else {
+          const answer = item.type === 'agent_message' ? item
+            : items.find(candidate => candidate.turnId === item.turnId && candidate.type === 'agent_message' && candidate.status === 'completed');
+          const fallback = importedArtifactsFor(item.turnId, answer?.content?.sourceMessageId || item.content?.sourceMessageId);
+          if (fallback.length) groups.push(fallback);
+        }
       } else if (!turn && item.type === 'agent_message' && item.content?.imported && thread.metadata?.importedHistory?.source === 'conversation-record') {
         turnsInView.add(item.turnId);
-        const messageId = item.content.sourceMessageId;
-        if (!thread.metadata.importedMessages?.some(message => message.id === messageId && message.role === 'assistant' && message.status !== 'in_progress')) continue;
-        const candidates = items.filter(candidate => candidate.type === 'artifact' && candidate.turnId === item.turnId
-          && candidate.status === 'completed' && candidate.content?.imported && candidate.content?.sourceMessageId === messageId)
-          .map(candidate => candidate.content.artifact).filter(eligible);
-        if (candidates.length) groups.push(candidates.map(artifact => ({ artifact, turnId: item.turnId, sessionId: thread.sessionId,
-          owner: { name: artifact.name, url: artifact.url, historySource: { sessionId: thread.sessionId, messageId } },
-        })));
+        const candidates = importedArtifactsFor(item.turnId, item.content.sourceMessageId);
+        if (candidates.length) groups.push(candidates);
       }
     }
     return groups;
