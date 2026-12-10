@@ -281,7 +281,7 @@ test('named ChatGPT upload indicators reveal partial file completion while the s
   const indicator = label => ({ getAttribute: name => name === 'aria-label' ? label : null });
   const names = ['first.zip', 'second.zip', 'large.zip'];
   let visible = names.map(name => indicator(`Загрузка ${name}`));
-  const root = { getAttribute: () => null, querySelectorAll: () => visible };
+  const root = { getAttribute: () => null, querySelectorAll: selector => selector.includes('aria-busy') ? visible : [] };
   const { readAttachmentUploadState } = sandbox.ChatGptAttachmentCommands.createAttachmentCommands({
     findComposerRoot: () => root, isVisible: () => true, visibleText: () => names.join('\n'),
   });

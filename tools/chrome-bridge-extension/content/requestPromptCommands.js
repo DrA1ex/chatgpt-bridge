@@ -246,7 +246,9 @@
           const confirmAttachments = () => {
             if (options.loopTarget) requireLoopTarget();
             const names = uploads.map(item => String(item.name || item.filename || item.id || 'attachment'));
-            if (names.length && !readAttachmentUploadState(names).ready) {
+            const upload = names.length ? readAttachmentUploadState(names, request) : null;
+            if (upload && !upload.ready) {
+              diagnostic('prompt.attachments_unconfirmed', { requestId, ...upload });
               throw Object.assign(new Error('ChatGPT no longer shows all requested attachments. The prompt was not sent.'), {
                 code: 'ATTACHMENTS_MISSING_BEFORE_SUBMIT', provenNotExecuted: true,
                 cancellationEvidence: { source: 'composer', reason: 'attachments_missing_before_submit' },

@@ -17,6 +17,7 @@
       send,
       visibleText,
     } = deps;
+    const uploadBaselines = new WeakMap();
 
 async function attachFiles(attachments, request, { timeoutMs, beforeUpload } = {}) {
   emitChatEvent(request, 'files.attach.started', { count: attachments.length, files: attachments.map(stripAttachmentContent) });
@@ -37,6 +38,12 @@ async function attachFiles(attachments, request, { timeoutMs, beforeUpload } = {
   beforeUpload?.();
   const dataTransfer = new DataTransfer();
   for (const file of files) dataTransfer.items.add(file);
+  const root = findComposerRoot();
+  uploadBaselines.set(request, {
+    labels: readComposerFileCardLabels(root),
+    idle: root.getAttribute('aria-busy') !== 'true' && !visibleUploadIndicators(root).length,
+    confirmedCards: false,
+  });
   input.files = dataTransfer.files;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -189,14 +196,15 @@ function waitForAttachmentChips(files, request, timeoutMs) {
 
     function inspect(timedOut = false) {
       try {
-        const { ready, visibleNames, readyCount, busy, error, percent } = readAttachmentUploadState(names);
+        const { ready, visibleNames, fileCardLabels, readyCount, busy, error, percent } = readAttachmentUploadState(names, request);
         const visible = visibleNames.length;
         if (error) {
           diagnostic('file.upload_error', { requestId: request.requestId, message: error });
           throw Object.assign(new Error(`Attachment upload failed: ${error}`), { code: 'ATTACHMENT_UPLOAD_FAILED' });
         }
         if (ready) {
-          diagnostic('file.upload.complete', { requestId: request.requestId, names, elapsedMs: Date.now() - started });
+          uploadBaselines.get(request).confirmedCards = fileCardLabels.length > 0;
+          diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: Date.now() - started });
           resolve();
         } else if (timedOut) {
           throw Object.assign(new Error(`ChatGPT did not finish uploading the attachments within ${Math.ceil(timeoutMs / 1000)} seconds (${visible}/${names.length} files visible). The prompt was not sent.`), {
@@ -224,10 +232,54 @@ function waitForAttachmentChips(files, request, timeoutMs) {
   });
 }
 
-function readAttachmentUploadState(names) {
+function readComposerFileCardLabels(root) {
+  const selector = '[data-composer-attachments] button[aria-label][aria-keyshortcuts="Alt+Enter"]';
+  return Array.from(root.querySelectorAll(selector), button => isVisible(button) ? button.getAttribute('aria-label') : null).filter(Boolean);
+}
+
+function originalDuplicateName(label) {
+  const dot = label.lastIndexOf('.');
+  const stem = dot > 0 ? label.slice(0, dot) : label;
+  const suffix = stem.match(/\([1-9]\d*\)$/);
+  return suffix && stem.slice(0, suffix.index) + (dot > 0 ? label.slice(dot) : '');
+}
+
+function matchFileCards(names, labels, baseline) {
+  const previouslyVisible = baseline?.labels.slice() || [];
+  const available = labels.filter(label => {
+    const index = previouslyVisible.indexOf(label);
+    if (index < 0) return true;
+    previouslyVisible.splice(index, 1);
+    return false;
+  });
+  // Reserve exact names before allowing ChatGPT's numbered duplicate names.
+  const matched = names.map(name => {
+    const index = available.indexOf(name);
+    return index < 0 ? null : available.splice(index, 1)[0];
+  });
+  if (!baseline?.idle) return matched;
+
+  const missing = names.filter((_name, index) => !matched[index]);
+  const aliases = new Map();
+  for (const label of available) {
+    const original = originalDuplicateName(label);
+    if (!missing.includes(original)) continue;
+    if (!aliases.has(original)) aliases.set(original, []);
+    aliases.get(original).push(label);
+  }
+  for (const [name, candidates] of aliases) {
+    if (missing.filter(expected => expected === name).length !== candidates.length) continue;
+    names.forEach((expected, index) => {
+      if (expected === name && !matched[index]) matched[index] = candidates.shift();
+    });
+  }
+  return matched;
+}
+
+function readAttachmentUploadState(names, request) {
   const root = findComposerRoot();
   const known = Boolean(root && root !== document.body);
-  if (!known) return { known, ready: false, visibleNames: [], readyCount: 0, busy: false, error: '', percent: null };
+  if (!known) return { known, ready: false, visibleNames: [], fileCardLabels: [], readyCount: 0, busy: false, error: '', percent: null };
   const composer = findComposer?.();
   const textParts = [];
   if (composer && root.contains(composer)) {
@@ -240,17 +292,22 @@ function readAttachmentUploadState(names) {
     textParts.push(visibleText(root));
   }
   const text = textParts.join('\n');
-  const visibleNames = names.filter((name) => text.includes(name));
+  const fileCardLabels = readComposerFileCardLabels(root);
+  const baseline = uploadBaselines.get(request);
+  const matched = fileCardLabels.length || baseline?.confirmedCards
+    ? matchFileCards(names, fileCardLabels, baseline)
+    : names.map(name => text.includes(name) ? name : null);
+  const visibleNames = names.filter((_name, index) => matched[index]);
   const error = text.match(/(upload failed|failed to upload|could not upload|unsupported file|file too large|ошибка загрузки|не удалось загрузить|файл слишком большой)/i)?.[0] || '';
   const indicators = visibleUploadIndicators(root);
   const busy = root.getAttribute('aria-busy') === 'true' || indicators.length > 0;
   const ready = names.length > 0 && visibleNames.length === names.length && !busy && !error;
   const labels = indicators.map(element => element.getAttribute('aria-label') || '');
-  const pendingNames = visibleNames.filter(name => labels.some(label => label === name || label.endsWith(` ${name}`)));
+  const pendingNames = matched.filter(name => name && labels.some(label => label === name || label.endsWith(` ${name}`)));
   const namedProgress = labels.length > 0 && pendingNames.length === labels.length && !error;
   const readyCount = ready ? names.length : namedProgress ? visibleNames.length - pendingNames.length : 0;
   const percent = ready ? 100 : readUploadPercent(root, composer, indicators, names.length, readyCount);
-  return { known, ready, visibleNames, readyCount, busy, error, percent };
+  return { known, ready, visibleNames, fileCardLabels, readyCount, busy, error, percent };
 }
 
 function readUploadPercent(root, composer, indicators, total, readyCount) {

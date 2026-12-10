@@ -31,6 +31,8 @@ Use the general-purpose file input inside the active composer. Other mounted for
 
 Attachment readiness requires evidence that each requested file has mounted in the composer and no longer has an active upload or error state. The extension observes composer changes so an inactive tab can surface upload completion without timer polling. Send may become enabled only after prompt text is entered. The server budgets upload confirmation by the total bytes in the upload stage, excluding native Library mentions. If the live upload times out, the request stops before submission and reports the upload error. An interrupted or reloaded stage still requires evidence-based reconciliation. Do not infer the number of files from the number of visible remove buttons because grouped attachments and previews can add unrelated controls.
 
+ChatGPT can add a duplicate number to an uploaded filename, such as changing `archive.zip` to `archive(3).zip`. The upload observer and pre-send check match visible file-card preview labels against the snapshot taken before the current upload. Exact names take priority, and each card counts toward one requested file. Numbered names require a snapshot from the same execution so they do not prove an upload across a page reload.
+
 For Library mentions, the extension waits for the composer text, exact Library and file IDs, and an enabled Send control. It rechecks the IDs at the click boundary and reports a missing reference separately from an unavailable Send control.
 
 A pre-submit attachment record should include:

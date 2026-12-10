@@ -3,6 +3,12 @@
   "name": "sample.txt",
   "uploading": { "visibleFiles": 1, "busy": true, "sendEnabled": false },
   "settled": { "visibleFiles": 1, "busy": false, "sendEnabled": false },
+  "renamedFile": {
+    "source": "Sanitized file card in the active ChatGPT composer after a ZIP upload. The rail carries data-composer-attachments and the preview button's accessible label carries the complete filename.",
+    "originalName": "archive.zip",
+    "olderName": "archive(2).zip",
+    "previewButton": { "type": "button", "aria-keyshortcuts": "Alt+Enter", "aria-label": "archive(3).zip" }
+  },
   "composerInputs": [
     {
       "active": false,

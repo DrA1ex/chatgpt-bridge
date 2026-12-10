@@ -52,7 +52,7 @@ function makeHarness({
     innerText: composerRootText,
     textContent: composerRootText,
     getAttribute: name => name === 'aria-busy' && uploadBusy ? 'true' : null,
-    querySelectorAll: () => attachmentNodes,
+    querySelectorAll: selector => selector.includes('aria-busy') ? attachmentNodes : [],
   };
   const { readAttachmentUploadState } = context.ChatGptAttachmentCommands.createAttachmentCommands({
     findComposerRoot: () => composerRoot,

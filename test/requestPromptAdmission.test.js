@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { createPromptExecutionPlan, resumePromptExecutionPlan } from '../src/bridge/requestExecutionPlan.js';
 
 const COMMAND_FILES = [
+  'tools/chrome-bridge-extension/content/attachmentCommands.js',
   'tools/chrome-bridge-extension/content/requestCommandSupport.js',
   'tools/chrome-bridge-extension/content/requestResumeCommands.js',
   'tools/chrome-bridge-extension/content/requestResponseRetry.js',
@@ -14,9 +15,16 @@ const COMMAND_FILES = [
   'tools/chrome-bridge-extension/content/requestPromptCommands.js',
 ];
 const sources = await Promise.all(COMMAND_FILES.map((file) => fs.readFile(path.resolve(file), 'utf8')));
+const { renamedFile } = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/attachment-upload-observations.json', import.meta.url), 'utf8'));
 
-function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequestKey = '', loopTarget, sessionAfterComposer } = {}) {
-  const context = { console, URL };
+function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequestKey = '', loopTarget, sessionAfterComposer, upload } = {}) {
+  const context = {
+    console, URL, File, Event: globalThis.Event, setTimeout, clearTimeout, document: { body: {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    DataTransfer: class {
+      constructor() { this.files = []; this.items = { add: file => this.files.push(file) }; }
+    },
+  };
   context.globalThis = context;
   vm.createContext(context);
   for (const source of sources) vm.runInContext(source, context);
@@ -40,11 +48,38 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
   let session = ['empty', 'new'].includes(loopTarget) ? { id: 'new', url: 'https://chatgpt.com/' } : { id: options.sessionId };
   let sent = 0;
   let boundary;
+  const attachments = (upload?.names || []).map(name => ({ name, content: 'fixture' }));
+  let fileCardNames = upload?.previousCards || [];
+  let uploadBusy = false;
+  const input = {
+    multiple: true,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    dispatchEvent(event) {
+      if (event.type === 'change') fileCardNames = upload.uploadedCards;
+    },
+  };
+  const composerRoot = {
+    getAttribute: name => name === 'aria-busy' && uploadBusy ? 'true' : null,
+    querySelectorAll(selector) {
+      if (selector === 'input[type="file"]') return [input];
+      if (selector === '[data-composer-attachments] button[aria-label][aria-keyshortcuts="Alt+Enter"]') {
+        return fileCardNames.map(name => ({
+          getAttribute: key => ({ ...renamedFile.previewButton, 'aria-label': name })[key] ?? null,
+        }));
+      }
+      return [];
+    },
+  };
+  const { attachFiles, readAttachmentUploadState } = context.ChatGptAttachmentCommands.createAttachmentCommands({
+    findComposerRoot: () => composerRoot, diagnostic: () => {}, emitChatEvent: () => {},
+    isVisible: () => true, visibleText: () => [...fileCardNames, upload?.otherText].filter(Boolean).join('\n'),
+  });
   const commands = context.ChatGptRequestPromptCommands.createRequestPromptCommands({
     REQUEST_STATE: { createRequestState() { throw new Error('prompt continuation must retain its request state'); } },
     applyModelOptions: async () => {},
     applySessionOptions: async () => {},
-    attachFiles: async () => {},
+    attachFiles,
     baselinePassiveTurns: () => {},
     clickStopButton: () => false,
     collectAndEmit: () => {},
@@ -54,6 +89,10 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
       boundary = { armed: value.turnCaptureArmed, baseline: [...value.pendingSubmittedTurnBaseline],
         matchesMessage: value.pendingSubmittedTurnExpectedText === message };
       if (sessionAfterComposer) session = sessionAfterComposer;
+      if (upload) {
+        fileCardNames = upload.cardsAtSend;
+        uploadBusy = Boolean(upload.busyAtSend);
+      }
       submitOptions.onSubmissionBoundary?.();
       sent++;
     },
@@ -65,6 +104,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     getTurnNodes: () => turns,
     isGenerating: () => false,
     markRequestProgress: () => {},
+    readAttachmentUploadState,
     refreshRequestTurnAnchors: () => {},
     registerPassivePromptBoundary: () => {},
     releaseRequest: () => true,
@@ -103,10 +143,26 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     },
     message: 'admission check prompt',
     options,
-    attachments: [],
+    attachments,
   });
-  const previousEffectId = initialPlan.steps.find((step) => step.kind === 'model.apply').effectId;
-  const executionPlan = resumePromptExecutionPlan(initialPlan, { effectType: 'model.apply', mode: 'continue_after' });
+  async function continueAfter(effectType) {
+    const previousEffectId = initialPlan.steps.find((step) => step.kind === effectType).effectId;
+    const executionPlan = resumePromptExecutionPlan(initialPlan, { effectType, mode: 'continue_after' });
+    await commands.handlePromptSend({
+      type: 'prompt.send',
+      commandId: 'prompt-admission-command',
+      requestId: request.requestId,
+      leaseId: request.leaseId,
+      ownerServerInstanceId: request.ownerServerInstanceId,
+      responseEpoch: request.responseEpoch,
+      message: 'admission check prompt',
+      options,
+      attachments,
+      executionPlan,
+      executionStepOnly: true,
+      continuationOfEffectId: previousEffectId,
+    });
+  }
 
   return {
     request,
@@ -115,20 +171,8 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     sent: () => sent,
     boundary: () => boundary,
     async submit() {
-      await commands.handlePromptSend({
-        type: 'prompt.send',
-        commandId: 'prompt-admission-command',
-        requestId: request.requestId,
-        leaseId: request.leaseId,
-        ownerServerInstanceId: request.ownerServerInstanceId,
-        responseEpoch: request.responseEpoch,
-        message: 'admission check prompt',
-        options,
-        attachments: [],
-        executionPlan,
-        executionStepOnly: true,
-        continuationOfEffectId: previousEffectId,
-      });
+      await continueAfter('model.apply');
+      if (upload && !errors.length) await continueAfter('attachments.upload');
     },
   };
 }
@@ -175,5 +219,42 @@ test('a Loop validates the live conversation again immediately before the compos
     await expected.submit();
     assert.equal(expected.errors.length, 0);
     assert.equal(expected.sent(), 1);
+  }
+});
+
+test('a Loop accepts a freshly uploaded file when ChatGPT adds a duplicate number before Send', async () => {
+  const { originalName, olderName, previewButton } = renamedFile;
+  const alias = previewButton['aria-label'];
+  for (const uploadedName of [originalName, alias]) {
+    const harness = makeHarness({
+      loopTarget: 'new', anchor: { key: 'user-new' }, requestKeyAfterAnchor: 'user-new',
+      upload: {
+        names: [originalName], previousCards: [olderName],
+        uploadedCards: [olderName, uploadedName], cardsAtSend: [olderName, alias],
+      },
+    });
+    await harness.submit();
+    assert.equal(harness.errors.length, 0);
+    assert.equal(harness.sent(), 1);
+  }
+});
+
+test('a Loop still blocks Send if the current file cards no longer prove all uploads are ready', async () => {
+  const { originalName, olderName, previewButton } = renamedFile;
+  const alias = previewButton['aria-label'];
+  for (const scenario of [
+    { cardsAtSend: [olderName] },
+    { cardsAtSend: [], otherText: originalName },
+    { cardsAtSend: [olderName, alias, 'archive(4).zip'] },
+    { cardsAtSend: [olderName, alias], busyAtSend: true },
+    { names: [originalName, alias], uploadedCards: [olderName, originalName, alias], cardsAtSend: [olderName, alias] },
+  ]) {
+    const harness = makeHarness({
+      loopTarget: 'new',
+      upload: { names: [originalName], previousCards: [olderName], uploadedCards: [olderName, originalName], ...scenario },
+    });
+    await harness.submit();
+    assert.equal(harness.errors[0]?.code, 'ATTACHMENTS_MISSING_BEFORE_SUBMIT');
+    assert.equal(harness.sent(), 0);
   }
 });
