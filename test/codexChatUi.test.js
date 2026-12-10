@@ -459,6 +459,47 @@ test('stored progress cards render row counts and clipped fractional bars', asyn
   assert.doesNotMatch(renderMarkdown('<card><box width="999%" background="red;position:fixed"/></card>'), /style=/);
 });
 
+test('stored status cards render a segmented bar and finite legend rows', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const card = [
+    '<card gap={2}>',
+    '<box height={10} radius="full" direction="row" clip={true} gap={0}>',
+    '<box background="#40966b" width="90.496%"/>',
+    '<box background="#d6a34d" width="7.851%"/>',
+    '<box background="#9ca3af" width="1.653%"/>',
+    '</box>',
+    '{#each [{n:219,t:"Ограниченно исследованы",c:"#40966b"},{n:19,t:"Активные задачи",c:"#d6a34d"},{n:4,t:"Отложенные задачи",c:"#9ca3af"}] as item}',
+    '<row align="center">',
+    '<box size="10px" radius="sm" background={item.c}/>',
+    '<text>{item.t}</text>',
+    '<spacer/>',
+    '**{item.n}**',
+    '</row>',
+    '{/each}',
+    '<divider/>',
+    '<row><text>Частично воспроизводимые сценарии</text><spacer/>**13/13**</row>',
+    '<row><text>Полная доказанная нативная эквивалентность</text><spacer/>**0/13**</row>',
+    '</card>',
+  ];
+  const source = card.join('\n') + '\n\nFollowing paragraph.';
+  const escaped = card.map((line, index) => line.replaceAll('<', '\\<') + (index < card.length - 1 ? '\\' : '')).join('\n');
+  const html = renderMarkdown(source);
+  assert.equal(renderMarkdown(escaped + '\n\nFollowing paragraph.'), html);
+  assert.match(html, /card-box-row card-box-rounded card-box-clip/);
+  assert.deepEqual([...html.matchAll(/width:([\d.]+%);background:(#[\da-f]+)/g)].map(match => match.slice(1)),
+    [['90.496%', '#40966b'], ['7.851%', '#d6a34d'], ['1.653%', '#9ca3af']]);
+  assert.deepEqual([...html.matchAll(/<strong>([^<]+)<\/strong>/g)].map(match => match[1]), ['219', '19', '4', '13/13', '0/13']);
+  assert.match(html, /width:10px;height:10px;flex:none;background:#40966b"><\/div><span class="card-text">Ограниченно исследованы/);
+  assert.match(html, /<\/section>\n<p>Following paragraph\.<\/p>$/);
+  assert.doesNotMatch(html, /\{[#/]|\{item\./);
+  assert.match(renderMarkdown(['~~~jsx', ...card, '~~~'].join('\n')), /^<pre><code>&lt;card/);
+
+  const unsafe = source.replace('Ограниченно исследованы', '<b>**literal**</b>');
+  assert.match(renderMarkdown(unsafe), /&lt;b&gt;\*\*literal\*\*&lt;\/b&gt;/);
+  assert.doesNotMatch(renderMarkdown(unsafe), /<b>|<strong>literal/);
+  assert.doesNotMatch(renderMarkdown(source.replace('n:219', 'n:compute()')), /<section\b/);
+});
+
 test('Markdown table cells render safe inline text styling from stored history', async () => {
   const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
   const source = String.raw`| Progress | Next |

@@ -94,7 +94,7 @@ const layoutTags = {
   card: ['grid', 'row', 'caption', 'title', 'text', 'divider', 'box'],
   grid: ['grid-item'],
   'grid-item': ['card', 'caption', 'title', 'text'],
-  row: ['icon', 'caption', 'title', 'text', 'spacer'],
+  row: ['icon', 'caption', 'title', 'text', 'spacer', 'box'],
   box: ['box', 'caption', 'title', 'text', 'icon', 'row'],
   caption: [], title: [], text: [], icon: [], divider: [], spacer: [],
 };
@@ -117,8 +117,9 @@ function layoutClasses(tag, props) {
   if (['caption', 'title', 'text'].includes(tag) && props.textAlign === 'center') classes.push('card-text-centered');
   if (tag === 'box' && props.border === 'true') classes.push('card-box-border');
   if (tag === 'box' && props.align === 'center') classes.push('card-box-centered');
+  if (tag === 'box' && props.direction === 'row') classes.push('card-box-row');
   if (tag === 'box' && props.radius === 'full') classes.push('card-box-rounded');
-  if (tag === 'box' && ['md', 'lg', 'xl'].includes(props.radius)) classes.push('card-box-radius-' + props.radius);
+  if (tag === 'box' && ['sm', 'md', 'lg', 'xl'].includes(props.radius)) classes.push('card-box-radius-' + props.radius);
   if (tag === 'box' && props.clip === 'true') classes.push('card-box-clip');
   return classes;
 }
@@ -135,10 +136,43 @@ function layoutStyle(tag, props) {
     if (/^\d{1,3}(?:\.\d{1,4})?%$/.test(props.width || '') && Number.parseFloat(props.width) <= 100) {
       styles.push('width:' + props.width);
     }
+    if (/^[1-9]\d?px$/.test(props.size || '')) styles.push('width:' + props.size, 'height:' + props.size, 'flex:none');
     if (props.background === 'surface-tertiary') styles.push('background:var(--border)');
-    else if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(props.background || '')) styles.push('background:' + props.background);
+    else if (layoutColor.test(props.background || '')) styles.push('background:' + props.background);
   }
   return styles.length ? ' style="' + styles.join(';') + '"' : '';
+}
+
+const layoutColor = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const layoutEach = /\{#each\s+(\[[\s\S]{1,4000}?\])\s+as\s+([a-z]\w{0,15})\}([\s\S]{1,2000}?)\{\/each\}/g;
+const recordKey = /("(?:[^"\\]|\\.)*")|([a-z]\w{0,15})(?=\s*:)/gi;
+
+function expandLayoutRows(source) {
+  const labels = [];
+  if (!source.includes('{#each') || source.includes('\uE000')) return { source, labels };
+  const expanded = source.replace(layoutEach, (block, literal, variable, body) => {
+    let rows;
+    try { rows = JSON.parse(literal.replace(recordKey, (token, string, key) => string || JSON.stringify(key))); }
+    catch { return block; }
+    if (!Array.isArray(rows) || !rows.length || rows.length > 24 || body.includes('{#each')
+      || rows.some(row => !row || Array.isArray(row) || typeof row !== 'object'
+        || Object.values(row).some(value => typeof value !== 'string' && !Number.isFinite(value)))) return block;
+
+    const reference = '\\{' + variable + '\\.(\\w{1,16})\\}';
+    const field = new RegExp(reference, 'g');
+    const color = new RegExp('\\bbackground=' + reference, 'g');
+    const template = body.trim().replace(/\s*\n\s*/g, ' ');
+    const getValue = (row, key) => Object.hasOwn(row, key) ? row[key] : undefined;
+    const rendered = rows.map(row => template
+      .replace(color, (attribute, key) => layoutColor.test(getValue(row, key)) ? 'background="' + row[key] + '"' : attribute)
+      .replace(field, (placeholder, key) => {
+        const value = getValue(row, key);
+        return value === undefined ? placeholder : '\uE000' + (labels.push(escape(value)) - 1) + '\uE001';
+      }));
+    // Keep the source line count so Markdown resumes after the original card.
+    return rendered.join(' ') + '\n'.repeat(block.split('\n').length - 1);
+  });
+  return expanded.length <= 32_000 ? { source: expanded, labels } : { source, labels: [] };
 }
 
 // Some history diagrams describe a grid of circles with two finite SVG template loops.
@@ -186,8 +220,13 @@ function renderAssistantLayout(lines, start, renderInline) {
     // History can escape tag delimiters and use Markdown hard breaks on entire lines.
     source.push(line.replace(/(?<!\\)\\[ \t]*$/, '').replace(/\\([<>])/g, '$1'));
   }
-  const rendered = renderLayoutTree(source.join('\n'), renderInline);
-  return rendered && { html: rendered.html, index: start + rendered.lines };
+  const expanded = expandLayoutRows(source.join('\n'));
+  const rendered = renderLayoutTree(expanded.source, renderInline);
+  if (!rendered) return null;
+  const html = expanded.labels.length
+    ? rendered.html.replace(/\uE000(\d+)\uE001/g, (placeholder, index) => expanded.labels[index] ?? placeholder)
+    : rendered.html;
+  return { html, index: start + rendered.lines };
 }
 
 function renderLayoutTree(source, renderInline) {
