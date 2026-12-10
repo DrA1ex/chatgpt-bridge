@@ -1141,7 +1141,9 @@
       background:var(--input); border:1px solid var(--border); color:var(--accent); overflow-wrap:anywhere;
     }
     #libraryDialog {
-      width:min(600px,calc(100vw - 32px)); max-height:min(82dvh,640px); padding:0; overflow:hidden;
+      --library-top-gap:min(8dvh,64px);
+      width:min(600px,calc(100vw - 32px)); max-height:min(calc(100dvh - 2 * var(--library-top-gap)),640px);
+      margin:var(--library-top-gap) auto auto; padding:0; overflow:hidden;
       border:1px solid var(--border); background:var(--panel); outline:none;
     }
     #libraryDialog[open] { display:flex; flex-direction:column; }
