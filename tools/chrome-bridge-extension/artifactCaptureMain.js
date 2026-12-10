@@ -297,7 +297,7 @@
     if (!selectAll(element)) throw new Error('Composer selection is unavailable');
     let execResult = false;
     if (typeof document.execCommand === 'function') {
-      execResult = Boolean(document.execCommand('insertText', false, text));
+      execResult = Boolean(text ? document.execCommand('insertText', false, text) : document.execCommand('delete', false));
     }
     let actual = comparableText(element);
     if (actual !== expected) {
@@ -306,12 +306,9 @@
         const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
         descriptor?.set?.call(element, text);
       } else {
-        let paragraph = element.querySelector?.('p');
-        if (!paragraph) {
-          paragraph = document.createElement('p');
-          element.replaceChildren(paragraph);
-        }
+        const paragraph = document.createElement('p');
         paragraph.textContent = text;
+        element.replaceChildren(paragraph);
       }
       element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
       actual = comparableText(element);

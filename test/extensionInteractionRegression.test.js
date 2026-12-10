@@ -97,8 +97,12 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
     };
     sandbox.ClipboardEvent = class { constructor(type, data) { Object.assign(this, { type }, data); } };
     sandbox.InputEvent = class { constructor(type) { this.type = type; } };
-    sandbox.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
-    sandbox.document.createRange = () => ({ selectNodeContents() {} });
+    let replacedEditor = null;
+    sandbox.window.getSelection = () => ({
+      removeAllRanges() { replacedEditor = null; },
+      addRange(range) { replacedEditor = range.element; },
+    });
+    sandbox.document.createRange = () => ({ selectNodeContents(element) { this.element = element; } });
     const advance = (to) => {
       time = to;
       for (const [id, timer] of timers) {
@@ -125,7 +129,7 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
     };
     const main = { isConnected: true, contains: node => node === editor, querySelectorAll: () => [] };
     const editor = {
-      tagName: 'DIV', isContentEditable: true, innerText: '', textContent: '',
+      tagName: 'DIV', isContentEditable: true, innerText: submittedText, textContent: submittedText,
       getAttribute: name => name === 'contenteditable' ? 'true' : null,
       closest: selector => selector === 'form' ? form : main,
       focus() {},
@@ -135,6 +139,7 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
       })),
       dispatchEvent(event) {
         if (event.type !== 'paste') return;
+        assert.equal(replacedEditor, this);
         pastes++;
         const text = event.clipboardData.get('text/plain');
         this.innerText = this.textContent = outcome === 'changed text' ? `${text}\nExtra text` : text;
@@ -577,6 +582,7 @@ test('artifact source lookup forwards both the stored turn key and turn index', 
 
 test('prompt submission evidence is armed before click and resolves from a DOM mutation when timers are throttled', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();
+  sandbox.HTMLTextAreaElement = class {};
   let mutationCallback = null;
   let observerArmed = false;
   let turns = [];
@@ -603,6 +609,7 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
     isConnected: true,
     getAttribute(name) { return name === 'data-testid' ? 'send-button' : null; },
     click() {
+      assert.equal(composer.value, prompt);
       assert.equal(observerArmed, true, 'submission observer must be armed before the physical click');
       turns = [userTurn];
       mutationCallback([{ type: 'childList' }]);
@@ -624,7 +631,7 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
   const composer = {
     nodeType: 1,
     tagName: 'TEXTAREA',
-    value: '',
+    value: prompt,
     disabled: false,
     readOnly: false,
     isConnected: true,
@@ -759,6 +766,7 @@ test('prompt submission evidence accepts an attachment-prefixed turn only when i
 
 test('a proven unsubmitted passive prompt is rolled back instead of poisoning the next request', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();
+  sandbox.HTMLTextAreaElement = class {};
   sandbox.DataTransfer = class {
     constructor() { this.value = ''; }
     setData(_type, value) { this.value = String(value); }

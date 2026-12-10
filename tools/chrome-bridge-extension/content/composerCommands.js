@@ -360,11 +360,9 @@ async function enterPrompt(message, request, options = {}) {
       if (!composerMatchesText(liveComposer, expectedText)) throw composerTextChangedError();
       throw promptSendNotReadyError();
     }
-  } else if (message.trim()) {
+  } else {
     await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer' });
     diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
-  } else {
-    composer.focus();
   }
 
   let method = '';
@@ -441,7 +439,7 @@ async function enterPrompt(message, request, options = {}) {
 function submitComposer(composer, request, options = {}) {
   const kind = String(options.kind || 'prompt');
   const attempt = Number(options.attempt || 1);
-  if (options.expectedText?.trim() && !composerMatchesText(findComposer(), options.expectedText)) {
+  if (typeof options.expectedText === 'string' && !composerMatchesText(findComposer(), options.expectedText)) {
     throw composerTextChangedError();
   }
   const composerRoot = findComposerRootStrict();
@@ -553,16 +551,20 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
   element.focus();
   await delay(20);
 
-  const attempts = [
+  const nativeInput = element.tagName === 'TEXTAREA' || element.tagName === 'INPUT';
+  const attempts = nativeInput ? [
+    { name: 'native_value', apply: () => setComposerTextByNativeValue(element, text) },
+  ] : !text.trim() ? [
+    { name: 'clear', apply: () => clearComposerElement(element) },
+    { name: 'page_main', apply: () => setComposerTextByPageMain(element, '', request) },
+  ] : [
     { name: 'paste', apply: () => setComposerTextByPaste(element, text) },
     { name: 'exec_command', apply: () => setComposerTextByExecCommand(element, text) },
     { name: 'page_main', apply: () => setComposerTextByPageMain(element, text, request) },
     { name: 'text_content', apply: () => setComposerTextByTextContent(element, text) },
-    { name: 'native_value', apply: () => setComposerTextByNativeValue(element, text) },
   ];
 
-  for (let i = 0; i < attempts.length; i += 1) {
-    const attempt = attempts[i];
+  for (const attempt of attempts) {
     let result;
     try { result = await attempt.apply(); } catch (error) {
       diagnostic('composer.text_method_failed', {
@@ -595,21 +597,20 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
       diagnostic('composer.text_not_submit_ready', {
         requestId: request.requestId, method: attempt.name, length: text.length, sendReady: false,
       });
-      clearComposerElement(element);
     }
   }
 
   diagnostic('composer.text_verify_failed', {
     requestId: request.requestId,
     expectedLength: text.length,
-    actualLength: visibleText(element).length,
+    actualLength: composerTextValue(element).length,
     reason: 'send_control_not_ready_after_bounded_setter_attempts',
   });
   throw new Error('COMPOSER_TEXT_VERIFY_FAILED: ChatGPT did not expose an enabled send control after bounded composer input attempts');
 }
 
 function setComposerTextByPaste(element, text, html) {
-  clearComposerElement(element);
+  selectComposerContents(element);
   const data = new DataTransfer();
   data.setData('text/plain', text);
   if (html) data.setData('text/html', html);
@@ -621,41 +622,15 @@ function setComposerTextByNativeValue(element, text) {
   if (!(element.tagName === 'TEXTAREA' || element.tagName === 'INPUT')) return;
   const proto = element.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
-  descriptor?.set?.call(element, '');
-  element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
-  descriptor?.set?.call(element, text);
+  if (descriptor?.set) descriptor.set.call(element, text);
+  else element.value = text;
   element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
   element.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function setComposerTextByExecCommand(element, text) {
-  clearComposerElement(element);
-  // ProseMirror's current ChatGPT composer derives its transaction from the
-  // browser editing boundary.  A synthetic `input` after a DOM write can
-  // leave the visible text present while React still owns an empty editor
-  // state, which makes the send control stay in its voice state.  Re-arm a
-  // collapsed selection and emit the same beforeinput -> edit -> input
-  // sequence used by a normal text insertion before trying the browser's
-  // editing command path.
-  try {
-    element.focus?.();
-    const selection = window.getSelection?.();
-    const range = document.createRange?.();
-    if (selection && range) {
-      range.selectNodeContents(element);
-      range.collapse(false);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-  } catch {}
-  element.dispatchEvent(new InputEvent('beforeinput', {
-    bubbles: true,
-    cancelable: true,
-    inputType: 'insertText',
-    data: text,
-  }));
-  if (document.execCommand) document.execCommand('insertText', false, text);
-  element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  selectComposerContents(element);
+  document.execCommand?.('insertText', false, text);
 }
 
 function setComposerTextByPageMain(element, text, request) {
@@ -683,28 +658,30 @@ function setComposerTextByPageMain(element, text, request) {
 }
 
 function setComposerTextByTextContent(element, text) {
-  clearComposerElement(element);
-  if (element.tagName === 'TEXTAREA' || element.tagName === 'INPUT') element.value = text;
-  else element.textContent = text;
+  element.textContent = text;
   element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
   element.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function clearComposerElement(element) {
-  element.focus();
   if (element.tagName === 'TEXTAREA' || element.tagName === 'INPUT') {
-    element.value = '';
-    element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+    setComposerTextByNativeValue(element, '');
     return;
   }
+  selectComposerContents(element);
+  if (!document.execCommand?.('delete', false) || composerTextValue(element).trim()) {
+    element.textContent = '';
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+  }
+}
+
+function selectComposerContents(element) {
+  element.focus();
   const selection = window.getSelection();
   const range = document.createRange();
   range.selectNodeContents(element);
   selection.removeAllRanges();
   selection.addRange(range);
-  if (document.execCommand) document.execCommand('delete', false);
-  if (visibleText(element)) element.textContent = '';
-  element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
 }
 
 function composerMatchesText(element, text) {
