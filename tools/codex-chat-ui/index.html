@@ -2960,7 +2960,7 @@ import katex from './vendor/katex.mjs';
         const threads = await loadThreads();
         if (!currentThreadId) {
           const previous = threads.find(thread => thread.id === sessionStorage.getItem(selectedChatKey));
-          if (previous) await selectConversation(previous, threads);
+          if (previous) await selectConversation(previous, threads, { keepStartupAttachments: true });
         }
       } catch (err) {
         toast(err.message, true);
@@ -4138,11 +4138,11 @@ import katex from './vendor/katex.mjs';
     }
   });
 
-  async function selectConversation(thread, threads = null) {
+  async function selectConversation(thread, threads = null, { keepStartupAttachments = false } = {}) {
     if (submittingTurn) return;
     const threadId = thread?.id || thread?.threadId || '';
     stopPolling();
-    switchComposerThread(threadId);
+    switchComposerThread(threadId, keepStartupAttachments);
     showLoop(null);
     $('conversationTitle').textContent = thread?.title || thread?.name || (threadId ? 'Chat' : 'New chat');
     $('threadId').value = threadId;
@@ -4397,9 +4397,9 @@ import katex from './vendor/katex.mjs';
     }
   }
 
-  function switchComposerThread(threadId) {
+  function switchComposerThread(threadId, keepStartupAttachments) {
     if (threadId === currentThreadId) return;
-    if (selectedFiles.length || uploadedFiles.length) {
+    if (!keepStartupAttachments && (selectedFiles.length || uploadedFiles.length)) {
       draftAttachmentsByThread.set(currentThreadId, { selectedFiles, uploadedFiles });
     }
     currentThreadId = threadId;
@@ -4407,8 +4407,8 @@ import katex from './vendor/katex.mjs';
     else sessionStorage.removeItem(selectedChatKey);
     const saved = draftAttachmentsByThread.get(threadId);
     draftAttachmentsByThread.delete(threadId);
-    selectedFiles = saved?.selectedFiles || [];
-    uploadedFiles = saved?.uploadedFiles || [];
+    selectedFiles = [...(saved?.selectedFiles || []), ...(keepStartupAttachments ? selectedFiles : [])];
+    uploadedFiles = [...(saved?.uploadedFiles || []), ...(keepStartupAttachments ? uploadedFiles : [])];
     $('prompt').value = sessionStorage.getItem(draftStorageKey()) || '';
     resizePrompt();
     renderAttachments();
