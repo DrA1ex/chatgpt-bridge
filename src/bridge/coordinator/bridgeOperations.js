@@ -101,6 +101,7 @@ export class BridgeOperations {
     const response = await this.#sendCommand('response.recover.list', {
       historySessionId: sessionId,
       historyBackground: Boolean(options.background),
+      ...(options.observeGeneration ? { historyObserveGeneration: true } : {}),
       ...(options.allowUnlisted ? { historyAllowUnlisted: true } : {}),
       ...(options.sourceMessageId ? { historyMessageId: options.sourceMessageId } : {}),
     }, { ...options, timeoutMs: options.sourceMessageId ? 7_000 : 40_000 });

@@ -2711,6 +2711,7 @@ import katex from './vendor/katex.mjs';
   let importedHistoryActive = false;
   let historyRefreshInFlight = false;
   let historyRefreshAt = 0;
+  let historyRefreshKey = '';
   const historyRateLimits = new Map();
   let branchChange = '';
   const branchSubmissions = new Set();
@@ -3659,9 +3660,7 @@ import katex from './vendor/katex.mjs';
       void loadBrowserClients({ quiet: true });
       renderHistoryRateLimit();
       if (loopIsRunning()) void loadLoopStatus(currentThreadId, { followTurn: true });
-      if (importedHistoryActive && Date.now() - historyRefreshAt >= (branchChange ? 2200 : 10000)) {
-        void refreshImportedHistory({ background: true });
-      }
+      if (importedHistoryActive) void refreshImportedHistory({ background: true });
     }, 2500);
   }
 
@@ -4359,7 +4358,7 @@ import katex from './vendor/katex.mjs';
     if (!threadId || !importedHistoryActive || !isOpen() || historyRefreshInFlight) return;
     // A loop may have a short gap between its turns, and startTurn has
     // a submission window before the new currentTurn is known.
-    if (submittingTurn || branchSubmissions.has(threadId) || loopIsRunning() || (background && !browserClients.length)) return;
+    if (submittingTurn || branchSubmissions.has(threadId) || loopIsRunning()) return;
     // Local turn updates already have their own observer. Refresh the
     // external transcript between requests, not during a Bridge-owned turn.
     if (currentTurnIsActive()) return;
@@ -4368,14 +4367,26 @@ import katex from './vendor/katex.mjs';
       if (!background) toast(historyRateLimitMessage(limited), true);
       return;
     }
+    const observedSource = branchChangeSource();
+    const observed = browserClients.find(client => client.id === observedSource)?.tabObservation;
+    const observation = observed?.conversationId === $('sessionId').value ? observed : null;
+    const refreshKey = JSON.stringify([threadId, observedSource, observation?.observerId, observation?.turn?.userKey,
+      observation?.turn?.messageId, observation?.generation?.state]);
+    if (background) {
+      if (document.visibilityState !== 'visible' || !observedSource) return;
+      const interval = branchChange ? 2_200
+        : refreshKey !== historyRefreshKey || observation?.generation?.state === 'active' ? 10_000 : 60_000;
+      if (Date.now() - historyRefreshAt < interval) return;
+    }
     const generation = threadLoadGeneration;
     const button = $('refreshHistoryBtn');
     historyRefreshInFlight = true;
     historyRefreshAt = Date.now();
+    historyRefreshKey = refreshKey;
     button.disabled = true;
     try {
       const result = await rpc('thread/history/refresh', {
-        threadId, sourceClientId: $('browserClientSelect').value || undefined, background
+        threadId, sourceClientId: (background ? observedSource : $('browserClientSelect').value) || undefined, background
       });
       rememberHistoryRateLimit(result.rateLimit);
       renderHistoryRateLimit();

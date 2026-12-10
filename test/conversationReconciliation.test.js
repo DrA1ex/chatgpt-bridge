@@ -618,6 +618,35 @@ test('history recovery on 429 uses the visible chat and skips scrolling', async 
   assert.equal(sent.length, 2);
 });
 
+test('background history uses the visible transcript during generation and reads the record once stopped', async () => {
+  const sent = [];
+  let fetches = 0;
+  let generating = true;
+  const sandbox = vm.createContext({ location: new URL(url), document: { title: 'Chat' }, URL, AbortController,
+    setTimeout, clearTimeout, fetch: async () => { fetches++; return Response.json(record()); } });
+  for (const file of ['conversationReconciliation', 'responseRecovery']) {
+    vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/content/${file}.js`, 'utf8'), sandbox);
+  }
+  const api = sandbox.ChatGptResponseRecovery.createResponseRecovery({
+    getCurrentSession: () => ({ id: 'conversation' }), isGenerating: () => generating,
+    readVisibleHistory: () => [{ id: 'user', role: 'user', text: 'Question' }, { id: 'assistant', role: 'assistant', text: 'Partial reply' }],
+    readOlderVisibleHistory: () => assert.fail('background history should not scroll the tab'),
+    diagnostic() {}, send: payload => sent.push(payload),
+  });
+  const request = { commandId: 'refresh', historySessionId: 'conversation', historyBackground: true, historyObserveGeneration: true };
+  await api.handleResponseRecoverList(request);
+  assert.equal(fetches, 0);
+  assert.equal(sent[0].history.source, 'visible-dom');
+  assert.equal(sent[0].history.messages.length, 1);
+  assert.equal(sent[0].history.live.messages.at(-1).text, 'Partial reply');
+
+  generating = false;
+  await api.handleResponseRecoverList(request);
+  assert.equal(fetches, 1);
+  assert.equal(sent[1].history.source, 'conversation-record');
+  assert.equal(sent[1].history.messages.at(-1).text, 'Answer');
+});
+
 test('artifact lookups and transfers preserve ChatGPT Retry-After across browser tabs', async t => {
   const root = 'tools/chrome-bridge-extension';
   const scriptPaths = ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];

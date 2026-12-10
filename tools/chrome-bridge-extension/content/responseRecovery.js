@@ -223,7 +223,10 @@
           if (session.id !== sessionId && payload.historyAllowUnlisted !== true && !collectSessions?.().some((chat) => chat.id === sessionId)) {
             throw new Error('Requested conversation is not visible in this ChatGPT tab');
           }
-          let history = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId, signal: payload.signal });
+          const observeGeneration = payload.historyObserveGeneration && !sourceMessageId && session.id === sessionId && isGenerating?.();
+          let history = observeGeneration
+            ? { status: 'unavailable', source: 'visible-dom', conversationId: sessionId, reason: 'generation_active' }
+            : await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId, signal: payload.signal });
           const sourceGenerating = Boolean(isGenerating?.());
           const sourceRequestActive = Boolean(getActiveRequest?.());
           const currentSession = getCurrentSession();
@@ -241,8 +244,8 @@
           if (history.status !== 'available' && currentSession.id === sessionId && session.id === sessionId
             && reason !== 'page_conversation_changed' && readVisibleHistory) {
             const canScroll = () => getCurrentSession().id === sessionId && !isGenerating?.() && !getActiveRequest?.();
-            const messages = readOlderVisibleHistory && canScroll() && !payload.historyBackground && !history.rateLimit
-              ? await readOlderVisibleHistory(canScroll) : readVisibleHistory();
+            const messages = live?.messages || (readOlderVisibleHistory && canScroll() && !payload.historyBackground && !history.rateLimit
+              ? await readOlderVisibleHistory(canScroll) : readVisibleHistory());
             if (getCurrentSession().id !== sessionId) throw new Error('ChatGPT conversation changed during history import');
             if (messages.length && JSON.stringify(messages).length <= 500_000) {
               history = { status: 'available', source: 'visible-dom', conversationId: sessionId,

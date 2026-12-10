@@ -458,7 +458,8 @@ export class ExistingChatConnector {
       // Prefer a same-origin record read: no navigation, including during
       // generation or a Bridge-owned lease. Only fall back to an idle tab.
       let history = await this.bridge.readConversationHistory(sessionId, {
-        sourceClientId: clientId, background, allowUnlisted: Boolean(exactUrl || existing?.metadata?.importedChat),
+        sourceClientId: clientId, background, observeGeneration: background,
+        allowUnlisted: Boolean(exactUrl || existing?.metadata?.importedChat),
       });
       if (history.status !== 'available' && !background && !history.rateLimit) {
         const client = this.#source(clientId);
