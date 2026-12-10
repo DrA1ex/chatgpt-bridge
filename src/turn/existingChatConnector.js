@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { safeChatGptUrl } from '../browserLaunch.js';
 import { AsyncMutex } from '../mutex.js';
 import { publicThread } from './turnManagerSupport.js';
 import { annotateLocalDelivery, mergeConversationItems } from './conversationHistoryView.js';
@@ -421,8 +422,15 @@ export class ExistingChatConnector {
     }
   }
 
-  async attach({ sourceClientId, sessionId, refreshHistory = false, threadId = '', background = false } = {}) {
+  async attach({ sourceClientId, sessionId, conversationUrl, refreshHistory = false, threadId = '', background = false } = {}) {
     if (!concreteSession(sessionId)) throw new Error('A concrete ChatGPT sessionId is required');
+    let exactUrl = '';
+    if (conversationUrl) {
+      const url = new URL(safeChatGptUrl(conversationUrl));
+      const id = url.pathname.match(/^\/(?:g\/[^/]+\/)?c\/([a-zA-Z0-9_-]+)\/?$/)?.[1];
+      if (id !== sessionId) throw new Error('ChatGPT link does not match the selected conversation');
+      exactUrl = url.origin + url.pathname;
+    }
     return await this.#mutex.runExclusive(async () => {
       const existing = threadId ? await this.metadataStore.getThread(threadId)
         : (await this.metadataStore.listThreads({ sessionId, limit: 1 }))[0];
@@ -440,22 +448,24 @@ export class ExistingChatConnector {
         return { thread: publicThread(existing), reused: true, refreshed: false };
       }
       const clientId = client.id;
-      const chat = existing && refreshHistory ? { title: existing.title }
+      const chat = existing && refreshHistory ? { title: existing.title } : exactUrl ? null
         : (await this.list({ sourceClientId: clientId })).chats.find(candidate => candidate.id === sessionId);
-      if (!chat) throw new Error('Chat is not available in the selected browser tab');
+      if (!chat && !exactUrl) throw new Error('Chat is not available in the selected browser tab');
       if (existing && (!refreshHistory || !existing.metadata?.importedChat)) {
         return { thread: publicThread(existing), reused: true };
       }
 
       // Prefer a same-origin record read: no navigation, including during
       // generation or a Bridge-owned lease. Only fall back to an idle tab.
-      let history = await this.bridge.readConversationHistory(sessionId, { sourceClientId: clientId, background });
+      let history = await this.bridge.readConversationHistory(sessionId, {
+        sourceClientId: clientId, background, allowUnlisted: Boolean(exactUrl || existing?.metadata?.importedChat),
+      });
       if (history.status !== 'available' && !background && !history.rateLimit) {
         const client = this.#source(clientId);
         if (client.session?.id !== sessionId && !history.sourceGenerating && !history.sourceRequestActive
           && !client.activeRequest?.requestId && !client.releasePending) {
-          await this.bridge.selectSession(sessionId, { sourceClientId: clientId, onlyIfIdle: true });
-          history = await this.bridge.readConversationHistory(sessionId, { sourceClientId: clientId });
+          await this.bridge.selectSession(exactUrl || sessionId, { sourceClientId: clientId, onlyIfIdle: true });
+          history = await this.bridge.readConversationHistory(sessionId, { sourceClientId: clientId, requireCurrentSession: true });
         }
       }
       const limited = history.rateLimit ? { rateLimit: { ...history.rateLimit, sourceClientId: clientId } } : {};
@@ -533,7 +543,7 @@ export class ExistingChatConnector {
         await this.turnManager?.recoverUntrackedTextTurns?.(updated, history, clientId);
         return { thread: publicThread(updated), reused: true, refreshed: true, ...limited };
       }
-      const thread = await this.turnManager.createThread({ title: chat.title, sessionId, metadata });
+      const thread = await this.turnManager.createThread({ title: history.title || chat?.title || sessionId, sessionId, metadata });
       this.#rememberLive(thread.id, history);
       return { thread, reused: false, ...limited };
     });

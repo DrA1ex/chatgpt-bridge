@@ -77,15 +77,21 @@ function conversationIdFromUrl(url) {
 
 function collectSessions() {
   const currentId = conversationIdFromUrl(location.href) || 'new';
+  const origin = new URL(location.href).origin;
   const map = new Map();
   map.set(currentId, getCurrentSession());
 
   for (const a of Array.from(document.querySelectorAll('a[href*="/c/"]'))) {
     const href = a.href || a.getAttribute('href') || '';
-    const id = conversationIdFromUrl(href);
-    if (!id) continue;
+    if (!href || a.closest?.('main, [role="main"]')) continue;
+    let url;
+    try { url = new URL(href, location.href); } catch { continue; }
+    if (url.origin !== origin || url.username || url.password) continue;
+    const id = url.pathname.match(/^\/(?:g\/[^/]+\/)?c\/([a-zA-Z0-9_-]{1,128})\/?$/)?.[1];
+    if (!id || id === 'new') continue;
     const title = visibleText(a) || a.getAttribute('aria-label') || id;
-    map.set(id, { id, title, url: new URL(href, location.href).toString(), active: id === currentId });
+    if (id !== currentId && map.has(id)) continue;
+    map.set(id, { id, title, url: url.href, active: id === currentId });
   }
 
   return Array.from(map.values());
@@ -666,9 +672,10 @@ async function selectSessionById(sessionId) {
   }
 
   const sessions = collectSessions();
-  const session = sessions.find((item) => item.id === id || item.url === raw || item.url.endsWith(`/c/${id}`));
+  const session = sessions.find((item) => item.id === id);
   if (session) {
-    const link = Array.from(document.querySelectorAll('a[href*="/c/"]')).find((a) => conversationIdFromUrl(a.href || a.getAttribute('href')) === session.id);
+    const link = Array.from(document.querySelectorAll('a[href*="/c/"]')).find((a) =>
+      !a.closest?.('main, [role="main"]') && (a.href || a.getAttribute('href')) === session.url);
     if (link) link.click();
     else location.href = session.url;
   } else if (/^https?:\/\//.test(raw)) {

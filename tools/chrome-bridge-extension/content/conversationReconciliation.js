@@ -499,6 +499,7 @@
           }
         }
         return { status: 'available', source: 'conversation-record', conversationId: expected.conversationId,
+          ...(typeof record.title === 'string' && record.title.trim() ? { title: record.title.trim().slice(0, 256) } : {}),
           messages, completedAssistantIds, partial, initialStatus, authRetry, stage: 'complete', elapsedMs: Date.now() - started };
       }
       return { ...reconcile(record, expected, observedAnswer), checkedAt: Date.now() };

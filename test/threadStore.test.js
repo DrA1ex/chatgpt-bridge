@@ -450,11 +450,11 @@ test('attaching an existing chat imports its history once and sends follow-ups t
     health: () => ({ clients: [{ id: 'tab', session: { id: 'new' }, activeRequest: { requestId: 'running-other-chat' } }] }),
     async listSessions(options) {
       assert.equal(options.sourceClientId, 'tab');
-      return [{ id: 'new' }, { id: 'session_test', title: 'Existing chat' }];
+      return [{ id: 'new' }, { id: 'other_session', title: 'Existing chat' }, { id: 'session_test', title: 'Existing chat' }];
     },
     async selectSession(id, options) { calls.push(['select', id, options.sourceClientId]); },
     async readConversationHistory(id, options) {
-      calls.push(['history', id, options.sourceClientId]);
+      calls.push(['history', id, options.sourceClientId, options.allowUnlisted]);
       return { status: 'available', source: 'conversation-record', messages: [{ id: 'u1', role: 'user', text: 'Earlier question' }, { id: 'a1', role: 'assistant', text: 'Earlier answer' }] };
     },
     async sendRequest(request, callbacks) {
@@ -466,7 +466,7 @@ test('attaching an existing chat imports its history once and sends follow-ups t
   const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
   const call = (method, params) => rpc.handleMessage({ id: 1, method, params }, { trusted: true });
   const list = await call('thread/existing/list', { sourceClientId: 'tab' });
-  assert.deepEqual(list.result.chats, [{ id: 'session_test', title: 'Existing chat' }]);
+  assert.deepEqual(list.result.chats, [{ id: 'other_session', title: 'Existing chat' }, { id: 'session_test', title: 'Existing chat' }]);
   const params = { sessionId: 'session_test', sourceClientId: 'tab' };
   const attached = await call('thread/attach', params);
   const threadId = attached.result.thread.id;
@@ -484,7 +484,11 @@ test('attaching an existing chat imports its history once and sends follow-ups t
   await waitForTurnStatus(manager, started.result.turn.id);
   const after = await call('thread/get', { threadId, includeItems: true });
   assert.deepEqual(after.result.items.filter(item => ['user_message', 'agent_message'].includes(item.type)).map(item => item.content.text), ['Earlier question', 'Earlier answer', 'Follow up', 'answer']);
-  assert.deepEqual(calls, [['history', 'session_test', 'tab'], ['send', 'session_test']]);
+  assert.deepEqual(calls, [['history', 'session_test', 'tab', false], ['send', 'session_test']]);
+  const unlisted = { ...params, sessionId: 'unlisted', conversationUrl: 'https://chatgpt.com/c/unlisted' };
+  assert.match((await call('thread/attach', { ...unlisted, sessionId: 'other_session' })).error.message, /does not match/);
+  assert.equal((await call('thread/attach', unlisted)).result.thread.sessionId, 'unlisted');
+  assert.deepEqual(calls.at(-1), ['history', 'unlisted', 'tab', true]);
 });
 
 test('imported history keeps same-name files with their respective answers', async () => {

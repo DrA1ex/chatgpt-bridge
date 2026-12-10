@@ -217,7 +217,10 @@
           if (sourceMessageId && (session.id !== sessionId || !/^[a-zA-Z0-9_-]{1,128}$/.test(sourceMessageId))) {
             throw new Error('Requested message sources are not in the current ChatGPT conversation');
           }
-          if (session.id !== sessionId && !collectSessions?.().some((chat) => chat.id === sessionId)) {
+          if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) || sessionId === 'new') {
+            throw new Error('Invalid ChatGPT conversation ID');
+          }
+          if (session.id !== sessionId && payload.historyAllowUnlisted !== true && !collectSessions?.().some((chat) => chat.id === sessionId)) {
             throw new Error('Requested conversation is not visible in this ChatGPT tab');
           }
           let history = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId, signal: payload.signal });

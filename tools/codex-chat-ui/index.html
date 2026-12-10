@@ -1733,9 +1733,9 @@
 </dialog>
 <dialog id="attachThreadDialog" aria-labelledby="attachTitle" aria-describedby="attachDescription">
   <h3 id="attachTitle">Connect existing chat</h3>
-  <p id="attachDescription">Choose a conversation from the selected ChatGPT tab. History is read without interrupting generation; an idle tab may be opened to the conversation if needed.</p>
+  <p id="attachDescription">Choose a conversation from the selected ChatGPT tab or paste its link.</p>
   <div class="attach-options">
-    <input id="existingChatFilter" type="text" placeholder="Search chats" aria-label="Search chats">
+    <input id="existingChatFilter" type="text" placeholder="Search chats or paste a link" aria-label="Search chats or paste a ChatGPT link">
     <select id="existingChatSelect" size="7" aria-label="Existing ChatGPT chat"></select>
   </div>
   <div id="attachStatus" class="dialog-message" role="status" aria-live="polite"></div>
@@ -4048,7 +4048,7 @@ import katex from './vendor/katex.mjs';
   }
 
   threadActions.addEventListener('toggle', event => {
-    if (event.newState !== 'closed') return;
+    if (event.newState !== 'closed' || threadActions.matches(':popover-open')) return;
     actionTrigger?.setAttribute('aria-expanded', 'false');
     actionTrigger = null;
     actionThread = null;
@@ -4059,7 +4059,7 @@ import katex from './vendor/katex.mjs';
   $('copyThreadLinkAction').addEventListener('click', async () => {
     const sessionId = actionThread?.sessionId;
     threadActions.hidePopover();
-    if (!sessionId) return;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId || '') || sessionId === 'new') return;
     try {
       await navigator.clipboard.writeText(`https://chatgpt.com/c/${encodeURIComponent(sessionId)}`);
       toast('ChatGPT link copied');
@@ -4242,27 +4242,41 @@ import katex from './vendor/katex.mjs';
     $('cancelAttachBtn').disabled = busy;
     $('existingChatSelect').disabled = busy;
     $('existingChatFilter').disabled = busy;
-    $('confirmAttachBtn').disabled = busy || !$('existingChatSelect').value;
+    $('confirmAttachBtn').disabled = busy || !existingChatSource || !$('existingChatSelect').value;
   }
 
   function renderExistingChats() {
     const select = $('existingChatSelect');
     const previous = select.value;
-    const query = $('existingChatFilter').value.trim().toLocaleLowerCase();
+    const raw = $('existingChatFilter').value.trim();
+    const query = raw.toLocaleLowerCase();
+    let linkedId = '';
+    try {
+      const url = new URL(raw);
+      if (['https://chatgpt.com', 'https://chat.openai.com'].includes(url.origin) && !url.username && !url.password) {
+        linkedId = url.pathname.match(/^\/(?:g\/[^/]+\/)?c\/([a-zA-Z0-9_-]{1,128})\/?$/)?.[1] || '';
+        if (linkedId === 'new') linkedId = '';
+      }
+    } catch {}
+    const exact = existingChats.find(chat => chat.id === (linkedId || raw));
+    const matches = linkedId ? [exact || { id: linkedId, title: 'ChatGPT conversation from link' }]
+      : existingChats.filter(chat => !query || chat.id === raw || chat.title.toLocaleLowerCase().includes(query));
     select.replaceChildren();
-    for (const chat of existingChats.filter(chat => !query || chat.title.toLocaleLowerCase().includes(query))) {
+    for (const chat of matches) {
       const option = document.createElement('option');
       option.value = chat.id;
-      option.textContent = chat.title;
-      option.title = chat.title;
+      option.textContent = `${chat.title} · ${chat.id.slice(-8)}`;
+      option.title = `${chat.title} · ${chat.id}`;
+      if (linkedId) option.dataset.conversationUrl = raw;
       select.appendChild(option);
     }
-    select.value = [...select.options].some(option => option.value === previous) ? previous : select.options[0]?.value || '';
-    $('confirmAttachBtn').disabled = attachBusy || !select.value;
+    select.value = linkedId || exact?.id || ([...select.options].some(option => option.value === previous) ? previous : '');
+    $('confirmAttachBtn').disabled = attachBusy || !existingChatSource || !select.value;
   }
 
   async function openExistingChatDialog() {
     if ($('attachThreadDialog').open) return;
+    existingChatSource = '';
     existingChats = [];
     $('existingChatFilter').value = '';
     renderExistingChats();
@@ -4277,7 +4291,7 @@ import katex from './vendor/katex.mjs';
       existingChatSource = result.sourceClientId;
       existingChats = result.chats || [];
       renderExistingChats();
-      setAttachStatus(existingChats.length ? '' : 'No existing chats are visible in the selected ChatGPT tab.');
+      setAttachStatus(existingChats.length ? '' : 'Paste a ChatGPT link to connect a conversation.');
     } catch (err) {
       setAttachStatus(err.message, true);
       logLine('!', `thread/existing/list: ${err.message}`, 'log-err');
@@ -4287,15 +4301,20 @@ import katex from './vendor/katex.mjs';
   }
 
   async function attachExistingChat() {
-    const sessionId = $('existingChatSelect').value;
-    if (!sessionId || attachBusy || submittingTurn) return;
+    const choice = $('existingChatSelect').selectedOptions[0];
+    const sessionId = choice?.value;
+    if (!sessionId || !existingChatSource || attachBusy || submittingTurn) return;
     setAttachBusy(true);
     setAttachStatus('Reading conversation history…');
     try {
-      const result = await rpc('thread/attach', { sessionId, sourceClientId: existingChatSource, refreshHistory: true });
+      const conversationUrl = choice.dataset.conversationUrl;
+      const result = await rpc('thread/attach', { sessionId, sourceClientId: existingChatSource, refreshHistory: true,
+        ...(conversationUrl ? { conversationUrl } : {}),
+      });
       rememberHistoryRateLimit(result.rateLimit);
       const thread = result.thread;
       if (!thread?.id) throw new Error('No attached thread returned');
+      if (thread.sessionId !== sessionId) throw new Error('The attached chat does not match the selected ChatGPT conversation');
       $('attachThreadDialog').close();
       switchComposerThread(thread.id);
       showLoop(null);
@@ -6268,7 +6287,7 @@ import katex from './vendor/katex.mjs';
   $('attachThreadDialog').addEventListener('cancel', event => { if (attachBusy) event.preventDefault(); });
   $('existingChatFilter').addEventListener('input', renderExistingChats);
   $('existingChatSelect').addEventListener('change', () => {
-    $('confirmAttachBtn').disabled = attachBusy || !$('existingChatSelect').value;
+    $('confirmAttachBtn').disabled = attachBusy || !existingChatSource || !$('existingChatSelect').value;
   });
   $('existingChatSelect').addEventListener('dblclick', () => attachExistingChat());
   $('refreshHistoryBtn').addEventListener('click', () => refreshImportedHistory());
