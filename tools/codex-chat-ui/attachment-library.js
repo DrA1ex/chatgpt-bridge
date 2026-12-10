@@ -3,6 +3,7 @@ const descriptions = {
   cached: 'Files stored in Bridge, including attachments from previously used chats.',
   chat: 'Earlier uploads from the selected ChatGPT conversation.',
   account: 'Files from the selected ChatGPT account. Attach them as references to reuse them without uploading again.',
+  link: 'Paste a ChatGPT Library/Space link or native @mention, or import a downloaded copy.',
 };
 
 export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uploadAttachment, onAttachmentsChanged, formatBytes }) {
@@ -36,10 +37,12 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
   }
 
   function updateSelection(current) {
+    const isLink = current.view === 'link';
     const count = current.selected.size;
     const rows = [...list.children];
     $('librarySelectionCount').textContent = `${count} selected`;
-    $('libraryToolbar').hidden = !count && !rows.length;
+    $('libraryToolbar').hidden = isLink || (!count && !rows.length);
+    $('libraryAttach').hidden = isLink;
     $('libraryAttach').textContent = count && [...current.selected.values()].every(file => file.libraryReference)
       ? count === 1 ? 'Attach reference' : `Attach references (${count})`
       : count > 1 ? `Attach selected (${count})` : count === 1 ? 'Attach 1 file' : 'Attach selected';
@@ -100,28 +103,50 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
   async function load(current, more = false) {
     if (!isCurrent(current) || current.busy) return;
     const { view, context } = current;
+    const isLink = view === 'link';
+    for (const button of navigation) {
+      const active = button.dataset.libraryView === view;
+      button.setAttribute('aria-pressed', String(active));
+      button.setAttribute('aria-selected', String(active));
+    }
+    $('libraryScope').textContent = descriptions[view] || '';
+    $('libraryImport').hidden = !isLink;
+    $('libraryListWrap').hidden = isLink;
+    search.hidden = view === 'chat' || isLink;
+    if (isLink) {
+      ++current.loadId;
+      setStatus();
+      setLoader();
+      $('libraryEmpty').hidden = true;
+      moreButton.hidden = true;
+      updateSelection(current);
+      return;
+    }
     const query = view === 'chat' ? '' : search.value.trim();
     const cursor = more ? current.cursor : '';
     if (more && !cursor) return;
     const loadId = ++current.loadId;
     const stillLoading = () => isCurrent(current) && current.loadId === loadId;
     setStatus();
-    setLoader();
     if (!more) {
+      setLoader();
       current.results.clear();
       current.cursor = '';
       list.replaceChildren();
+      moreButton.hidden = true;
+      moreButton.disabled = false;
+      moreButton.textContent = 'Load more files';
+    } else {
+      moreButton.disabled = true;
+      moreButton.textContent = 'Loading more files…';
     }
-    moreButton.hidden = true;
     $('libraryEmpty').hidden = true;
-    $('libraryScope').textContent = descriptions[view];
-    $('libraryFallback').hidden = view !== 'account';
-    search.hidden = view === 'chat';
     search.placeholder = view === 'account' ? 'Search ChatGPT Library' : 'Search by file or chat name';
     search.setAttribute('aria-label', view === 'account' ? 'Search ChatGPT Library' : 'Search cached files');
-    for (const button of navigation) button.setAttribute('aria-pressed', String(button.dataset.libraryView === view));
     updateSelection(current);
-    setLoader(view === 'cached' ? 'Loading cached files…' : view === 'account' ? 'Reading ChatGPT Library…' : 'Reading files from the current chat…');
+    if (!more) {
+      setLoader(view === 'cached' ? 'Loading cached files…' : view === 'account' ? 'Reading ChatGPT Library…' : 'Reading files from the current chat…');
+    }
     try {
       const result = await rpc('file/library/list', { ...context, view, query, ...(cursor ? { cursor } : {}) });
       if (!stillLoading()) return;
@@ -147,6 +172,8 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
       if (stillLoading()) setStatus(error.message, true);
     } finally {
       if (stillLoading()) {
+        moreButton.disabled = false;
+        moreButton.textContent = 'Load more files';
         moreButton.hidden = !current.cursor;
         setLoader();
       }
@@ -200,18 +227,19 @@ export function setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uplo
 
   function open({ title = 'Choose attachments', addFile = addAttachment, getFiles = () => getContext().uploaded || [] } = {}) {
     if (dialog.open) return;
+    const tooltip = $('loopTooltip');
+    if (tooltip) tooltip.hidden = true;
     const { threadId, cwd, sourceClientId } = getContext();
     request = { context: { threadId, cwd, sourceClientId }, addFile, getFiles, view: 'cached', busy: false,
       results: new Map(), selected: new Map(), cursor: '', loadId: 0 };
     $('libraryTitle').textContent = title;
     search.value = '';
-    $('libraryFallback').open = false;
     $('libraryReference').value = '';
     $('libraryReferenceName').value = '';
     dialog.showModal();
     void load(request);
-    search.focus();
   }
+  $('libraryClose')?.addEventListener('click', () => { if (!request?.busy) dialog.close(); });
 
   for (const button of navigation) button.addEventListener('click', () => {
     if (!request || request.busy || request.view === button.dataset.libraryView) return;

@@ -121,6 +121,7 @@ export class LoopFiles {
   }
 
   async #browserUploads(thread, sourceClientId) {
+    if (thread && !isConcreteChatSessionId(thread.sessionId)) return [];
     const client = this.#connectedClient(sourceClientId);
     if (!client || client.activeRequest?.requestId || client.releasePending || !this.bridge.readConversationHistory) return [];
     const sessionId = sessionIdFromClient(client);
