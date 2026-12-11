@@ -283,7 +283,7 @@ export function applyObservation(state, event) {
       next,
       RequestTerminalCode.EXPLICIT_UI_ERROR,
       String(data.message || data.errorMessage || 'ChatGPT reported an explicit request error'),
-      data,
+      data.errorCode === 'CHATGPT_TRANSCRIPT_ERROR' ? { ...data, code: data.errorCode } : data,
       event,
       diagnostics,
     );

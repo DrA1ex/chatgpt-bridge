@@ -8,6 +8,9 @@
     /^you(?:['’]ve| have) reached the maximum length (?:for|of) this conversation\b/i,
   ];
   const NEW_CHAT_ACTION = /^(?:начать новый чат|start a new chat)$/iu;
+  const DANGER_ALERT = 'aside[role="alert"][class~="text-danger"][class~="border-text-danger/20"]';
+  const DANGER_SURFACE = '[aria-hidden="true"][class~="bg-background-danger-surface/20"]';
+  const MESSAGE_CONTENT = '[data-message-author-role], [data-response-body], [data-markdown-text-style], .markdown, [class*="MarkdownRoot"], [data-user-message-bubble], .bg-user-message, .user-message-bubble-color';
 
   function createTurnUiSignals(deps = {}) {
     const { buttonSignalText, findChatMain, isVisible, visibleText } = deps;
@@ -87,7 +90,28 @@
       return null;
     }
 
-    return Object.freeze({ readConfirmationState, readErrorState, readConversationLimitError, responseActionBarVisible });
+    function readTranscriptError(submittedUserTurn, assistantTurn) {
+      const userTurnKey = turnDom.key(submittedUserTurn);
+      const root = submittedUserTurn?.closest?.('[data-rail-chat-transcript], main, [role="main"]') || findChatMain();
+      if (!userTurnKey || !root?.contains?.(submittedUserTurn)) return null;
+      for (const alert of root.querySelectorAll(DANGER_ALERT)) {
+        const parent = alert.parentElement;
+        if (!isVisible(alert) || turnDom.excluded(parent) || alert.closest(`${MESSAGE_CONTENT}, dialog, [role="dialog"], [role="alertdialog"]`)
+          || !Array.from(alert.children).some(child => child.matches(DANGER_SURFACE))
+          || alert.querySelector('button, [role="button"], a[href]')) continue;
+        const owner = turnDom.owner(parent);
+        if (owner && owner !== submittedUserTurn && owner !== assistantTurn) continue;
+        if (!owner) {
+          const anchor = assistantTurn && turnDom.getFinalAssistantNode(assistantTurn) ? assistantTurn : submittedUserTurn;
+          if (!(anchor.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        }
+        const text = visibleText(alert);
+        if (text) return { hasError: true, text, code: 'CHATGPT_TRANSCRIPT_ERROR', kind: 'transcript_error', retryable: false, userTurnKey };
+      }
+      return null;
+    }
+
+    return Object.freeze({ readConfirmationState, readErrorState, readConversationLimitError, readTranscriptError, responseActionBarVisible });
   }
 
   globalThis.ChatGptTurnUiSignals = Object.freeze({ createTurnUiSignals });

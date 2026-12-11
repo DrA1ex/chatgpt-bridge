@@ -174,8 +174,9 @@ export function tabObservationToCanonicalEvent(
     });
   const responseBoundaryEstablished = directResponseBoundary || steerContinuationBoundary;
   const responseAppliesToRequest = observationAppliesToRequest && responseBoundaryEstablished;
+  const errorNeedsSubmittedBoundary = ['CHATGPT_CONVERSATION_LIMIT', 'CHATGPT_TRANSCRIPT_ERROR'].includes(observation.error?.code);
   const errorAppliesToRequest = observationAppliesToRequest
-    && (observation.error?.code !== 'CHATGPT_CONVERSATION_LIMIT' || (
+    && (!errorNeedsSubmittedBoundary || (
       currentState?.submission === SubmissionState.SUBMITTED
       && Boolean(currentState.response?.userTurnKey)
       && contentSubmittedUserTurnKey === currentState.response.userTurnKey

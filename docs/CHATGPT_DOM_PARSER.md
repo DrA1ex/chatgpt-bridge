@@ -397,6 +397,10 @@ A ChatGPT-owned error banner may appear inside the user-turn container but outsi
 
 This evidence permits a bounded response retry because the initial write is already proved by the user-turn key. It does not authorize replay after an uncertain click. Every retry stays in the same lease/conversation, increments `responseEpoch`, and must re-prove the failed turn and error before content executes the new prompt step.
 
+## Message stream interruption
+
+ChatGPT can interrupt a response with a text-only danger alert. The parser recognizes the alert role, danger styling and decorative danger surface, scoped to the latest submitted user turn or its response. The text is retained for display and does not determine classification. The server requires the exact submitted user key and reports `CHATGPT_TRANSCRIPT_ERROR` without initiating another submission.
+
 ## Conversation length limit
 
 After submission, ChatGPT may render an `aside` with role `alert` below the last user turn. The visible length-limit text and new-chat action identify this product banner. It must follow the exact latest submitted user turn in the primary transcript. The canonical request exposes `CHATGPT_CONVERSATION_LIMIT` and releases the source lease. Automatic same-chat response retries apply only to transient submission errors.
