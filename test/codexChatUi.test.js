@@ -511,6 +511,28 @@ test('Markdown table cells render safe inline text styling from stored history',
   assert.doesNotMatch(renderMarkdown('<text color="success" onclick="alert(1)">25/25</text>'), /onclick=/);
 });
 
+test('stored archive cards render Markdown copy, the file icon and the local download action', async () => {
+  const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
+  const source = String.raw`\<card gap={3}>\
+\<row align="center">\
+\<icon name="file-archive" size="3xl" color="secondary"/>\
+\<box gap={1}>\
+**AoE4 Unit Control — v750 COMPACT**\
+\<caption>98,1 МиБ · 18 450 файлов\</caption>\
+Целостность и SHA-256 файлов проверены\
+\</box>\
+\</row>\
+[Скачать архив v750](http://127.0.0.1:8090/artifact/history_fixture?download=1\&sourceClientId=extension%3Atab%3A1)\
+\</card>`;
+  const html = renderMarkdown(source, { artifactOrigin: 'http://127.0.0.1:8090' });
+  assert.match(html, /^<section class="assistant-card">/);
+  assert.match(html, /class="card-archive-icon card-icon-large"/);
+  assert.match(html, /<strong>AoE4 Unit Control — v750 COMPACT<\/strong>/);
+  assert.match(html, /<small class="card-caption">98,1 МиБ · 18 450 файлов<\/small>/);
+  assert.match(html, /Целостность и SHA-256 файлов проверены/);
+  assert.match(html, /<a href="\/artifact\/history_fixture\?download=1&amp;sourceClientId=extension%3Atab%3A1"[^>]*>Скачать архив v750<\/a>/);
+});
+
 test('a top-level history grid renders its nested cards in source order', async () => {
   const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
   const source = [

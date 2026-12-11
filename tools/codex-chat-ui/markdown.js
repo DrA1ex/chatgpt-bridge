@@ -51,7 +51,7 @@ const inlinePattern = new RegExp(
 
 function inline(source, options, depth = 0) {
   if (depth > 8) return escape(source);
-  const { resolveLink, renderMath } = options;
+  const { resolveLink, renderMath, artifactOrigin } = options;
   let result = '';
   let end = 0;
   for (const match of source.matchAll(inlinePattern)) {
@@ -59,8 +59,13 @@ function inline(source, options, depth = 0) {
     if (match[1]) result += '<code>' + escape(match[2]) + '</code>';
     else if (match[3] === '!') result += embeddedImage(match[4], match[5]) || escape(match[0]);
     else if (match[3] === '') {
-      const local = resolveLink?.(match[5]);
-      const href = artifactDownloadId(local) ? local : safeLink(match[5]);
+      const target = match[5].replace(/\\&/g, '&');
+      const local = resolveLink?.(target);
+      let href = artifactDownloadId(local) ? local : safeLink(target);
+      if (artifactOrigin && href.startsWith(artifactOrigin + '/')) {
+        const path = href.slice(artifactOrigin.length);
+        if (artifactDownloadId(path)) href = path;
+      }
       result += href && match[4] ? '<a href="' + escape(href) + '" target="_blank" rel="noopener noreferrer">' + inline(match[4], options, depth + 1) + '</a>' : escape(match[0]);
     } else if (match[6]) result += '<strong>' + inline(match[7], options, depth + 1) + '</strong>';
     else if (match[8]) result += '<em>' + inline(match[9], options, depth + 1) + '</em>';
@@ -99,6 +104,7 @@ const layoutTags = {
   caption: [], title: [], text: [], icon: [], divider: [], spacer: [],
 };
 const inlineLayoutText = new Set(['caption', 'title', 'text', 'row']);
+const blockLayoutText = new Set(['card', 'box']);
 const layoutToken = new RegExp(String.raw`(<svg(?=[\s>])[\s\S]*?<\/svg\s*>)|<(\/?)([a-z-]+)(${layoutAttributes})\s*(\/?)>`, 'g');
 
 function layoutProps(source) {
@@ -246,8 +252,12 @@ function renderLayoutTree(source, renderInline) {
       continue;
     }
     if (!Object.hasOwn(layoutTags, tag)) return null;
-    if (between && (!inlineLayoutText.has(parent?.tag) || between.includes('<'))) return null;
-    if (between) result += parent.plain ? escape(between).replace(/&amp;(amp|lt|gt);/g, '&$1;') : renderInline(between);
+    if (between) {
+      if (between.includes('<')) return null;
+      if (blockLayoutText.has(parent?.tag)) result += '<div class="card-copy">' + renderInline(between) + '</div>';
+      else if (inlineLayoutText.has(parent?.tag)) result += parent.plain ? escape(between).replace(/&amp;(amp|lt|gt);/g, '&$1;') : renderInline(between);
+      else return null;
+    }
     if (closing) {
       if (parent?.tag !== tag || rawProps || selfClosing) return null;
       result += '</' + stack.pop().element + '>';
@@ -266,6 +276,10 @@ function renderLayoutTree(source, renderInline) {
       else if (tag === 'spacer') result += '<span class="card-spacer" aria-hidden="true"></span>';
       else if (props.name === 'check-circle-filled') result += '<span class="card-check" aria-hidden="true">✓</span>';
       else if (props.name === 'arrow-down') result += '<span class="card-arrow" aria-hidden="true">↓</span>';
+      else if (props.name === 'file-archive') {
+        const large = props.size === '3xl' ? ' card-icon-large' : '';
+        result += '<span class="card-archive-icon' + large + '" aria-hidden="true"></span>';
+      }
       continue;
     }
     if (selfClosing && tag !== 'box') return null;

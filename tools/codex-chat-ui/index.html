@@ -1287,6 +1287,21 @@
     .card-text-medium { font-weight:500; }
     .card-text-centered { text-align:center; }
     .card-box { display:grid; }
+    .card-copy { min-width:0; overflow-wrap:anywhere; }
+    .markdown-body .assistant-card > .card-copy > a:only-child {
+      display:inline-block; padding:6px 10px; border:1px solid var(--border); border-radius:7px;
+      background:var(--input); font-weight:550; text-decoration:none; user-select:none;
+    }
+    .markdown-body .assistant-card > .card-copy > a:is(:hover,:focus-visible) { border-color:var(--accent); }
+    .card-archive-icon {
+      --archive-size:24px; position:relative; flex:none;
+      width:var(--archive-size); height:calc(var(--archive-size) + 6px); border:1.5px solid currentColor;
+      border-radius:5px; color:var(--muted);
+    }
+    .card-archive-icon.card-icon-large { --archive-size:32px; }
+    .card-archive-icon::before, .card-archive-icon::after { content:''; position:absolute; left:50%; transform:translateX(-50%); }
+    .card-archive-icon::before { top:0; width:5px; height:55%; background:repeating-linear-gradient(currentColor 0 2px, transparent 2px 4px); }
+    .card-archive-icon::after { bottom:16%; width:7px; height:7px; border:1px solid currentColor; border-radius:2px; }
     .card-box-row { display:flex; }
     .card-box-border { border:1px solid var(--border); }
     .card-box-centered { justify-items:center; }
@@ -5798,6 +5813,7 @@ import katex from './vendor/katex.mjs';
       if (item.type === 'agent_message') {
         content.innerHTML = renderMarkdown(text, {
           resolveLink: artifactDownloadLinks(relatedArtifacts, file => artifactUrl(file.id, false, file.fromHistory ? historySource : '')),
+          artifactOrigin: location.origin,
           renderMath: katex.renderToString,
         });
       }
