@@ -764,7 +764,8 @@ test('ChatGPT history rate limits preserve saved messages and report when the ta
   assert.deepEqual((await readThread()).items.map(item => item.content.text), ['Saved question', 'Saved answer', 'New question']);
 });
 
-test('regeneration streams the same prompt from the exact tab before fetching the final branch', async () => {
+test('regeneration streams the same prompt from the exact tab before fetching the final branch', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { ExistingChatConnector } = await import('../src/turn/existingChatConnector.js');
   const user = { id: 'f53a2a3a-6bfb-435a-831d-a64210d61121', role: 'user', text: 'Write a guide' };
   const original = { id: 'af38aadf-4baa-401c-a8ea-d39723701a27', role: 'assistant', text: 'Original guide' };
@@ -807,6 +808,8 @@ test('regeneration streams the same prompt from the exact tab before fetching th
     ['completed', user.text], ['in_progress', 'First words'],
   ]);
   client.tabObservation.generation = { state: 'stopped' };
+  t.mock.timers.tick(30_000);
+  assert.equal(connector.isBranchChanging(thread.id), true);
   await connector.refresh({ threadId: thread.id, background: true });
   const final = await connector.historyView(thread, []);
   assert.equal(reads, 2);
@@ -901,16 +904,20 @@ test('editing an earlier native message streams its new branch and preserves the
 });
 
 
-test('background history refresh skips local turns and release barriers but resumes when idle', async () => {
+test('background history refresh requires an exact idle conversation tab', async () => {
   const { ExistingChatConnector } = await import('../src/turn/existingChatConnector.js');
   const thread = { id: 'thread', sessionId: 'session', metadata: { importedChat: true } };
   let local = [{ status: 'running' }];
-  const client = { id: 'tab', session: { id: 'session' }, releasePending: false };
+  const client = { id: 'tab', ready: true, session: { id: 'session' }, releasePending: false };
+  const unrelated = { id: 'other-tab', ready: true, session: { id: 'other-session' } };
   let reads = 0;
   const connector = new ExistingChatConnector({
     bridge: {
-      health: () => ({ clients: [client] }),
-      async readConversationHistory() {
+      health: () => ({ clients: [unrelated, client] }),
+      async readConversationHistory(sessionId, options) {
+        assert.equal(sessionId, thread.sessionId);
+        assert.equal(options.sourceClientId, client.id);
+        assert.equal(options.requireCurrentSession, true);
         reads++;
         return { source: 'conversation-record', status: 'available', messages: [] };
       },
@@ -921,7 +928,7 @@ test('background history refresh skips local turns and release barriers but resu
       async updateThread(_id, patch) { return Object.assign(thread, patch); },
     },
   });
-  const refresh = () => connector.refresh({ threadId: thread.id, background: true });
+  const refresh = sourceClientId => connector.refresh({ threadId: thread.id, sourceClientId, background: true });
   assert.equal((await refresh()).refreshed, false);
   assert.equal(reads, 0);
   local = [{ status: 'completed' }];
@@ -929,6 +936,14 @@ test('background history refresh skips local turns and release barriers but resu
   assert.equal((await refresh()).refreshed, false);
   assert.equal(reads, 0);
   client.releasePending = false;
+  assert.equal((await refresh(unrelated.id)).refreshed, false);
+  client.ready = false;
+  assert.equal((await refresh()).refreshed, false);
+  client.ready = true;
+  client.session.id = 'navigated';
+  assert.equal((await refresh(client.id)).refreshed, false);
+  assert.equal(reads, 0);
+  client.session.id = thread.sessionId;
   assert.equal((await refresh()).refreshed, true);
   assert.equal(reads, 1);
 });

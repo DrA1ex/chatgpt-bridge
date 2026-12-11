@@ -160,14 +160,14 @@ export class ExistingChatConnector {
     this.metadataStore = metadataStore;
   }
 
-  #source(sourceClientId, sessionId = '') {
+  #source(sourceClientId, sessionId = '', { currentSessionOnly = false } = {}) {
     const clients = (this.bridge.health()?.clients || []).filter((client) =>
       client.compatible !== false && client.compatibility?.compatible !== false
-      && !client.quarantined);
+      && !client.quarantined && (!currentSessionOnly || (client.ready !== false && client.session?.id === sessionId)));
     const matching = clients.filter(client => client.session?.id === sessionId);
     const client = sourceClientId ? clients.find((candidate) => candidate.id === sourceClientId)
       : matching.length === 1 ? matching[0] : clients.length === 1 ? clients[0] : null;
-    if (!client) throw new Error('Choose a compatible ChatGPT browser tab first');
+    if (!client && !currentSessionOnly) throw new Error('Choose a compatible ChatGPT browser tab first');
     return client;
   }
 
@@ -202,7 +202,8 @@ export class ExistingChatConnector {
     if (observed?.generation?.state === 'active') {
       pending.lastObservedAt = Math.max(pending.lastObservedAt, observed.observedAt);
     }
-    if (Date.now() - pending.lastObservedAt <= 25_000) return true;
+    // Keep an observed branch eligible across the UI's 30-second history refresh interval.
+    if (Date.now() - pending.lastObservedAt <= 60_000) return true;
     this.#branchChanges.delete(threadId);
     return false;
   }
@@ -443,9 +444,10 @@ export class ExistingChatConnector {
           return { thread: publicThread(existing), reused: true, refreshed: false };
         }
       }
-      const client = this.#source(sourceClientId, sessionId);
-      if (existing && background && (client.activeRequest?.requestId || client.releasePending)) {
-        return { thread: publicThread(existing), reused: true, refreshed: false };
+      const client = this.#source(sourceClientId, sessionId, { currentSessionOnly: background });
+      if (background && (!existing?.metadata?.importedChat || existing.archived || !client
+        || client.activeRequest?.requestId || client.releasePending)) {
+        return { thread: existing && publicThread(existing), reused: Boolean(existing), refreshed: false };
       }
       const clientId = client.id;
       const chat = existing && refreshHistory ? { title: existing.title } : exactUrl ? null
@@ -458,8 +460,8 @@ export class ExistingChatConnector {
       // Prefer a same-origin record read: no navigation, including during
       // generation or a Bridge-owned lease. Only fall back to an idle tab.
       let history = await this.bridge.readConversationHistory(sessionId, {
-        sourceClientId: clientId, background, observeGeneration: background,
-        allowUnlisted: Boolean(exactUrl || existing?.metadata?.importedChat),
+        sourceClientId: clientId, background, observeGeneration: background, requireCurrentSession: background,
+        allowUnlisted: !background && Boolean(exactUrl || existing?.metadata?.importedChat),
       });
       if (history.status !== 'available' && !background && !history.rateLimit) {
         const client = this.#source(clientId);

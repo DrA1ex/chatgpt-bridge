@@ -35,13 +35,15 @@
     });
   }
 
-  async function fetchConversation(url, options, fetchImpl, now) {
+  async function fetchConversation(url, options, fetchImpl, now, checkPage) {
     const runtime = globalThis.chrome?.runtime;
     while (true) {
+      checkPage?.();
       options.signal.throwIfAborted();
       if (recordRetryAt > now()) return null;
       if (!runtime?.sendMessage) return fetchImpl(url, options);
       const reservation = await runtime.sendMessage({ type: 'bridge.conversation.fetch.reserve' });
+      checkPage?.();
       options.signal.throwIfAborted();
       if (Number.isSafeInteger(reservation?.upstreamRetryAt) && reservation.upstreamRetryAt > now()) {
         recordRetryAt = Math.max(recordRetryAt, reservation.upstreamRetryAt);
@@ -409,7 +411,7 @@
     const page = new URL(deps.url || location.href);
     if (!['https://chatgpt.com', 'https://chat.openai.com'].includes(page.origin)) return unavailable('unsupported_origin');
     const conversation = page.pathname.match(/\/c\/([^/]+)/)?.[1];
-    const crossConversation = history || uploaded || (fileRead && Boolean(expected.filePath));
+    const crossConversation = (history && !deps.requireCurrentSession) || uploaded || (fileRead && Boolean(expected.filePath));
     if (!crossConversation && conversation !== expected.conversationId) return unavailable('page_conversation_changed');
     if (crossConversation && !/^[a-zA-Z0-9_-]{1,128}$/.test(expected.conversationId)) return unavailable('invalid_conversation_id');
     if (recordRetryAt > now()) {
@@ -418,6 +420,9 @@
     }
     const fetchImpl = deps.fetch || globalThis.fetch;
     const controller = new AbortController();
+    const checkPage = deps.requireCurrentSession && !deps.url ? () => {
+      if (location.href !== page.href) controller.abort('page_conversation_changed');
+    } : undefined;
     const cancel = () => controller.abort('cancelled');
     deps.signal?.addEventListener('abort', cancel, { once: true });
     if (deps.signal?.aborted) cancel();
@@ -428,7 +433,7 @@
     let authenticatedOptions = options;
     const authenticate = async () => {
       if (recordRetryAt > now()) return false;
-      const session = await fetchConversation(`${page.origin}/api/auth/session`, options, fetchImpl, now);
+      const session = await fetchConversation(`${page.origin}/api/auth/session`, options, fetchImpl, now, checkPage);
       if (!session) { stage = 'rate_limit_backoff'; return false; }
       if (await recordRateLimit(session, now())) return false;
       const token = session.ok ? text((await session.json())?.accessToken) : '';
@@ -439,7 +444,7 @@
       let response;
       if (!preferAuthenticated) {
         stage = 'conversation_get';
-        response = await fetchConversation(url, options, fetchImpl, now);
+        response = await fetchConversation(url, options, fetchImpl, now, checkPage);
         if (!response) { stage = 'rate_limit_backoff'; return unavailable('http_429'); }
         initialStatus = response.status;
         if (await recordRateLimit(response, now())) return unavailable('http_429');
@@ -456,7 +461,7 @@
         }
         authRetry = !preferAuthenticated;
         stage = 'authenticated_conversation_get';
-        response = await fetchConversation(url, authenticatedOptions, fetchImpl, now);
+        response = await fetchConversation(url, authenticatedOptions, fetchImpl, now, checkPage);
         if (!response) { stage = 'rate_limit_backoff'; return unavailable('http_429'); }
         initialStatus ??= response.status;
         if (await recordRateLimit(response, now())) return unavailable('http_429');

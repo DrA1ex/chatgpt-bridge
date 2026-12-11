@@ -220,13 +220,18 @@
           if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) || sessionId === 'new') {
             throw new Error('Invalid ChatGPT conversation ID');
           }
+          if (payload.historyRequireCurrentSession && session.id !== sessionId) {
+            throw new Error('The active ChatGPT conversation changed before refreshing its history');
+          }
           if (session.id !== sessionId && payload.historyAllowUnlisted !== true && !collectSessions?.().some((chat) => chat.id === sessionId)) {
             throw new Error('Requested conversation is not visible in this ChatGPT tab');
           }
           const observeGeneration = payload.historyObserveGeneration && !sourceMessageId && session.id === sessionId && isGenerating?.();
           let history = observeGeneration
             ? { status: 'unavailable', source: 'visible-dom', conversationId: sessionId, reason: 'generation_active' }
-            : await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, { sourceMessageId, signal: payload.signal });
+            : await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, {
+              sourceMessageId, signal: payload.signal, requireCurrentSession: payload.historyRequireCurrentSession,
+            });
           const sourceGenerating = Boolean(isGenerating?.());
           const sourceRequestActive = Boolean(getActiveRequest?.());
           const currentSession = getCurrentSession();

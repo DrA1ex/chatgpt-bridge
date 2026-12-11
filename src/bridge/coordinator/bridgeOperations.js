@@ -6,10 +6,7 @@ import { log } from '../../logger.js';
 import { makeRequestId } from '../../protocol.js';
 import { normalizeConversationId } from '../clientSelection.js';
 import { assertArtifactOwner, registerObservedArtifact } from '../artifacts/artifactOwner.js';
-import {
-  completedReasoningRecords,
-  mergeProgressRecords,
-} from '../requestState.js';
+import { completedReasoningRecords, mergeProgressRecords } from '../requestState.js';
 import {
   removeCapturedBrowserDownload,
   resolveBrowserDownloadedPath,
@@ -101,6 +98,7 @@ export class BridgeOperations {
     const response = await this.#sendCommand('response.recover.list', {
       historySessionId: sessionId,
       historyBackground: Boolean(options.background),
+      ...(options.requireCurrentSession ? { historyRequireCurrentSession: true } : {}),
       ...(options.observeGeneration ? { historyObserveGeneration: true } : {}),
       ...(options.allowUnlisted ? { historyAllowUnlisted: true } : {}),
       ...(options.sourceMessageId ? { historyMessageId: options.sourceMessageId } : {}),

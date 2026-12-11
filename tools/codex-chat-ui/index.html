@@ -2711,7 +2711,6 @@ import katex from './vendor/katex.mjs';
   let importedHistoryActive = false;
   let historyRefreshInFlight = false;
   let historyRefreshAt = 0;
-  let historyRefreshKey = '';
   const historyRateLimits = new Map();
   let branchChange = '';
   const branchSubmissions = new Set();
@@ -4367,26 +4366,16 @@ import katex from './vendor/katex.mjs';
       if (!background) toast(historyRateLimitMessage(limited), true);
       return;
     }
-    const observedSource = branchChangeSource();
-    const observed = browserClients.find(client => client.id === observedSource)?.tabObservation;
-    const observation = observed?.conversationId === $('sessionId').value ? observed : null;
-    const refreshKey = JSON.stringify([threadId, observedSource, observation?.observerId, observation?.turn?.userKey,
-      observation?.turn?.messageId, observation?.generation?.state]);
-    if (background) {
-      if (document.visibilityState !== 'visible' || !observedSource) return;
-      const interval = branchChange ? 2_200
-        : refreshKey !== historyRefreshKey || observation?.generation?.state === 'active' ? 10_000 : 60_000;
-      if (Date.now() - historyRefreshAt < interval) return;
-    }
+    if (background && (document.visibilityState !== 'visible' || Date.now() - historyRefreshAt < 30_000)) return;
+    const sourceClientId = background ? branchChangeSource() : $('browserClientSelect').value;
+    if (background && !sourceClientId) return;
     const generation = threadLoadGeneration;
     const button = $('refreshHistoryBtn');
     historyRefreshInFlight = true;
-    historyRefreshAt = Date.now();
-    historyRefreshKey = refreshKey;
     button.disabled = true;
     try {
       const result = await rpc('thread/history/refresh', {
-        threadId, sourceClientId: (background ? observedSource : $('browserClientSelect').value) || undefined, background
+        threadId, sourceClientId: sourceClientId || undefined, background
       });
       rememberHistoryRateLimit(result.rateLimit);
       renderHistoryRateLimit();

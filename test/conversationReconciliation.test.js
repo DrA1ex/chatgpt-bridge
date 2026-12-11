@@ -647,6 +647,34 @@ test('background history uses the visible transcript during generation and reads
   assert.equal(sent[1].history.messages.at(-1).text, 'Answer');
 });
 
+test('current-session history avoids HTTP when the tab changes before dispatch', async () => {
+  const sent = [];
+  const otherUrl = new URL('https://chatgpt.com/c/other');
+  const sandbox = vm.createContext({ location: otherUrl, URL, AbortController, setTimeout, clearTimeout,
+    fetch: async () => assert.fail('a different tab session must not fetch the conversation'),
+    chrome: { runtime: { async sendMessage() {
+      sandbox.location = otherUrl;
+      return { validUntil: Date.now() + 100 };
+    } } },
+  });
+  for (const file of ['conversationReconciliation', 'responseRecovery']) {
+    vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/content/${file}.js`, 'utf8'), sandbox);
+  }
+  const api = sandbox.ChatGptResponseRecovery.createResponseRecovery({
+    getCurrentSession: () => ({ id: sandbox.location.pathname.split('/').at(-1) }),
+    collectSessions: () => [{ id: 'conversation' }], diagnostic() {}, send: payload => sent.push(payload),
+  });
+  const request = { commandId: 'refresh', historySessionId: 'conversation', historyRequireCurrentSession: true };
+  await api.handleResponseRecoverList(request);
+  assert.equal(sent[0].type, 'command.error');
+  assert.match(sent[0].message, /conversation changed/);
+
+  sandbox.location = new URL(url);
+  await api.handleResponseRecoverList(request);
+  assert.equal(sent[1].history.status, 'unavailable');
+  assert.equal(sent[1].history.reason, 'page_conversation_changed');
+});
+
 test('artifact lookups and transfers preserve ChatGPT Retry-After across browser tabs', async t => {
   const root = 'tools/chrome-bridge-extension';
   const scriptPaths = ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];
