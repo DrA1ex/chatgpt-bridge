@@ -22,29 +22,29 @@
 
   function waitForFetchBudget(ms, signal) {
     return new Promise((resolve, reject) => {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       const onAbort = () => {
         clearTimeout(timer);
         reject(signal.reason);
       };
       const timer = setTimeout(() => {
-        signal.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', onAbort);
         resolve();
       }, ms);
-      signal.addEventListener('abort', onAbort, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
-  async function fetchConversation(url, options, fetchImpl, now, checkPage) {
+  async function fetchWithinBudget(url, options, fetchImpl, now, checkPage) {
     const runtime = globalThis.chrome?.runtime;
     while (true) {
       checkPage?.();
-      options.signal.throwIfAborted();
+      options.signal?.throwIfAborted();
       if (recordRetryAt > now()) return null;
       if (!runtime?.sendMessage) return fetchImpl(url, options);
       const reservation = await runtime.sendMessage({ type: 'bridge.conversation.fetch.reserve' });
       checkPage?.();
-      options.signal.throwIfAborted();
+      options.signal?.throwIfAborted();
       if (Number.isSafeInteger(reservation?.upstreamRetryAt) && reservation.upstreamRetryAt > now()) {
         recordRetryAt = Math.max(recordRetryAt, reservation.upstreamRetryAt);
       }
@@ -57,6 +57,18 @@
         throw new Error('Conversation fetch budget unavailable');
       }
     }
+  }
+
+  async function fetchChatGpt(url, options, fetchImpl = globalThis.fetch, now = Date.now, checkPage) {
+    const response = await fetchWithinBudget(url, options, fetchImpl, now, checkPage);
+    const rateLimit = !response ? { source: 'chatgpt', retryAt: recordRetryAt }
+      : response.redirected ? null : await recordRateLimit(response, now());
+    if (rateLimit) {
+      throw Object.assign(new Error(`ChatGPT paused browser reads. Retry after ${new Date(rateLimit.retryAt).toISOString()}.`), {
+        code: 'CHATGPT_RATE_LIMIT', evidence: { rateLimit },
+      });
+    }
+    return response;
   }
   const completedAssistant = message => message?.author?.role === 'assistant'
     && message.status === 'finished_successfully' && message.end_turn === true
@@ -343,7 +355,7 @@
     return uploadId(file);
   }
 
-  async function resolveFileDownload(expected, reference, page, fetchImpl, options, now) {
+  async function resolveFileDownload(expected, reference, page, fetchImpl, options, now, checkPage) {
     const uploaded = Number.isInteger(expected.attachmentIndex);
     const endpoint = uploaded
       ? new URL(`/backend-api/files/download/${encodeURIComponent(reference)}`, page.origin)
@@ -355,11 +367,8 @@
       endpoint.searchParams.set('message_id', expected.assistantMessageId);
       endpoint.searchParams.set('sandbox_path', reference);
     }
-    const response = await fetchImpl(endpoint.href, options);
-    if (!response.ok) {
-      const rateLimit = await recordRateLimit(response, now());
-      return { status: 'unavailable', reason: `http_${response.status}`, ...(rateLimit ? { rateLimit } : {}) };
-    }
+    const response = await fetchChatGpt(endpoint.href, options, fetchImpl, now, checkPage);
+    if (!response.ok) return { status: 'unavailable', reason: `http_${response.status}` };
     const payload = await response.json();
     let download;
     try { download = new URL(text(payload?.download_url), page.origin); } catch { return { status: 'unavailable', reason: 'unsupported_download' }; }
@@ -433,7 +442,7 @@
     let authenticatedOptions = options;
     const authenticate = async () => {
       if (recordRetryAt > now()) return false;
-      const session = await fetchConversation(`${page.origin}/api/auth/session`, options, fetchImpl, now, checkPage);
+      const session = await fetchWithinBudget(`${page.origin}/api/auth/session`, options, fetchImpl, now, checkPage);
       if (!session) { stage = 'rate_limit_backoff'; return false; }
       if (await recordRateLimit(session, now())) return false;
       const token = session.ok ? text((await session.json())?.accessToken) : '';
@@ -444,7 +453,7 @@
       let response;
       if (!preferAuthenticated) {
         stage = 'conversation_get';
-        response = await fetchConversation(url, options, fetchImpl, now, checkPage);
+        response = await fetchWithinBudget(url, options, fetchImpl, now, checkPage);
         if (!response) { stage = 'rate_limit_backoff'; return unavailable('http_429'); }
         initialStatus = response.status;
         if (await recordRateLimit(response, now())) return unavailable('http_429');
@@ -461,7 +470,7 @@
         }
         authRetry = !preferAuthenticated;
         stage = 'authenticated_conversation_get';
-        response = await fetchConversation(url, authenticatedOptions, fetchImpl, now, checkPage);
+        response = await fetchWithinBudget(url, authenticatedOptions, fetchImpl, now, checkPage);
         if (!response) { stage = 'rate_limit_backoff'; return unavailable('http_429'); }
         initialStatus ??= response.status;
         if (await recordRateLimit(response, now())) return unavailable('http_429');
@@ -483,11 +492,11 @@
           controller.signal.throwIfAborted();
         }
         fileReferenced = true;
-        let result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now);
+        let result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now, checkPage);
         if (authenticatedOptions === options && ['http_401', 'http_403', 'http_404'].includes(result.reason)) {
           const authenticated = await authenticate();
           if (recordRetryAt > now()) return unavailable('http_429');
-          if (authenticated) result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now);
+          if (authenticated) result = await resolveFileDownload(expected, reference, page, fetchImpl, authenticatedOptions, now, checkPage);
         }
         if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
         return { ...result, fileReferenced };
@@ -516,7 +525,8 @@
           messages, completedAssistantIds, partial, initialStatus, authRetry, stage: 'complete', elapsedMs: Date.now() - started };
       }
       return { ...reconcile(record, expected, observedAnswer), checkedAt: Date.now() };
-    } catch {
+    } catch (error) {
+      if (error?.code === 'CHATGPT_RATE_LIMIT') return unavailable('http_429');
       return unavailable(controller.signal.aborted ? controller.signal.reason : 'record_unavailable');
     } finally {
       clearTimeout(timer);
@@ -525,6 +535,6 @@
   }
 
   globalThis.ChatGptConversationReconciliation = Object.freeze({
-    createResult, reconcile, read, readHistory, projectHistory, readGeneratedFile, readUploadedFile, recordRateLimit,
+    createResult, reconcile, read, readHistory, projectHistory, readGeneratedFile, readUploadedFile, fetchChatGpt,
   });
 })();

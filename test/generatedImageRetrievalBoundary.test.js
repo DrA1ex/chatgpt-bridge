@@ -26,6 +26,8 @@ async function browserTransport({ fallback = false, status = 200, body = png, ex
     console, queueMicrotask, setTimeout, clearTimeout,
     localStorage: { getItem() { return null; }, setItem() {} },
     chrome: { runtime: { lastError: null, sendMessage(message, callback) {
+      if (message.type === 'bridge.conversation.fetch.reserve') return Promise.resolve({ validUntil: Date.now() + 100 });
+      if (message.type === 'bridge.conversation.fetch.rateLimited') return Promise.resolve({ upstreamRetryAt: message.retryAt });
       performHttp(message.request, async (url, options) => {
         contexts.push({ context: 'background', credentials: options.credentials });
         assert.equal(url, candidate().downloadUrl);
@@ -43,7 +45,8 @@ async function browserTransport({ fallback = false, status = 200, body = png, ex
       return new Response(body, { status: expired() ? 403 : status, headers: { 'content-type': 'text/plain' } });
     },
   });
-  for (const file of ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/extensionApi.js', 'content/artifactTransfer.js']) {
+  for (const file of ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/extensionApi.js',
+    'content/conversationReconciliation.js', 'content/artifactTransfer.js']) {
     vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/${file}`, 'utf8'), sandbox);
   }
   return { contexts, async sendCommand(type, payload, options) {
@@ -80,6 +83,15 @@ async function setup(t, transport) {
     params: { artifactId: 'session-image', token: config.apiToken } });
   return { registry, bridge, fileStore, download, rpc };
 }
+
+test('a ChatGPT image 429 blocks duplicate content requests and the background fallback', async () => {
+  const transport = await browserTransport({ status: 429 });
+  const fetchImage = () => transport.sendCommand('artifact.image.read', { artifact: candidate() },
+    { sourceClientId: 'authenticated-tab' });
+  await assert.rejects(fetchImage(), { code: 'CHATGPT_RATE_LIMIT' });
+  await assert.rejects(fetchImage(), { code: 'CHATGPT_RATE_LIMIT' });
+  assert.deepEqual(transport.contexts, [{ context: 'content', credentials: 'include' }]);
+});
 
 for (const fallback of [false, true]) {
   test(`authenticated ${fallback ? 'background fallback' : 'content'} capture survives URL expiry through HTTP and RPC`, async (t) => {

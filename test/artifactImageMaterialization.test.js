@@ -24,7 +24,7 @@ async function fetchThroughContent(body, contentType) {
       assert.equal(url, artifact.downloadUrl);
       return new Response(body, { headers: { 'content-type': contentType } });
     } });
-  for (const file of ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/artifactTransfer.js']) {
+  for (const file of ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js']) {
     vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/${file}`, 'utf8'), sandbox);
   }
   const transfer = sandbox.ChatGptArtifactTransfer.createArtifactTransfer({

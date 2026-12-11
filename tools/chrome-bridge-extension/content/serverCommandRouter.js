@@ -119,12 +119,14 @@
           });
           return;
         }
+        const rateLimit = error?.code === 'CHATGPT_RATE_LIMIT' ? error.evidence?.rateLimit : null;
         send({
           type: 'command.error',
           commandId,
           requestId,
-          code: error?.name === 'AbortError' ? 'COMMAND_CANCELLED' : '',
+          code: rateLimit ? error.code : error?.name === 'AbortError' ? 'COMMAND_CANCELLED' : '',
           message: error?.message || String(error || 'Unknown content command error'),
+          ...(rateLimit ? { evidence: { rateLimit } } : {}),
         });
       })
       .finally(() => {

@@ -356,7 +356,7 @@
           if (generated) diagnostic('artifact.interpreter_file.lookup', { artifactId: artifact.id, status: generated.status, reason: generated.reason });
           if (generated?.fileReferenced) {
             if (generated.status !== 'available') throw new Error(`ChatGPT could not provide this generated file (${generated.reason})`);
-            const data = await fetchArtifactData(generated.url, artifact, signal, { verifiedChatGptUrl: true });
+            const data = await fetchArtifactData(generated.url, artifact, signal);
             return { ...data, captureSource: 'chatgpt-interpreter-file' };
           }
           if (materializationControl.cancelled) throw new Error('Artifact command cancelled');
@@ -816,7 +816,7 @@
       send({ type: 'artifact.data.done', commandId, artifactId: artifact.id, name, mime, filePath, size: download.size || 0, totalChunks: 0, encodedSize: 0, captureSource: download.captureSource || 'chrome-downloads', ...browserDownloadIdentity });
     }
   
-    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false, verifiedChatGptUrl = false } = {}) {
+    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false } = {}) {
       if (url.startsWith('data:')) {
         const match = url.match(/^data:([^;,]+)?;base64,(.+)$/);
         if (!match) throw new Error('Unsupported data URL artifact');
@@ -826,13 +826,14 @@
   
       try {
         diagnostic?.('artifact.retrieval.started', { artifactId: artifact.id, context: 'content', credentials: 'include' });
-        const response = await fetch(url, { credentials: 'include', signal,
+        const options = { credentials: 'include', signal,
           ...(sameOrigin ? { mode: 'same-origin', redirect: 'error' } : {}),
-        });
+        };
+        const chatGptUrl = sameOrigin || /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//i.test(url);
+        const response = chatGptUrl
+          ? await globalThis.ChatGptConversationReconciliation.fetchChatGpt(url, options)
+          : await fetch(url, options);
         diagnostic?.('artifact.retrieval.response', { artifactId: artifact.id, context: 'content', status: response.status });
-        if (response.status === 429 && (sameOrigin || (verifiedChatGptUrl && !response.redirected))) {
-          checkFileRateLimit(await globalThis.ChatGptConversationReconciliation.recordRateLimit(response));
-        }
         if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
         const bytes = sameOrigin
           ? await readBoundedArtifactBytes(response, uploaded ? artifact.size : undefined)

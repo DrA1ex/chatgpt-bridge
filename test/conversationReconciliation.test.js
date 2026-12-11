@@ -308,6 +308,7 @@ test('historical attachments encode and hand off one bounded chunk at a time', a
     },
     ChatGptConversationReconciliation: {
       readUploadedFile: async () => ({ status: 'available', url: downloadUrl }),
+      fetchChatGpt: (...args) => sandbox.fetch(...args),
     },
   });
   const root = 'tools/chrome-bridge-extension';

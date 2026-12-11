@@ -8,7 +8,6 @@
     if (status === 401) return new Error('Sign in to ChatGPT in the connected tab');
     if (status === 403) return new Error('The connected ChatGPT account cannot access this Library file');
     if (status === 404) return new Error('This Library file was not found in the connected ChatGPT account');
-    if (status === 429) return new Error('ChatGPT is limiting Library requests. Try again shortly');
     return new Error(`ChatGPT could not load Library file metadata (HTTP ${status})`);
   }
 
@@ -18,7 +17,9 @@
     const timeout = AbortSignal.timeout(10_000);
     const options = { method: 'GET', credentials: 'include', mode: 'same-origin', cache: 'no-store', redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
-    const sessionResponse = await fetch(`${origin}/api/auth/session`, options);
+    const { fetchChatGpt } = globalThis.ChatGptConversationReconciliation;
+    const request = (path, requestOptions) => fetchChatGpt(origin + path, requestOptions, fetch);
+    const sessionResponse = await request('/api/auth/session', options);
     if (!sessionResponse.ok) throw failure(sessionResponse.status);
     const session = await sessionResponse.json();
     if (!session?.accessToken) throw failure(401);
@@ -28,7 +29,7 @@
       if (session.account?.structure === 'personal') {
         workspaceId = session.account.id;
       } else {
-        const accountsResponse = await fetch(`${origin}/backend-api/accounts/check/v4-2023-04-27`, { ...options, headers });
+        const accountsResponse = await request('/backend-api/accounts/check/v4-2023-04-27', { ...options, headers });
         if (!accountsResponse.ok) throw failure(accountsResponse.status);
         const { accounts } = await accountsResponse.json();
         workspaceId = Object.values(accounts || {}).find(({ account }) => account?.structure === 'personal')?.account.account_id;
@@ -36,7 +37,7 @@
       if (!workspaceId) throw new Error('The connected ChatGPT login has no personal workspace');
     }
     if (workspaceId && accountIdPattern.test(workspaceId)) headers['ChatGPT-Account-ID'] = workspaceId;
-    return (path, body) => fetch(`${origin}/backend-api/files/library${path}`, body === undefined ? { ...options, headers } : {
+    return (path, body) => request(`/backend-api/files/library${path}`, body === undefined ? { ...options, headers } : {
       ...options, method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
   }

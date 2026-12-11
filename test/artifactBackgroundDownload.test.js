@@ -40,8 +40,13 @@ async function loadArtifactTransfer(overrides = {}) {
   vm.createContext(context);
   vm.runInContext(await fs.readFile(path.resolve('tools/chrome-bridge-extension/shared/artifactImage.js'), 'utf8'), context);
   vm.runInContext(await fs.readFile(path.resolve('tools/chrome-bridge-extension/shared/transferIntegrity.js'), 'utf8'), context);
-  for (const module of ['turnDom.js', 'artifactDom.js']) {
+  for (const module of ['conversationReconciliation.js', 'turnDom.js', 'artifactDom.js']) {
     vm.runInContext(await fs.readFile(path.resolve('tools/chrome-bridge-extension/content', module), 'utf8'), context);
+  }
+  if (overrides.ChatGptConversationReconciliation) {
+    context.ChatGptConversationReconciliation = {
+      ...context.ChatGptConversationReconciliation, ...overrides.ChatGptConversationReconciliation,
+    };
   }
   vm.runInContext(source, context, { filename: 'artifactTransfer.js' });
   return { ...context.ChatGptArtifactTransfer, ...context.ChatGptArtifactDom };

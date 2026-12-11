@@ -2757,6 +2757,7 @@ import katex from './vendor/katex.mjs';
   let browserRateTimer;
 
   function rememberBrowserRateLimit(limit) {
+    if (limit?.outcome === 'queued') return;
     if (!limit?.sourceClientId && !limit?.requestId) return;
     if (!Number.isSafeInteger(limit.retryAt) || limit.retryAt <= Date.now() || limit.retryAt > 8.64e15) return;
     const key = `${limit.sourceClientId || ''}:${limit.requestId || ''}:${limit.category || ''}`;
@@ -4422,9 +4423,12 @@ import katex from './vendor/katex.mjs';
         if (!background && result.rateLimit) toast(historyRateLimitMessage(result.rateLimit), true);
       }
     } catch (err) {
+      const limit = err.data?.rateLimit;
+      rememberHistoryRateLimit(limit);
+      renderHistoryRateLimit();
       if (!background) {
         logLine('!', `history refresh: ${err.message}`, 'log-err');
-        toast(err.message, true);
+        toast(limit?.source === 'chatgpt' ? historyRateLimitMessage(limit) : err.message, true);
       }
     } finally {
       historyRefreshAt = Date.now();

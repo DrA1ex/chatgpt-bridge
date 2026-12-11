@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const code = await fs.readFile(new URL('../tools/chrome-bridge-extension/content/libraryFileResolver.js', import.meta.url), 'utf8');
+const conversation = await fs.readFile(new URL('../tools/chrome-bridge-extension/content/conversationReconciliation.js', import.meta.url), 'utf8');
 const libraryId = `libfile_${'a'.repeat(32)}`;
 const fileId = `file_${'b'.repeat(32)}`;
 const endpoint = `/backend-api/files/library/files/${libraryId}`;
@@ -12,7 +13,7 @@ const session = { accessToken: 'test-token', account: { structure: 'personal', i
 
 function client(routes, url = 'https://chatgpt.com/c/connected') {
   const calls = [];
-  const context = vm.createContext({ URL, AbortSignal, location: { href: url }, fetch: async (target, options) => {
+  const context = vm.createContext({ URL, Date, AbortSignal, AbortController, setTimeout, clearTimeout, location: { href: url }, fetch: async (target, options) => {
     const request = new URL(target);
     assert.equal(request.origin, 'https://chatgpt.com');
     assert.equal(options.method, request.pathname === '/backend-api/files/library' ? 'POST' : 'GET');
@@ -20,10 +21,12 @@ function client(routes, url = 'https://chatgpt.com/c/connected') {
     calls.push({ path: request.pathname, ...options.headers, ...(options.body ? { body: JSON.parse(options.body) } : {}) });
     assert.ok(Object.hasOwn(routes, request.pathname), `Unexpected ${request.pathname}`);
     const value = routes[request.pathname];
+    if (value instanceof Response) return value;
     return typeof value === 'number' ? new Response(null, { status: value }) : Response.json(value);
   } });
+  vm.runInContext(conversation, context);
   vm.runInContext(code, context);
-  return { calls, ...context.ChatGptLibraryFileResolver };
+  return { calls, ...context.ChatGptLibraryFileResolver, readHistory: context.ChatGptConversationReconciliation.readHistory };
 }
 
 test('Library lookup returns the matching file as a correlated command result', async () => {
@@ -72,4 +75,25 @@ test('Library lookup rejects wrong identities, access denial and non-ChatGPT ori
   const wrongOrigin = client({}, 'https://chatgpt.com.example.test');
   await assert.rejects(wrongOrigin.resolveLibraryFile({ libraryId }), /Connect a ChatGPT tab/);
   assert.equal(wrongOrigin.calls.length, 0);
+});
+
+test('Library 429 stops further Library and history requests until Retry-After', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const routes = { '/api/auth/session': session, [endpoint]: new Response(null, { status: 429, headers: { 'Retry-After': '9' } }) };
+  const { calls, resolveLibraryFile, readHistory } = client(routes);
+  const retryAt = Date.now() + 9000;
+  const resolve = () => resolveLibraryFile({ libraryId });
+  const limited = error => {
+    assert.equal(error.code, 'CHATGPT_RATE_LIMIT');
+    assert.deepEqual(structuredClone(error.evidence.rateLimit), { source: 'chatgpt', retryAt });
+    return true;
+  };
+  await assert.rejects(resolve(), limited);
+  await assert.rejects(resolve(), limited);
+  assert.equal((await readHistory('connected')).rateLimit.retryAt, retryAt);
+  assert.deepEqual(calls.map(call => call.path), ['/api/auth/session', endpoint]);
+  t.mock.timers.tick(9000);
+  routes[endpoint] = file;
+  assert.equal((await resolve()).fileId, fileId);
+  assert.deepEqual(calls.map(call => call.path), ['/api/auth/session', endpoint, '/api/auth/session', endpoint]);
 });
