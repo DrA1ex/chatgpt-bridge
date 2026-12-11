@@ -154,6 +154,52 @@ test('checkpoint preview reads history metadata and capture requires the exact s
   assert.deepEqual(dispatched, ['second']);
 });
 
+test('checkpoint selection refreshes older saved matches and blocks rollover when history is unavailable', async t => {
+  const { fileStore } = await makeStore(t);
+  const old = artifact('old', 'handoff-v752.zip', 'turn1');
+  const turns = [turn('turn1', [old])];
+  const latest = { name: 'handoff-v765.tar.xz', url: 'sandbox:/mnt/data/handoff-v765.tar.xz' };
+  const registered = new Map();
+  const fetched = [];
+  let historyStatus = 'available';
+  const bridge = {
+    health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' }, releasePending: true }] }),
+    async readConversationHistory(sessionId, options) {
+      assert.equal(sessionId, 'original');
+      assert.equal(options.sourceClientId, 'source');
+      assert.equal(options.requireCurrentSession, true);
+      return { status: historyStatus, source: 'conversation-record', messages: [
+        { id: 'turn1_assistant', role: 'assistant' },
+        { id: 'turn2_assistant', role: 'assistant', historyFiles: [latest] },
+      ] };
+    },
+    registerObservedArtifacts(files) { for (const file of files) registered.set(file.id, file); },
+    async fetchArtifact(id, options) {
+      options.validateDispatch('source');
+      const { name, historySource } = registered.get(id);
+      assert.deepEqual(options.expectedArtifact.historySource, historySource);
+      assert.equal(historySource.messageId, 'turn2_assistant');
+      fetched.push(name);
+      return fileStore.putArtifact({ artifactId: id, name, mime: 'application/x-xz', content: 'checkpoint bytes' });
+    },
+  };
+  const checkpoints = new LoopCheckpoints({ fileStore, bridge, files: { threadHistory: async () => ({ thread, turns, items: [] }) } });
+  const policy = { selector: 'glob', filename: 'handoff-*.*' };
+  const options = { sourceClientId: 'source', requireFresh: true };
+  const preview = await checkpoints.select(thread.id, policy, { ...options, preview: true });
+  assert.equal(preview.file.name, latest.name);
+  assert.deepEqual(fetched, []);
+  const saved = await checkpoints.select(thread.id, policy, { ...options, retain: true });
+  assert.equal(saved.file.name, latest.name);
+  assert.deepEqual(fetched, [latest.name]);
+  turns.unshift(turn('turn2', []));
+  historyStatus = 'unavailable';
+  const blocked = await checkpoints.select(thread.id, policy, { ...options, retain: true });
+  assert.equal(blocked.state, 'invalid');
+  assert.equal(blocked.code, 'CHECKPOINT_HISTORY_UNAVAILABLE');
+  assert.deepEqual(fetched, [latest.name]);
+});
+
 test('checkpoint ZIP limits are opt-in and rejected checkpoints report the actual and allowed entry counts', async t => {
   const limit = config.zipMaxEntries || 5_000;
   if (limit >= 0xffff) return t.skip('The configured limit covers the classic ZIP entry range');

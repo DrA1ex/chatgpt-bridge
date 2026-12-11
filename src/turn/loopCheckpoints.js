@@ -53,10 +53,11 @@ function localCandidates(thread, turn) {
   const sourceClientId = response?.sourceClientId;
   const sourceTurnKey = response?.turnKey || response?.sourceTurnKey;
   if (!isConcreteChatSessionId(sessionId) || sessionId !== thread.sessionId || !sourceClientId || !sourceTurnKey) return [];
+  const messageId = String(response?.messageId || sourceTurnKey).replace(/^assistant:/, '');
   return (turn.output.artifacts || []).filter(artifact => eligible(artifact) && artifact.requestId === turn.id
     && artifact.sourceClientId === sourceClientId && artifact.sourceTurnKey === sourceTurnKey
     && (!artifact.sessionId || artifact.sessionId === sessionId)).map(artifact => ({ artifact,
-    owner: { name: artifact.name, requestId: turn.id, sourceClientId, sourceTurnKey }, turnId: turn.id, sessionId }));
+    owner: { name: artifact.name, requestId: turn.id, sourceClientId, sourceTurnKey }, turnId: turn.id, sessionId, messageId }));
 }
 
 function descriptor(candidate) {
@@ -80,34 +81,44 @@ export class LoopCheckpoints {
   }
 
   async select(threadId, policy, {
-    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [],
+    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [], requireFresh = false,
   } = {}) {
     const match = matchesName(policy);
-    const thread = await this.metadataStore?.getThread?.(threadId);
-    const candidateGroups = turnId
-      ? [localCandidates(thread, await this.turnManager.getTurn(turnId))]
-      : await this.#chatCandidates(threadId);
-    for (const candidates of candidateGroups) {
-      const matches = matchingCandidates(candidates, match);
-      if (matches.length) {
-        return this.#selectCandidate(threadId, matches, {
-          sourceClientId, signal, preview, retain, previousFailures, checkArchiveLimits: policy.checkArchiveLimits === true,
-        });
-      }
+    const select = (candidates, clientId = sourceClientId) => this.#selectCandidate(threadId, candidates, {
+      sourceClientId: clientId, signal, preview, retain, previousFailures, checkArchiveLimits: policy.checkArchiveLimits === true,
+    });
+    const noMatch = { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
+    if (turnId) {
+      const thread = await this.metadataStore?.getThread?.(threadId);
+      const matches = matchingCandidates(localCandidates(thread, await this.turnManager.getTurn(turnId)), match);
+      return matches.length ? select(matches) : noMatch;
     }
-    if (!turnId && thread && !thread.archived && isConcreteChatSessionId(thread.sessionId)) {
-      const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
-      for (const candidates of live.groups) {
-        const matches = matchingCandidates(candidates, match);
-        if (matches.length) {
-          return this.#selectCandidate(threadId, matches, {
-            sourceClientId: live.clientId || sourceClientId, signal, preview, retain, previousFailures,
-            checkArchiveLimits: policy.checkArchiveLimits === true,
-          });
-        }
-      }
+
+    const { thread, turns, items } = await this.files.threadHistory(threadId);
+    if (!isConcreteChatSessionId(thread.sessionId)) return noMatch;
+    const savedGroups = this.#chatCandidates(thread, turns, items).map(group => matchingCandidates(group, match))
+      .filter(group => group.length);
+    const saved = savedGroups[0];
+
+    const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
+    if (live?.positions) {
+      // Use the current branch order for both sources. A saved history window
+      // can end before the latest Loop response or contain a replaced answer.
+      const groups = [
+        ...live.groups.map(group => matchingCandidates(group, match)).filter(group => group.length),
+        ...savedGroups,
+      ].filter(group => live.positions.has(group[0].messageId));
+      groups.sort((a, b) => live.positions.get(b[0].messageId) - live.positions.get(a[0].messageId));
+      return groups.length ? select(groups[0], live.clientId) : noMatch;
     }
-    return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
+    const latestTurn = turns.find(turn => turn.status === 'completed');
+    const fromLatestTurn = saved?.[0].owner.requestId && saved[0].turnId === latestTurn?.id;
+    if (saved && requireFresh && live && !fromLatestTurn) {
+      return { state: 'invalid', code: 'CHECKPOINT_HISTORY_UNAVAILABLE',
+        message: 'Could not refresh the source chat to verify its latest checkpoint.',
+        ...(live.rateLimit ? { rateLimit: live.rateLimit } : {}) };
+    }
+    return saved ? select(saved) : noMatch;
   }
 
   async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures, checkArchiveLimits }) {
@@ -166,31 +177,36 @@ export class LoopCheckpoints {
   }
 
   async #liveHistoryCandidates(thread, sourceClientId, { preview = false, signal } = {}) {
-    if (typeof this.bridge?.readConversationHistory !== 'function') return { clientId: '', groups: [] };
+    if (typeof this.bridge?.readConversationHistory !== 'function') return null;
     signal?.throwIfAborted();
     const eligibleClients = (this.bridge.health?.()?.clients || []).filter(client => client.id && client.ready
       && client.compatible !== false && client.compatibility?.compatible !== false && !client.quarantined
-      && !client.activeRequest?.requestId && !client.releasePending
-      && clientMatchesSession(client, thread.sessionId));
+      && (!client.activeRequest?.requestId || client.releasePending) && clientMatchesSession(client, thread.sessionId));
     const client = sourceClientId
       ? eligibleClients.find(candidate => candidate.id === sourceClientId)
       : (preview && eligibleClients.length === 1 ? eligibleClients[0] : null);
-    if (!client) return { clientId: '', groups: [] };
+    if (!client) return {};
     let history;
     try {
-      history = await this.bridge.readConversationHistory(thread.sessionId, { sourceClientId: client.id, background: true });
-    } catch {
-      return { clientId: client.id, groups: [] };
+      history = await this.bridge.readConversationHistory(thread.sessionId, {
+        sourceClientId: client.id, background: true, requireCurrentSession: true, signal,
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      return { rateLimit: error.extra?.rateLimit };
     }
     signal?.throwIfAborted();
     if (history?.status !== 'available' || history.source !== 'conversation-record' || !Array.isArray(history.messages)) {
-      return { clientId: client.id, groups: [] };
+      return { rateLimit: history?.rateLimit };
     }
     const groups = [];
+    const positions = new Map();
     const registered = [];
     for (let i = history.messages.length - 1; i >= 0; i--) {
       const message = history.messages[i];
-      if (!message?.id || message.role !== 'assistant' || message.status === 'in_progress' || !Array.isArray(message.historyFiles) || !message.historyFiles.length) continue;
+      if (!message?.id || message.role !== 'assistant' || message.status === 'in_progress') continue;
+      positions.set(message.id, i);
+      if (!Array.isArray(message.historyFiles) || !message.historyFiles.length) continue;
       const seen = new Set();
       const candidates = [];
       for (const file of message.historyFiles) {
@@ -208,18 +224,17 @@ export class LoopCheckpoints {
           artifact,
           turnId: `${thread.id}:history:${message.id}`,
           sessionId: thread.sessionId,
+          messageId: message.id,
           owner: { name: artifact.name, url: artifact.url, historySource: { sessionId: thread.sessionId, messageId: message.id } },
         });
       }
       if (candidates.length) groups.push(candidates);
     }
     if (registered.length) this.bridge.registerObservedArtifacts?.(registered, { sessionId: thread.sessionId });
-    return { clientId: client.id, groups };
+    return { clientId: client.id, groups, positions };
   }
 
-  async #chatCandidates(threadId) {
-    const { thread, turns, items } = await this.files.threadHistory(threadId);
-    if (!isConcreteChatSessionId(thread.sessionId)) return [];
+  #chatCandidates(thread, turns, items) {
     if (!thread.metadata?.importedChat) return turns.map(turn => localCandidates(thread, turn));
     const sourceByTurn = new Map(turns.map(turn => [turn.id, turn]));
     const turnsInView = new Set();
@@ -230,7 +245,7 @@ export class LoopCheckpoints {
       const artifacts = items.filter(candidate => candidate.type === 'artifact' && candidate.turnId === turnId
         && candidate.status === 'completed' && candidate.content?.imported && candidate.content?.sourceMessageId === messageId)
         .map(candidate => candidate.content.artifact).filter(eligible);
-      return artifacts.map(artifact => ({ artifact, turnId, sessionId: thread.sessionId,
+      return artifacts.map(artifact => ({ artifact, turnId, sessionId: thread.sessionId, messageId,
         owner: { name: artifact.name, url: artifact.url, historySource: { sessionId: thread.sessionId, messageId } },
       }));
     };

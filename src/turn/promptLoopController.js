@@ -292,7 +292,9 @@ export class PromptLoopController {
     const rolloverBase = !carryInitial && workflow.length ? workflow : attachments;
     const thread = params.threadId ? await this.turnManager.getThread(params.threadId) : null;
     const checkpoint = this.checkpoints && thread && policy.rollover.checkpoint !== 'none'
-      ? await this.checkpoints.select(thread.id, policy.checkpoint, { preview: true, sourceClientId: params.sourceClientId || thread.metadata?.sourceClientId || '' }) : null;
+      ? await this.checkpoints.select(thread.id, policy.checkpoint, {
+        preview: true, requireFresh: true, sourceClientId: params.sourceClientId || thread.metadata?.sourceClientId || '',
+      }) : null;
     const opener = renderRolloverOpener(policy, { prompt: String(params.message || '').trim(),
       sessionId: thread?.sessionId || '', checkpointName: checkpoint?.state === 'matched' ? checkpoint.file.name : '' });
     const plan = planLoopRolloverAttachments(rolloverBase, policy.rollover.checkpoint, checkpoint);
@@ -698,7 +700,7 @@ export class PromptLoopController {
 
   async #snapshot(loop, reason) {
     if (!this.checkpoints) throw new Error('Checkpoint storage is unavailable');
-    const selected = await this.#selectCheckpoint(loop, { retain: true });
+    const selected = await this.#selectCheckpoint(loop, { retain: true, requireFresh: reason === 'Rollover' });
     if (selected.state === 'matched') this.#recordCheckpoint(loop, selected.file, reason);
     return selected;
   }
