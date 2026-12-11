@@ -82,6 +82,6 @@ export class PromptLoopStore {
     });
     const runs = await Promise.all(files.filter(file => /^[a-f0-9]{32}\.json$/.test(file))
       .map(file => readJson(path.join(directory, file), null)));
-    return runs.filter(Boolean).sort((a, b) => a.startedAt - b.startedAt);
+    return runs.filter(Boolean).sort((a, b) => (a.continuedAt || a.startedAt) - (b.continuedAt || b.startedAt));
   }
 }

@@ -6,6 +6,7 @@ import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRolloverAttachments } from './loopRollover.js';
 import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
+import { continuationClient, continuationDestination, continuationDraft, listSavedContinuations, savedContinuation } from './loopContinuation.js';
 
 export { hasCompletionMarker, loopPrompt } from './promptLoopRules.js';
 
@@ -26,7 +27,7 @@ function runRecord(loop) {
 
 function publicLoop(loop) {
   if (!loop) return null;
-  const { params, startKey, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
+  const { params, startKey, continueRequest, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
   if (params?.message) status.prompt = params.message;
   if (['failed', 'interrupted'].includes(loop.status) && isLoopConversationFailure(loop.decision)) status.canRecover = true;
   if (pendingRollover) {
@@ -197,6 +198,62 @@ export class PromptLoopController {
       this.#scheduleDeadline(loop);
       void this.#check(loop);
       return { loop: publicLoop(loop) };
+    });
+  }
+
+  async listContinuations({ threadId }) {
+    await this.ready;
+    const destination = await continuationDestination(this.turnManager, threadId);
+    return { loops: await listSavedContinuations(this.turnManager, this.#loops.values(), destination) };
+  }
+
+  async previewContinuation({ threadId, loopId, finishedAt }) {
+    await this.ready;
+    const thread = await continuationDestination(this.turnManager, threadId);
+    const loop = this.#loops.get(loopId);
+    const plan = savedContinuation(loop);
+    if (!plan || loop.finishedAt !== finishedAt) throw new Error('This saved Loop changed. Reopen Loop and select it again.');
+    const message = await continuationDraft(this.turnManager, loop, plan.completed, thread.sessionId);
+    return { message, sessionId: thread.sessionId };
+  }
+
+  async continueSaved({ threadId, sessionId, sourceClientId, loopId, finishedAt, message, attachments = [], idempotencyKey }) {
+    await this.ready;
+    return this.#admission.runExclusive(async () => {
+      const loop = this.#loops.get(loopId);
+      const task = typeof message === 'string' ? message.trim() : '';
+      if (!task || !idempotencyKey || !Array.isArray(attachments)) throw new Error('Provide a continuation message and submission ID.');
+      const fingerprint = createHash('sha256').update(JSON.stringify([threadId, sessionId, task, attachments])).digest('hex');
+      if (loop?.continueRequest?.key === idempotencyKey) {
+        if (loop.continueRequest.fingerprint !== fingerprint) throw new Error('This submission ID belongs to another continuation.');
+        const turnId = loop.pendingTurnId || loop.turnId;
+        return { loop: publicLoop(loop), turn: turnId ? await this.turnManager.getTurn(turnId) : null };
+      }
+      const plan = savedContinuation(loop);
+      if (!plan || loop.finishedAt !== finishedAt) throw new Error('This saved Loop changed. Reopen Loop and select it again.');
+      if (!sessionId) throw new Error('The destination ChatGPT conversation must be selected.');
+      const thread = await continuationDestination(this.turnManager, threadId, sessionId);
+      if ([...this.#loops.values()].some(other => other.status === 'running'
+        && (other.currentThreadId === threadId || other.sessionId === sessionId))) throw new Error('A Loop is already running in this chat.');
+      const turns = await this.turnManager.listTurns({ threadId, limit: 1000 });
+      if (turns.some(turn => !TERMINAL.has(turn.status))
+        || [loop.turnId, loop.pendingTurnId].some(id => id && this.turnManager.isTurnActive?.(id))) {
+        throw new Error('Wait for the current turn to finish before continuing the Loop.');
+      }
+      const clientId = continuationClient(this.bridge, sessionId, sourceClientId);
+      const extraFiles = this.files ? await this.files.capture(attachments) : [];
+      const lastChat = loop.chats.at(-1);
+      const chats = lastChat?.threadId === threadId && lastChat.sessionId === sessionId ? loop.chats
+        : [...loop.chats, { threadId, sessionId, completedTurns: 0 }];
+      const resumed = { ...loop, currentThreadId: thread.id, sessionId, sourceClientId: clientId, chats, continuedAt: Date.now(),
+        params: { ...loop.params, autoOpenTab: false }, status: 'running', phase: 'preparing', finishedAt: 0,
+        deadlineAt: loop.deadlineAt ? loop.deadlineAt + (Date.now() - loop.finishedAt) : 0,
+        reason: '', decision: null, recovery: null, pendingRollover: null, turnId: '', pendingTurnId: '', nextIterationAt: 0, attempt: null,
+        pauseRequested: false, pausedAt: 0, checking: false, abort: new AbortController(), transitions: new AsyncMutex(),
+        continueRequest: { key: idempotencyKey, fingerprint },
+      };
+      return this.#begin(resumed, { task, attachments: this.files ? extraFiles.map(file => file.id) : attachments, extraFiles, project: null },
+        { iteration: plan.iteration, attemptKey: idempotencyKey });
     });
   }
 
@@ -372,27 +429,32 @@ export class PromptLoopController {
         attachments, workflowAttachments, abort: new AbortController(),
         params: structuredClone(turnOptions(params, prompt, !this.files)),
       };
-      this.#loops.set(loop.id, loop);
       loop.deadlineAt = loopDeadline(policy, startedAt);
-      this.#scheduleDeadline(loop);
-      try {
-        const turn = await loop.transitions.runExclusive(async () => {
-          await this.#publish(loop);
-          return this.#submit(loop, this.#initialAttempt(loop));
-        });
-        return { loop: publicLoop(loop), turn };
-      } catch (error) {
-        await this.#finish(loop, 'failed', error.message || String(error));
-        throw error;
-      } finally { this.#scheduleCheck(loop); }
+      return this.#begin(loop, this.#initialAttempt(loop));
     });
+  }
+
+  async #begin(loop, attempt, options) {
+    await this.store.saveRun(runRecord(loop));
+    if (loop.continuedAt) this.#loops.delete(loop.id);
+    this.#loops.set(loop.id, loop);
+    this.#notify(loop);
+    this.#scheduleDeadline(loop);
+    try {
+      const turn = await loop.transitions.runExclusive(() => this.#submit(loop, attempt, options));
+      return { loop: publicLoop(loop), turn };
+    } catch (error) {
+      await this.#finish(loop, 'failed', error.message || String(error));
+      throw error;
+    } finally { this.#scheduleCheck(loop); }
   }
 
   #initialAttempt(loop) {
     return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : loop.params.attachments, project: loop.params.project };
   }
 
-  async #submit(loop, attempt = { task: continuation, attachments: [], project: null }, { retry = false, replacesTurn = '' } = {}) {
+  async #submit(loop, attempt = { task: continuation, attachments: [], project: null },
+    { retry = false, replacesTurn = '', iteration = replacesTurn ? loop.iteration : loop.iteration + 1, attemptKey = replacesTurn } = {}) {
     const { signal } = loop.abort;
     signal.throwIfAborted();
     const thread = await this.turnManager.getThread(loop.currentThreadId);
@@ -400,9 +462,9 @@ export class PromptLoopController {
     if (!thread || thread.archived || (isConcreteChatSessionId(thread.sessionId) ? thread.sessionId : '') !== loop.sessionId) {
       throw new Error('Loop conversation changed or was archived');
     }
-    if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints);
+    const extraFiles = attempt.extraFiles || [];
+    if (this.files) await this.files.verify(attempt.attachments, loop.attachments, loop.checkpoints, extraFiles);
     signal.throwIfAborted();
-    const iteration = replacesTurn ? loop.iteration : loop.iteration + 1;
     const instruction = !retry && iteration > 1 ? loop.instruction : null;
     if (instruction) attempt = { ...attempt, task: `${attempt.task}\n\n${instruction.text}` };
     const effective = attempt.effective;
@@ -410,7 +472,7 @@ export class PromptLoopController {
     loop.phase = 'submitting';
     loop.nextIterationAt = 0;
     loop.attempt = attempt;
-    const suffix = replacesTurn ? `_retry_${createHash('sha256').update(replacesTurn).digest('hex').slice(0, 16)}` : '';
+    const suffix = attemptKey ? `_retry_${createHash('sha256').update(attemptKey).digest('hex').slice(0, 16)}` : '';
     const plannedTurnId = `turn_loop_${loop.id}_${iteration}${suffix}`;
     loop.pendingTurnId = plannedTurnId;
     await this.#publish(loop);
@@ -432,7 +494,7 @@ export class PromptLoopController {
     }, { idempotencyKey: `loop:${loop.id}:${iteration}${suffix}`, signal, loopBinding: binding,
       ...(this.files ? { beforeBrowserDispatch: async ({ message: effectiveMessage, attachments = [], projectFileId }) => {
         signal.throwIfAborted();
-        await this.files.verify(attachments.filter(id => id !== projectFileId), loop.attachments, loop.checkpoints);
+        await this.files.verify(attachments.filter(id => id !== projectFileId), loop.attachments, loop.checkpoints, extraFiles);
         signal.throwIfAborted();
         if (iteration === 1 && projectFileId) {
           const [projectFile] = await this.files.capture([projectFileId], { signal });

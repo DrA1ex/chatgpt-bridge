@@ -1017,6 +1017,12 @@
     .loop-footer-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
     .loop-footer-actions > button { white-space:nowrap; }
     .loop-footer-actions .dialog-actions { margin:0 0 0 auto; flex-wrap:wrap; }
+    #loopStartChoice { display:flex; align-items:center; gap:7px; margin:0; cursor:pointer; }
+    #loopStartChoice input { width:auto; margin:0; accent-color:var(--accent); }
+    #loopContinuationPane { padding:18px 20px; }
+    #loopSavedRun { width:min(100%, 36rem); }
+    #loopDialog:has(#loopEditor[data-continue]) :is(#loopHeaderWorkflow,#loopToggleSaveDrawer,#loopLiveSummary,#loopApplyScenarioPrompt),
+    #loopEditor[data-continue] > :is(.loop-topbar,.loop-body:not(#loopContinuationPane)) { display:none; }
     #loopConfigPane .dialog-actions button { min-width:0; }
     .loop-disarm { border-color:rgba(248,81,73,.55); background:rgba(248,81,73,.08); color:#ff7b72; }
     .loop-disarm:hover:not(:disabled) { background:rgba(248,81,73,.16); }
@@ -1660,7 +1666,7 @@
         <div id="turnActivity" class="turn-activity" role="status" hidden></div>
         <div class="composer-banners">
           <div id="loopReady" class="status-banner" data-tone="running" hidden>
-            <div class="status-banner-main" role="status"><strong class="status-banner-text">Loop ready</strong><span>The next message will run as a Loop.</span></div>
+            <div class="status-banner-main" role="status"><strong class="status-banner-text">Loop ready</strong><span id="loopReadyDescription">The next message will run as a Loop.</span></div>
             <div class="status-banner-actions"><button id="loopReadyDisarm" type="button" class="loop-disarm">Turn off Loop</button></div>
           </div>
           <div id="loopStatus" class="status-banner" role="status"></div>
@@ -2232,10 +2238,18 @@
           </section>
         </div>
 
+        <div id="loopContinuationPane" class="loop-body" hidden>
+          <label for="loopSavedRun">Saved loop</label>
+          <select id="loopSavedRun" aria-describedby="loopContinuationStatus" disabled></select>
+          <div id="loopContinuationStatus" class="dialog-message" role="status"></div>
+        </div>
         <div class="loop-footer">
           <div id="loopLiveSummary" class="loop-summary-bar" aria-live="polite"></div>
           <div id="loopConfigStatus" class="dialog-message" role="status"></div>
           <div class="loop-footer-actions">
+            <label id="loopStartChoice" data-tip="Uncheck to continue a saved Loop in this chat. The next message skips its starting files. Rollover can still use them.">
+              <input id="loopStartFromBeginning" type="checkbox" checked> Start from the beginning
+            </label>
             <button id="loopDisarm" class="loop-disarm" data-run-setup type="button" hidden>Turn off Loop</button>
             <div class="dialog-actions">
               <button id="loopApplyScenarioPrompt" data-run-setup type="button" class="ghost" hidden>Load prompt</button>
@@ -4525,6 +4539,7 @@ import katex from './vendor/katex.mjs';
     updateInterruptButton();
     renderAttachments();
     const loop = loopUi.activeArmed();
+    const savedLoop = loop?.continuation;
     try {
       const selectedThreadId = $('threadId').value.trim();
       const threadLookup = selectedThreadId && !sessionExplicitlyEdited
@@ -4535,14 +4550,18 @@ import katex from './vendor/katex.mjs';
       }
 
       const sessionId = $('sessionId').value.trim();
-      const newSession = !importedHistoryActive && ($('newSession').checked || !sessionId);
+      if (savedLoop && sessionId !== savedLoop.sessionId) throw new Error('The destination chat changed. Reopen Loop to select a saved Loop.');
+      const newSession = !savedLoop && !importedHistoryActive && ($('newSession').checked || !sessionId);
       const sourceClientId = await pickPromptTab(newSession ? '' : sessionId, { sameConversation: Boolean(loop) });
       if (sourceClientId === null) return;
       await uploadSelectedFiles();
       const target = browserClients.find(client => client.id === sourceClientId);
       const switchingSession = newSession || (sessionId && sessionId !== clientSessionId(target));
       const requested = switchingSession && intelligenceTab?.clientId === sourceClientId ? intelligenceTab.requested : {};
-      const params = {
+      const params = savedLoop ? {
+        ...savedLoop, threadId: selectedThreadId, sessionId, sourceClientId, message: prompt,
+        attachments: uploadedFiles.map(file => file.id),
+      } : {
         message: prompt,
         model: requested.model,
         effort: requested.effort,
@@ -4566,7 +4585,7 @@ import katex from './vendor/katex.mjs';
       if (sourceClientId) params.sourceClientId = sourceClientId;
       if (cwd) params.cwd = cwd;
 
-      if ($('projectPackage').checked) {
+      if (!savedLoop && $('projectPackage').checked) {
         params.project = {
           mode: 'package',
           skills: $('projectSkills').value.split(',').map(s => s.trim()).filter(Boolean),
@@ -4581,9 +4600,7 @@ import katex from './vendor/katex.mjs';
         }
       }
 
-      if ($('captureDom').checked) params.metadata.captureDomTimeline = true;
-
-      if (loop) {
+      if (loop && !savedLoop) {
         params.rules = loop.rules;
         if (loop.scenarioId) params.scenarioId = loop.scenarioId;
         if (loop.workflowFiles) params.workflowAttachments = loop.workflowFiles.map(file => file.id);
@@ -4593,7 +4610,7 @@ import katex from './vendor/katex.mjs';
             workflowAttachments: params.workflowAttachments });
         }
       }
-      const method = loop ? 'loop/start' : 'turn/start';
+      const method = savedLoop ? 'loop/continue' : loop ? 'loop/start' : 'turn/start';
       const signature = JSON.stringify([method, params]);
       if (pendingSubmission?.signature !== signature) {
         pendingSubmission = { signature, key: crypto.randomUUID() };
@@ -6045,11 +6062,13 @@ import katex from './vendor/katex.mjs';
     const branchBusy = branchChangeBusy();
     const canSteer = active && !looping && currentTurn?.status === 'running' && currentTurn.activity?.submitted !== false;
     const pickerBusy = Boolean(intelligenceTab?.applying);
-    const armed = Boolean(loopUi.activeArmed());
+    const armed = loopUi.activeArmed();
     $('loopReady').hidden = !armed || active || looping;
     $('loopReadyDisarm').disabled = submittingTurn;
-    $('sendBtn').textContent = canSteer ? 'Steer' : armed ? 'Start Loop' : 'Send';
-    $('loopConfigBtn').setAttribute('aria-pressed', String(armed || looping));
+    $('loopReadyDescription').textContent = armed?.continuation
+      ? 'The next message continues the saved Loop.' : 'The next message will run as a Loop.';
+    $('sendBtn').textContent = canSteer ? 'Steer' : armed?.continuation ? 'Continue Loop' : armed ? 'Start Loop' : 'Send';
+    $('loopConfigBtn').setAttribute('aria-pressed', String(Boolean(armed || looping)));
     $('loopConfigBtn').disabled = !isOpen() || submittingTurn || (active && !looping);
     $('sendBtn').disabled = !isOpen() || submittingTurn || steeringTurn || looping || branchBusy || pickerBusy || (active && !canSteer);
     const settingsDisabled = !isOpen() || !intelligenceTab?.state || intelligenceTab.reading || pickerBusy || active || submittingTurn || looping || branchBusy;

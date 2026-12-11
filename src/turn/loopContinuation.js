@@ -1,0 +1,60 @@
+import { clientMatchesSession } from '../bridge/clientSelection.js';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
+
+const resumableStatuses = new Set(['failed', 'interrupted', 'stopped']);
+
+export function savedContinuation(loop) {
+  if (!resumableStatuses.has(loop?.status) || !loop.policy || !loop.params?.message || !loop.finishedAt) return null;
+  const completed = loop.history?.findLast(step => step.turnStatus === 'completed');
+  const iteration = Math.max(1, loop.iteration, (completed?.iteration || 0) + 1);
+  if ((loop.maxIterations > 0 && iteration > loop.maxIterations)
+    || (loop.deadlineAt && loop.deadlineAt <= loop.finishedAt)) return null;
+  return { completed, iteration };
+}
+
+export async function continuationDestination(turnManager, threadId, sessionId) {
+  const thread = threadId && await turnManager?.getThread(threadId);
+  if (!thread || thread.archived || !isConcreteChatSessionId(thread.sessionId) || (sessionId && sessionId !== thread.sessionId)) {
+    throw new Error('Choose a connected ChatGPT conversation to continue a saved Loop.');
+  }
+  return thread;
+}
+
+export async function listSavedContinuations(turnManager, runs, destination) {
+  const inDestination = loop => loop.currentThreadId === destination.id || loop.sessionId === destination.sessionId;
+  const candidates = [...runs].filter(savedContinuation)
+    .sort((a, b) => Number(inDestination(b)) - Number(inDestination(a)) || b.finishedAt - a.finishedAt);
+  return Promise.all(candidates.map(async loop => {
+    const source = await turnManager.getThread(loop.currentThreadId);
+    return { id: loop.id, title: source?.title || loop.scenario || loop.params.message.split('\n')[0].slice(0, 100),
+      status: loop.status, finishedAt: loop.finishedAt, inDestination: inDestination(loop) };
+  }));
+}
+
+export function continuationClient(bridge, sessionId, sourceClientId) {
+  const clients = bridge?.health().clients || [];
+  const client = clients.find(candidate => candidate.id === sourceClientId && candidate.ready
+    && candidate.compatible !== false && !candidate.quarantined && clientMatchesSession(candidate, sessionId));
+  if (!client) throw new Error('Open the destination conversation in a connected ChatGPT tab to continue.');
+  if (client.activeRequest?.requestId || client.releasePending || client.tabObservation?.generation?.state === 'active') {
+    throw new Error('Wait for ChatGPT to finish in the destination tab before continuing.');
+  }
+  return client.id;
+}
+
+export async function continuationDraft(turnManager, loop, completed, sessionId) {
+  const goal = loop.params.message;
+  const parts = ['Continue the original task from the remaining work. Use the context already available in this chat.',
+    `Original task:\n${goal}`];
+  if (completed?.turnId && loop.sessionId !== sessionId) {
+    const turn = await turnManager.getTurn(completed.turnId);
+    const output = turn?.output;
+    let answer = output?.answer || output?.response?.answer || output?.text;
+    if (!answer) {
+      const items = await turnManager.getItems({ turnId: completed.turnId });
+      answer = items.findLast(item => item.type === 'agent_message' && item.status === 'completed')?.content?.text;
+    }
+    if (typeof answer === 'string' && answer.trim()) parts.push(`Last saved response (excerpt):\n${answer.trim().slice(-6000)}`);
+  }
+  return parts.join('\n\n');
+}

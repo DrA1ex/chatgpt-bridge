@@ -688,6 +688,72 @@ test('the original rollover opener and its files survive scenario edits after ru
   await until(() => published?.status === 'completed');
 });
 
+test('a saved Loop continues in a connected chat without uploading its starting files until rollover', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const store = new PromptLoopStore(root);
+  const manager = new Manager();
+  const files = new LoopFiles({ fileStore });
+  const starting = await fileStore.putUpload({ name: 'starting.txt', content: 'Starting material' });
+  const checkpoint = await fileStore.putUpload({ name: 'checkpoint.zip', content: 'Checkpoint material' });
+  const [checkpointFile] = await files.capture([checkpoint.id]);
+  const settings = { contextLimitAction: 'rollover', checkpoint: { enabled: true },
+    rollover: { checkpoint: 'required', max: 1 } };
+  const first = new PromptLoopController({ turnManager: manager, store, files, continuationDelayMs: 1, checkIntervalMs: 5 });
+  const { loop } = await first.start({ threadId: 'target', sourceClientId: 'source', rules: settings,
+    message: 'Continue the original plan.', attachments: [starting.id] });
+  for (const answer of ['First result', 'Second result']) {
+    const count = manager.sends.length;
+    manager.finish({ status: 'completed', output: { answer } });
+    await until(() => manager.sends.length > count);
+  }
+  manager.finish({ status: 'interrupted' });
+  const saved = await until(() => first.get('target').status === 'stopped' && first.get('target'));
+  Object.assign(manager.threads.get('target'), { title: 'Archived source', archived: true });
+  const destination = { id: 'destination', sessionId: 'connected-chat', metadata: { importedChat: true } };
+  manager.threads.set(destination.id, destination);
+  const client = { id: 'destination-tab', ready: true, session: { id: destination.sessionId } };
+  const controller = new PromptLoopController({ turnManager: manager, store, files, checkIntervalMs: 5,
+    bridge: { health: () => ({ clients: [client] }) },
+    checkpoints: { select: async () => ({ state: 'matched', file: checkpointFile }) },
+    rollover: { open: async () => ({ sourceClientId: 'replacement-tab', browserTabId: 31 }) } });
+
+  assert.deepEqual((await controller.listContinuations({ threadId: destination.id })).loops, [{
+    id: loop.id, title: 'Archived source', status: 'stopped', finishedAt: saved.finishedAt, inDestination: false,
+  }]);
+  const address = { threadId: destination.id, loopId: loop.id, finishedAt: saved.finishedAt };
+  const { message, sessionId } = await controller.previewContinuation(address);
+  assert.match(message, /Continue the original plan\./);
+  assert.match(message, /Second result/);
+  const params = { ...address, sessionId, sourceClientId: client.id, message, idempotencyKey: 'continuation' };
+  await assert.rejects(() => controller.continueSaved({ ...params, finishedAt: 0 }), /saved Loop changed/);
+  await assert.rejects(() => controller.continueSaved({ ...params, sourceClientId: 'source' }), /destination conversation/);
+  client.activeRequest = { requestId: 'someone-else' };
+  await assert.rejects(() => controller.continueSaved(params), /finish in the destination tab/);
+  delete client.activeRequest;
+  const [resumed, replay] = await Promise.all([controller.continueSaved(params), controller.continueSaved(params)]);
+  assert.equal(manager.sends.length, 4);
+  assert.equal(resumed.loop.id, loop.id);
+  assert.equal(replay.turn.id, resumed.turn.id);
+  assert.equal(resumed.loop.iteration, 3);
+  assert.equal(resumed.loop.completedTurns, 2);
+  assert.equal(resumed.loop.currentThreadId, destination.id);
+  assert.deepEqual(resumed.loop.policy, saved.policy);
+  assert.deepEqual(manager.sends[3].input.attachments, []);
+  assert.equal(manager.sends[3].input.project, null);
+  assert.deepEqual(manager.sends[3].options.loopBinding, { sourceClientId: client.id, sessionId });
+  assert.notEqual(manager.sends[3].input.id, manager.sends[2].input.id);
+  assert.deepEqual((await store.loadRuns())[0].attachments.map(file => file.id), [starting.id]);
+
+  manager.finish({ status: 'failed', error: { ...limit.error,
+    extra: { conversationLimit: { sessionId, sourceClientId: client.id } },
+  } });
+  await until(() => manager.sends.length === 5);
+  const { input } = manager.sends[4];
+  assert.deepEqual(input.attachments, [starting.id, checkpoint.id]);
+  assert.equal(input.metadata.promptLoopTask, 'Continue the original plan.');
+  await controller.stop(input.threadId);
+});
+
 test('a proved length alert on the replacement opener retains its chat and respects the rollover ceiling', async () => {
   const manager = new Manager();
   let opens = 0;

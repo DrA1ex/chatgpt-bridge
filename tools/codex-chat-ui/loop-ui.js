@@ -1,6 +1,7 @@
 import { browserRateNoticeText } from './ui-core.js';
 import { setupNumberMode } from './number-mode.js';
 import { setupAttachmentLibrary } from './attachment-library.js';
+import { setupLoopContinuation } from './loop-continuation-ui.js';
 import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies,
   continuationChatTitle, describeLoopEdit, loopPauseAction, setupLoopRunEdit } from './loop-policy.js';
 
@@ -153,6 +154,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   const perChatLimit = setupNumberMode($('loopMaxTurnsPerChat'), onLimitChange);
   const rolloverLimit = setupNumberMode($('loopRolloverMax'), onLimitChange);
   const runEditor = setupLoopRunEdit({ $, rpc, getContext, selectStepTab, readLimits: readDraftPolicy });
+  const savedRun = setupLoopContinuation({ $, rpc, getContext });
   const openLibrary = setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uploadAttachment,
     onAttachmentsChanged: renderAttachments, formatBytes });
 
@@ -622,6 +624,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const armedRules = selected?.scenarioId === id ? selected.rules : null;
     const restoring = Boolean(id && !armedRules);
     selectStepTab('basics');
+    savedRun.reset();
     renderView(loop?.status === 'running' ? 'history' : (initialView || 'config'));
     dialog.showModal();
     setMessage('loopHistoryStatus', '');
@@ -693,6 +696,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const isConfig = view === 'config', isManage = view === 'manage', isRunning = current?.status === 'running';
     const editing = view === 'edit';
     runEditor.setMode(editing);
+    savedRun.render(isConfig);
     $('loopConfigPane').hidden = !isConfig && !editing;
     $('loopManagePane').hidden = !isManage;
     $('loopHistoryPane').hidden = view !== 'history';
@@ -909,12 +913,12 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     node.addEventListener('mouseenter', e => scheduleTooltip(node.dataset.tip, e.clientX, e.clientY));
     node.addEventListener('mousemove', e => placeTooltip(e.clientX, e.clientY));
     node.addEventListener('mouseleave', hideTooltip);
-    node.addEventListener('focus', () => {
-      if (!node.matches?.(':focus-visible')) return;
+    node.addEventListener('focusin', event => {
+      if (!event.target.matches?.(':focus-visible')) return;
       const r = node.getBoundingClientRect();
       scheduleTooltip(node.dataset.tip, r.left + 8, r.bottom - 4);
     });
-    node.addEventListener('blur', hideTooltip);
+    node.addEventListener('focusout', hideTooltip);
   }
   $('loopToggleSaveDrawer').addEventListener('click', () => { renderView('manage'); $('loopScenarioName').focus(); });
   $('loopScenarioName').addEventListener('input', syncManageControls);
@@ -1027,6 +1031,19 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       });
       return;
     }
+    if (savedRun.isSelected()) {
+      void perform(async stillOpen => {
+        const { message, selection } = await savedRun.prepare();
+        if (!stillOpen() || getContext().threadId !== selection.threadId) return;
+        const existing = activeArmed()?.continuation;
+        const draft = getContext().message.trim();
+        arm(selection);
+        dialog.close();
+        if (existing?.loopId === selection.continuation.loopId && draft) return;
+        setPrompt?.(draft && !existing ? `${message}\n\nAdditional instructions:\n${draft}` : message);
+      });
+      return;
+    }
     const rules = readPolicy();
     if (!rules) return;
     const dependencyError = validateLoopDependencies(rules);
@@ -1042,7 +1059,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     rememberWorkflow(undefined, scenarioId);
     dialog.close();
   });
-  dialog.addEventListener('close', () => { scope++; hideTooltip(); });
+  dialog.addEventListener('close', () => { scope++; savedRun.reset(); hideTooltip(); });
   $('loopConfigTab').addEventListener('click', () => renderView('config'));
   $('loopHistoryTab').addEventListener('click', () => renderView('history'));
   $('loopEditRun').addEventListener('click', () => {

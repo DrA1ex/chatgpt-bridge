@@ -213,6 +213,10 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/delete': return this.#threadArchive(params, true);
       case 'turn/start': return this.#turnStart(params);
       case 'loop/start': return this.#loopStart(params);
+      case 'loop/continue': return this.#turnStarts.runExclusive(() => {
+        if (this.existingChats.isBranchChanging(params.threadId)) throw new Error('Wait for ChatGPT to finish changing the conversation');
+        return this.promptLoops.continueSaved(params);
+      });
       case 'loop/recover': return this.#turnStarts.runExclusive(() => {
         if (this.existingChats.isBranchChanging(params.threadId)) throw new Error('Wait for ChatGPT to finish changing the conversation');
         return this.promptLoops.recover(params);
