@@ -31,7 +31,7 @@
     }
 
     button, input, textarea, select { font: inherit; }
-    button { cursor: pointer; }
+    button { cursor:pointer; -webkit-user-select:none; user-select:none; }
     button:disabled { cursor: default; opacity: .5; }
     .icon-close { display:inline-grid; place-items:center; flex:none; }
     .icon-close::before, .icon-close::after {
@@ -611,10 +611,13 @@
     .chat-sidebar .primary:hover:not(:disabled), .composer .primary:hover:not(:disabled) { background:#acf0df; }
     .sidebar-top { display:grid; grid-template-columns:minmax(0,1fr) 36px; gap:7px; margin-bottom:12px; }
     .sidebar-top button { min-width:0; min-height:36px; padding:7px 10px; font-size:13px; white-space:nowrap; }
-    #newThreadBtn { grid-column:1; grid-row:1; }
-    #reloadThreadsBtn { grid-column:2; grid-row:1; padding:0; font-size:18px; }
-    #attachThreadBtn { grid-column:1 / -1; grid-row:2; text-align:center; }
-    #attachThreadBtn:hover:not(:disabled) { background:var(--panel); }
+    #newThreadBtn { display:flex; align-items:center; justify-content:center; gap:7px; }
+    .chat-list-actions-toggle { display:grid; place-items:center; color:var(--muted); }
+    :is(.thread-actions-toggle,.chat-list-actions-toggle)::before {
+      content:''; width:3px; height:3px; border-radius:50%; background:currentColor;
+      box-shadow:-5px 0 currentColor, 5px 0 currentColor;
+    }
+    .chat-list-actions-toggle[aria-expanded=true] { background:var(--input); color:var(--text); }
     .sidebar-toggle { display:none; }
     .sidebar-toggle::before {
       content:''; width:12px; height:1.5px; border-radius:1px; background:currentColor;
@@ -1331,22 +1334,18 @@
       width:30px; min-height:28px; padding:0; border:0; background:transparent;
       display:grid; place-items:center; color:var(--muted); opacity:0; pointer-events:none;
     }
-    .thread-actions-toggle::before {
-      content:''; width:3px; height:3px; border-radius:50%; background:currentColor;
-      box-shadow:-5px 0 currentColor, 5px 0 currentColor;
-    }
     .thread-entry:is(:hover,:focus-within) .thread-actions-toggle,
     .thread-entry .thread-actions-toggle[aria-expanded=true] { opacity:1; pointer-events:auto; }
     .thread-entry .thread-actions-toggle:is(:hover,[aria-expanded=true]) { background:rgba(255,255,255,.08); color:var(--text); }
     @media (hover:none) { .thread-entry .thread-actions-toggle { opacity:1; pointer-events:auto; } }
-    :is(#threadActions,#loopStatusActions) {
+    :is(#threadActions,#loopStatusActions,#chatListActions) {
       position:fixed; inset:auto; margin:0; padding:4px; min-width:174px;
       color:var(--text); background:var(--panel); border:1px solid var(--border);
       border-radius:10px; box-shadow:0 10px 24px rgba(0,0,0,.4);
     }
-    :is(#threadActions,#loopStatusActions):popover-open { display:grid; gap:2px; }
-    :is(#threadActions,#loopStatusActions) button { background:transparent; border-color:transparent; padding:7px 10px; text-align:start; }
-    :is(#threadActions,#loopStatusActions) button:is(:hover,:focus-visible) { background:var(--input); outline-offset:-2px; }
+    :is(#threadActions,#loopStatusActions,#chatListActions):popover-open { display:grid; gap:2px; }
+    :is(#threadActions,#loopStatusActions,#chatListActions) button { background:transparent; border-color:transparent; padding:7px 10px; text-align:start; }
+    :is(#threadActions,#loopStatusActions,#chatListActions) button:is(:hover,:focus-visible) { background:var(--input); outline-offset:-2px; }
     #deleteThreadAction { color:#ff7b72; }
     #renameThreadInput { display:block; width:100%; margin-top:5px; }
     .sidebar-bottom {
@@ -1535,9 +1534,8 @@
   <div class="chat-shell">
     <aside class="chat-sidebar" id="chatSidebar" aria-label="Chats">
       <div class="sidebar-top">
-        <button id="newThreadBtn" class="primary" disabled>New chat</button>
-        <button id="attachThreadBtn" class="ghost" disabled>Connect chat</button>
-        <button id="reloadThreadsBtn" class="ghost icon-refresh" disabled aria-label="Reload chats" title="Reload chats">↻</button>
+        <button id="newThreadBtn" type="button" class="primary" disabled><span aria-hidden="true">+</span> New chat</button>
+        <button id="chatListActionsToggle" type="button" class="ghost chat-list-actions-toggle" aria-label="More chat actions" title="More chat actions" aria-expanded="false" aria-controls="chatListActions" disabled></button>
       </div>
       <div id="threadList" class="thread-list"><div class="empty">Connecting…</div></div>
  
@@ -1677,6 +1675,10 @@
 </div>
 <div id="browserClientHint" class="hint" style="display:none"></div>
 <div id="toast" class="toast" role="status"></div>
+<div id="chatListActions" popover="auto" role="group" aria-label="More chat actions">
+  <button id="attachThreadBtn" type="button" disabled>Connect existing chat…</button>
+  <button id="reloadThreadsBtn" type="button" disabled>Refresh chat list</button>
+</div>
 <div id="threadActions" popover="auto" role="group" aria-label="Chat actions">
   <button id="renameThreadAction" type="button">Rename</button>
   <button id="copyThreadLinkAction" type="button" hidden>Copy ChatGPT link</button>
@@ -2960,6 +2962,8 @@ import katex from './vendor/katex.mjs';
     $('disconnectBtn').disabled = !connected;
     $('refreshTurnBtn').disabled = !connected || !currentTurnId;
     $('newThreadBtn').disabled = !connected;
+    $('chatListActionsToggle').disabled = !connected;
+    if (!connected && $('chatListActions').matches(':popover-open')) $('chatListActions').hidePopover();
     $('attachThreadBtn').disabled = !connected;
     $('reloadThreadsBtn').disabled = !connected;
     $('rpcSendBtn').disabled = !connected;
@@ -6270,7 +6274,19 @@ import katex from './vendor/katex.mjs';
   $('refreshTurnBtn').addEventListener('click', () => refreshCurrentTurn());
   $('clearTurnBtn').addEventListener('click', () => clearTurnView(false));
   $('newThreadBtn').addEventListener('click', () => createThread().catch(err => toast(err.message, true)));
-  $('attachThreadBtn').addEventListener('click', () => openExistingChatDialog().catch(err => toast(err.message, true)));
+  const chatListActions = $('chatListActions');
+  const chatListActionsToggle = $('chatListActionsToggle');
+  chatListActionsToggle.addEventListener('click', () => {
+    if (chatListActions.matches(':popover-open')) chatListActions.hidePopover();
+    else openActionPopover(chatListActions, chatListActionsToggle);
+  });
+  chatListActions.addEventListener('toggle', () => {
+    chatListActionsToggle.setAttribute('aria-expanded', String(chatListActions.matches(':popover-open')));
+  });
+  $('attachThreadBtn').addEventListener('click', () => {
+    chatListActions.hidePopover();
+    openExistingChatDialog().catch(err => toast(err.message, true));
+  });
   $('confirmAttachBtn').addEventListener('click', () => attachExistingChat().catch(err => toast(err.message, true)));
   $('cancelAttachBtn').addEventListener('click', () => $('attachThreadDialog').close());
   $('cancelEditMessageBtn').addEventListener('click', () => $('editMessageDialog').close());
@@ -6299,7 +6315,7 @@ import katex from './vendor/katex.mjs';
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || !$('chatSidebar').classList.contains('open')
-      || document.querySelector('dialog[open]')) return;
+      || document.querySelector('dialog[open], :popover-open')) return;
     closeSidebar();
     $('sidebarToggle').focus();
   });
@@ -6307,7 +6323,10 @@ import katex from './vendor/katex.mjs';
     const open = $('chatSidebar').classList.toggle('open');
     $('sidebarToggle').setAttribute('aria-expanded', String(open));
   });
-  $('reloadThreadsBtn').addEventListener('click', () => loadThreads().catch(err => toast(err.message, true)));
+  $('reloadThreadsBtn').addEventListener('click', () => {
+    chatListActions.hidePopover();
+    loadThreads().catch(err => toast(err.message, true));
+  });
   $('rpcSendBtn').addEventListener('click', sendRawRpc);
 
   $('projectPackage').addEventListener('change', () => {
