@@ -171,12 +171,15 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/create': return { thread: await this.turnManager.createThread(params) };
       case 'thread/existing/list': return this.existingChats.list(params);
       case 'thread/attach': return this.existingChats.attach(params);
-      case 'thread/history/refresh':
+      case 'thread/history/refresh': {
         if (this.promptLoops.get(params.threadId)?.status === 'running') {
           const thread = await this.turnManager.getThread(params.threadId);
           return { thread, reused: true, refreshed: false };
         }
-        return this.existingChats.refresh(params);
+        const result = await this.existingChats.refresh(params);
+        if (!params.includeItems || (!result.refreshed && !result.liveChanged)) return result;
+        return { ...result, ...await this.#threadGet({ threadId: params.threadId, view: 'chat', includeItems: true }) };
+      }
       case 'thread/history/dismiss': return this.#resolveUnsent(params, false);
       case 'thread/history/retry': return this.#resolveUnsent(params, true);
       case 'thread/history/regenerate': return this.#turnStarts.runExclusive(async () => {

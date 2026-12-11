@@ -678,11 +678,13 @@ test('canonical refresh replaces obsolete six-message DOM import, retains local 
     { id: 'external-a', role: 'assistant', text: 'External final answer' });
   let record = false;
   let live = false;
+  let historyReads = 0;
   const bridge = {
     ...fakeBridge(),
     health: () => ({ clients: [{ id: 'tab', session: { id: 'session_test' } }] }),
     async listSessions() { return [{ id: 'session_test', title: 'Existing chat' }]; },
     async readConversationHistory() {
+      historyReads++;
       if (!record) return { status: 'available', source: 'visible-dom', partial: true, messages: old };
       return { status: 'available', source: 'conversation-record', partial: live, messages: live ? canonical.slice(0, -1) : canonical,
         ...(live ? { live: { generating: true, messages: [
@@ -701,13 +703,19 @@ test('canonical refresh replaces obsolete six-message DOM import, retains local 
   const original = await manager.getItems({ turnId: started.result.turn.id });
   record = true;
   live = true;
-  assert.ok((await call('thread/history/refresh', { threadId, background: true })).result?.refreshed);
-  const during = (await call('thread/get', { threadId, includeItems: true })).result;
+  const during = (await call('thread/history/refresh', { threadId, background: true, includeItems: true })).result;
+  assert.equal(during.refreshed, true);
+  assert.equal(historyReads, 2);
   assert.equal(during.historyLive.generating, true);
   assert.equal(during.items.find(item => item.content?.text === 'Interim answer')?.status, 'in_progress');
+  const unchanged = (await call('thread/history/refresh', { threadId, background: true, includeItems: true })).result;
+  assert.equal(unchanged.refreshed, false);
+  assert.equal(unchanged.items, undefined);
+  assert.equal(historyReads, 3);
   live = false;
-  assert.ok((await call('thread/history/refresh', { threadId })).result?.refreshed);
-  const after = (await call('thread/get', { threadId, includeItems: true })).result;
+  const after = (await call('thread/history/refresh', { threadId, includeItems: true })).result;
+  assert.equal(after.refreshed, true);
+  assert.equal(historyReads, 4);
   const messages = after.items.filter(item => ['user_message', 'agent_message'].includes(item.type));
   assert.equal(messages.length, 49);
   assert.deepEqual(messages.map(item => item.content.text), canonical.map(message => message.text));
@@ -808,7 +816,7 @@ test('regeneration streams the same prompt from the exact tab before fetching th
     ['completed', user.text], ['in_progress', 'First words'],
   ]);
   client.tabObservation.generation = { state: 'stopped' };
-  t.mock.timers.tick(30_000);
+  t.mock.timers.tick(60_000);
   assert.equal(connector.isBranchChanging(thread.id), true);
   await connector.refresh({ threadId: thread.id, background: true });
   const final = await connector.historyView(thread, []);

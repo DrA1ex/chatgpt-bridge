@@ -182,6 +182,8 @@ export class ExistingChatConnector {
   async refresh({ threadId, sourceClientId, background = false } = {}) {
     const thread = await this.metadataStore.getThread(threadId);
     if (!thread?.metadata?.importedChat || thread.archived) throw new Error('Choose an attached ChatGPT chat');
+    const previousLive = this.#live.get(threadId);
+    const wasChanging = this.#branchChanges.has(threadId);
     const pending = this.isBranchChanging(threadId) ? this.#branchChanges.get(threadId) : null;
     // The existing tab observer supplies the streaming reply. Read the
     // conversation record only after ChatGPT has stopped generating.
@@ -189,10 +191,12 @@ export class ExistingChatConnector {
     const manualEditCheck = pending?.kind === 'edit' && !pending.replacementUserMessageId && !background;
     if (pending && !manualEditCheck && (!observed || observed.generation?.state === 'active'
       || !observed.turn?.messageId || observed.turn.messageId === pending.assistantMessageId)) {
-      return { thread: publicThread(thread), reused: true, refreshed: false };
+      return { thread: publicThread(thread), reused: true, refreshed: false, liveChanged: true };
     }
     const source = pending?.sourceClientId || sourceClientId;
-    return await this.attach({ sourceClientId: source, sessionId: thread.sessionId, refreshHistory: true, threadId, background });
+    const result = await this.attach({ sourceClientId: source, sessionId: thread.sessionId, refreshHistory: true, threadId, background });
+    if (wasChanging || previousLive !== this.#live.get(threadId)) return { ...result, liveChanged: true };
+    return result;
   }
 
   isBranchChanging(threadId) {
@@ -202,8 +206,8 @@ export class ExistingChatConnector {
     if (observed?.generation?.state === 'active') {
       pending.lastObservedAt = Math.max(pending.lastObservedAt, observed.observedAt);
     }
-    // Keep an observed branch eligible across the UI's 30-second history refresh interval.
-    if (Date.now() - pending.lastObservedAt <= 60_000) return true;
+    // Keep the branch eligible across the UI's one-minute history refresh interval.
+    if (Date.now() - pending.lastObservedAt <= 120_000) return true;
     this.#branchChanges.delete(threadId);
     return false;
   }
@@ -414,8 +418,11 @@ export class ExistingChatConnector {
       else if (history.sourceGenerating) regenerating.lastObservedAt = Date.now();
     }
     if (history.live?.generating) {
+      const messages = history.live.messages || [];
+      const previous = this.#live.get(threadId);
+      if (previous && JSON.stringify(previous.messages) === JSON.stringify(messages)) return;
       this.#live.set(threadId, {
-        generating: true, messages: history.live.messages || [], observedAt: Date.now(),
+        generating: true, messages, observedAt: Date.now(),
       });
       while (this.#live.size > 64) this.#live.delete(this.#live.keys().next().value);
     } else {

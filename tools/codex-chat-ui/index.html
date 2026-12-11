@@ -3920,6 +3920,10 @@ import katex from './vendor/katex.mjs';
       includeItems: true
     });
     if (threadId !== currentThreadId || generation !== threadLoadGeneration) return;
+    applyThreadHistory(info);
+  }
+
+  function applyThreadHistory(info) {
     if (!sessionExplicitlyEdited && info?.thread?.sessionId) $('sessionId').value = info.thread.sessionId;
     threadTurns = Array.isArray(info?.turns) ? info.turns : threadTurns;
     const updatedTurn = threadTurns.find(turn => turn.id === currentTurnId);
@@ -4370,7 +4374,7 @@ import katex from './vendor/katex.mjs';
       if (!background) toast(historyRateLimitMessage(limited), true);
       return;
     }
-    if (background && (document.visibilityState !== 'visible' || Date.now() - historyRefreshAt < 30_000)) return;
+    if (background && (document.visibilityState !== 'visible' || Date.now() - historyRefreshAt < 60_000)) return;
     const sourceClientId = background ? branchChangeSource() : $('browserClientSelect').value;
     if (background && !sourceClientId) return;
     const generation = threadLoadGeneration;
@@ -4379,12 +4383,13 @@ import katex from './vendor/katex.mjs';
     button.disabled = true;
     try {
       const result = await rpc('thread/history/refresh', {
-        threadId, sourceClientId: sourceClientId || undefined, background
+        threadId, sourceClientId: sourceClientId || undefined, background, includeItems: true,
       });
       rememberHistoryRateLimit(result.rateLimit);
       renderHistoryRateLimit();
       if (currentThreadId === threadId && generation === threadLoadGeneration && result.thread?.id === threadId) {
-        await syncThreadHistory();
+        if (Array.isArray(result.items)) applyThreadHistory(result);
+        else if (result.refreshed) await syncThreadHistory();
         if (!background && result.rateLimit) toast(historyRateLimitMessage(result.rateLimit), true);
       }
     } catch (err) {
