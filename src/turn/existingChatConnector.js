@@ -14,6 +14,18 @@ const rateLimitError = (limit, sourceClientId) => Object.assign(new Error('ChatG
   code: 'CHATGPT_RATE_LIMIT', extra: { rateLimit: { ...limit, sourceClientId } },
 });
 
+function observedSavedHistory(thread, observation) {
+  const { importedHistory, importedMessages } = thread.metadata;
+  const last = importedMessages?.at(-1);
+  const messageId = nativeId(observation?.turn?.messageId);
+  return importedHistory?.source === 'conversation-record' && !importedHistory.partial
+    && observation?.conversationId === thread.sessionId && observation.document?.state === 'ready'
+    && observation.generation?.state === 'stopped' && observation.output?.state === 'final'
+    && observation.blocker?.state === 'none' && observation.turn.index >= 0
+    && observation.turn.index === observation.turn.count - 1
+    && last?.role === 'assistant' && messageId !== '' && messageId === last.id;
+}
+
 export function importedHistoryItems(thread) {
   if (!thread?.metadata?.importedChat || !Array.isArray(thread.metadata.importedMessages)) return [];
   // Imported messages have no local execution time. Preserve source order
@@ -445,16 +457,19 @@ export class ExistingChatConnector {
       if (threadId && (!existing || existing.sessionId !== sessionId || existing.archived)) {
         throw new Error('Attached conversation changed');
       }
-      if (existing && refreshHistory) {
-        const [latest] = await this.metadataStore.listTurns({ threadId: existing.id, limit: 1 });
-        if (['queued', 'running'].includes(latest?.status) && this.turnManager?.isTurnActive?.(latest.id) !== false) {
-          return { thread: publicThread(existing), reused: true, refreshed: false };
-        }
+      const [latest] = existing && refreshHistory ? await this.metadataStore.listTurns({ threadId: existing.id, limit: 1 }) : [];
+      const unfinished = ['queued', 'running'].includes(latest?.status);
+      if (unfinished && this.turnManager?.isTurnActive?.(latest.id) !== false) {
+        return { thread: publicThread(existing), reused: true, refreshed: false };
       }
       const client = this.#source(sourceClientId, sessionId, { currentSessionOnly: background });
       if (background && (!existing?.metadata?.importedChat || existing.archived || !client
         || client.activeRequest?.requestId || client.releasePending)) {
         return { thread: existing && publicThread(existing), reused: Boolean(existing), refreshed: false };
+      }
+      if (background && !unfinished && !this.#live.has(existing.id) && !this.#branchChanges.has(existing.id)
+        && observedSavedHistory(existing, client.tabObservation)) {
+        return { thread: publicThread(existing), reused: true, refreshed: false };
       }
       const clientId = client.id;
       const chat = existing && refreshHistory ? { title: existing.title } : exactUrl ? null

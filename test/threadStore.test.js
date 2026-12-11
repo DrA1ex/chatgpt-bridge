@@ -956,6 +956,55 @@ test('background history refresh requires an exact idle conversation tab', async
   assert.equal(reads, 1);
 });
 
+test('background refresh skips a saved final chat until the observed branch changes', async () => {
+  const { ExistingChatConnector } = await import('../src/turn/existingChatConnector.js');
+  const first = 'f53a2a3a-6bfb-435a-831d-a64210d61121';
+  const next = 'af38aadf-4ba3-4310-b0bc-60931f3efec5';
+  const observation = {
+    conversationId: 'session', document: { state: 'ready' }, generation: { state: 'stopped' },
+    blocker: { state: 'none' }, output: { state: 'final' },
+    turn: { messageId: first, index: 1, count: 2 },
+  };
+  const replies = new Map([
+    [first, { id: first, role: 'assistant', text: 'Original answer' }],
+    [next, { id: next, role: 'assistant', text: 'Regenerated answer' }],
+  ]);
+  const thread = { id: 'thread', sessionId: 'session', metadata: { importedChat: true,
+    importedHistory: { source: 'conversation-record', partial: false }, importedMessages: [replies.get(first)] } };
+  const client = { id: 'tab', ready: true, session: { id: 'session' }, tabObservation: observation };
+  let reads = 0;
+  const connector = new ExistingChatConnector({
+    bridge: {
+      health: () => ({ clients: [client] }),
+      async readConversationHistory() {
+        reads++;
+        return { status: 'available', source: 'conversation-record', messages: [replies.get(observation.turn.messageId)] };
+      },
+    },
+    metadataStore: {
+      async getThread() { return thread; },
+      async listTurns() { return []; },
+      async updateThread(_id, patch) { return Object.assign(thread, patch); },
+    },
+  });
+  const refresh = (background = true) => connector.refresh({ threadId: thread.id, background });
+  await Promise.all([refresh(), refresh(), refresh()]);
+  assert.equal(reads, 0);
+
+  observation.turn.messageId = next;
+  const [changed, duplicate] = await Promise.all([refresh(), refresh()]);
+  assert.equal(changed.refreshed, true);
+  assert.equal(duplicate.refreshed, false);
+  assert.equal(reads, 1);
+  assert.equal(thread.metadata.importedMessages.at(-1).id, next);
+
+  await refresh(false);
+  assert.equal(reads, 2, 'manual refresh reads the canonical record');
+  observation.turn.count++;
+  await refresh();
+  assert.equal(reads, 3, 'a visible turn after the saved assistant may change the history');
+});
+
 test('refresh repairs an abandoned running turn in place using its confirmed answer on the same conversation', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-abandoned-history-'));
   const metadataStore = new MetadataStore(dir);
