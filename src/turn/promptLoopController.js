@@ -4,7 +4,7 @@ import { log } from '../logger.js';
 import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
-import { planLoopRolloverAttachments } from './loopRollover.js';
+import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
 import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
 import { continuationClient, continuationDestination, continuationDraft, listSavedContinuations, savedContinuation } from './loopContinuation.js';
 
@@ -288,20 +288,27 @@ export class PromptLoopController {
     const scenario = await this.#scenario(params);
     const policy = normalizeLoopRules(params.rules ?? scenario?.rules, params.maxIterations);
     const { workflow, all: attachments } = await this.#attachments(params, scenario, { retain: false });
-    const carryInitial = policy.rollover.openerMode === 'original' && policy.rollover.checkpoint === 'none';
-    const rolloverBase = !carryInitial && workflow.length ? workflow : attachments;
     const thread = params.threadId ? await this.turnManager.getThread(params.threadId) : null;
     const checkpoint = this.checkpoints && thread && policy.rollover.checkpoint !== 'none'
       ? await this.checkpoints.select(thread.id, policy.checkpoint, {
         preview: true, requireFresh: true, sourceClientId: params.sourceClientId || thread.metadata?.sourceClientId || '',
       }) : null;
-    const opener = renderRolloverOpener(policy, { prompt: String(params.message || '').trim(),
-      sessionId: thread?.sessionId || '', checkpointName: checkpoint?.state === 'matched' ? checkpoint.file.name : '' });
-    const plan = planLoopRolloverAttachments(rolloverBase, policy.rollover.checkpoint, checkpoint);
-    if (!plan.blockedReason && !opener.trim() && policy.rollover.openerMode === 'template') {
-      plan.blockedReason = 'The rollover opener is empty with these template values';
+    const plan = planLoopRollover(policy, { attachments, workflowAttachments: workflow,
+      prompt: String(params.message || '').trim(), sessionId: thread?.sessionId || '', checkpoint });
+    return { attachments, workflowAttachments: workflow, checkpoint, ...plan };
+  }
+
+  async prepareRollover({ threadId, loopId, finishedAt, sourceClientId }) {
+    await this.ready;
+    const loop = this.#loops.get(loopId);
+    if (!this.#forThread(threadId).includes(loop) || loop.status === 'running' || loop.finishedAt !== finishedAt) {
+      throw new Error('This saved Loop changed. Reopen Loop and select it again.');
     }
-    return { opener, attachments, workflowAttachments: workflow, checkpoint, ...plan };
+    const draft = await prepareLoopRollover(loop, sourceClientId, this);
+    if (this.#loops.get(loopId) !== loop || loop.status === 'running' || loop.finishedAt !== finishedAt) {
+      throw new Error('This saved Loop changed. Reopen Loop and select it again.');
+    }
+    return draft;
   }
 
   async #publish(loop) {
@@ -732,14 +739,10 @@ export class PromptLoopController {
     if (!this.rollover || !loop.sourceClientId) throw new Error('Rollover requires the exact source tab');
     const mode = loop.policy.rollover.checkpoint;
     const selected = mode === 'none' ? null : await this.#snapshot(loop, 'Rollover');
-    const carryInitial = loop.policy.rollover.openerMode === 'original' && loop.policy.rollover.checkpoint === 'none';
-    const rolloverBase = !carryInitial && loop.workflowAttachments?.length ? loop.workflowAttachments : loop.attachments;
-    const { effectiveAttachments, blockedReason } = planLoopRolloverAttachments(rolloverBase, mode, selected);
-    if (blockedReason) return this.#finish(loop, 'blocked', blockedReason);
-    const task = renderRolloverOpener(loop.policy, {
-      prompt: loop.params.message, sessionId: loop.sessionId, checkpointName: selected?.file?.name,
+    const { opener: task, effectiveAttachments, blockedReason } = planLoopRollover(loop.policy, {
+      ...loop, prompt: loop.params.message, checkpoint: selected,
     });
-    if (!task.trim()) return this.#finish(loop, 'blocked', 'The rollover opener is empty with these template values');
+    if (blockedReason) return this.#finish(loop, 'blocked', blockedReason);
     const attachments = [...new Set(effectiveAttachments.map(file => file.id))];
     if (this.files) await this.files.verify(attachments, loop.attachments, loop.checkpoints);
     signal.throwIfAborted();

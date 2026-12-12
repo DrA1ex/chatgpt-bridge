@@ -21,6 +21,7 @@ export function createPromptLoopRpc({ turnManager, fileStore, metadataStore, bri
     ['loop/history', ({ threadId }) => ({ loops: loops.list(threadId) })],
     ['loop/continuations', params => loops.listContinuations(params)],
     ['loop/continuation/preview', params => loops.previewContinuation(params)],
+    ['loop/rollover/prepare', params => loops.prepareRollover(params)],
     ['loop/preview', params => loops.preview(params)],
     ['loop/files/preflight', params => loops.preflightFiles(params)],
     ['loop/checkpoint/preview', async params => {

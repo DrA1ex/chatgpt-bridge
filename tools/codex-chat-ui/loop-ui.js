@@ -42,40 +42,6 @@ const SIGNAL_TEMPLATES = {
   rollover: { name: 'Continue in new chat', action: 'rollover', instruction: 'Emit this marker when the conversation is getting long and should continue in a fresh chat.' },
 };
 
-export function planResumeFiles(loop) {
-  const source = loop?.workflowAttachments?.length ? loop.workflowAttachments : (loop?.attachments || []);
-  const base = source.filter(file => file?.id);
-  const files = [...new Map(base.map(file => [file.id, file])).values()];
-  const latest = loop?.checkpoints?.at(-1);
-  if (!latest?.id) return { files, skippedCheckpoint: false };
-  if (files.some(file => file.id === latest.id)) return { files, skippedCheckpoint: false };
-  const sameName = files.filter(file => file.name && file.name === latest.name);
-  if (sameName.some(file => (latest.sha256 && file.sha256 && latest.sha256 !== file.sha256)
-    || (Number.isSafeInteger(latest.size) && Number.isSafeInteger(file.size) && latest.size !== file.size))) {
-    return { files, skippedCheckpoint: true };
-  }
-  if (!sameName.length) files.push(latest);
-  return { files, skippedCheckpoint: false };
-}
-
-export function buildResumeOpener(loop, checkpoint = loop?.checkpoints?.at(-1)) {
-  const originalPrompt = String(loop?.prompt || '').trim();
-  const policy = loop?.policy;
-  if (policy?.rollover?.openerMode === 'template' && policy.rollover.template) {
-    const values = {
-      originalPrompt,
-      previousSessionId: loop?.sessionId || loop?.chats?.at(-1)?.sessionId || '',
-      checkpointName: checkpoint?.name || '',
-    };
-    const rendered = policy.rollover.template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key) => (
-      Object.hasOwn(values, key) ? values[key] : match
-    )).trim();
-    if (rendered) return rendered;
-  }
-  if (originalPrompt) return originalPrompt;
-  return 'Continue the original task using the attached starting files and latest checkpoint.';
-}
-
 export function loopOwnsThread(loop, threadId) {
   return Boolean(threadId && loop && (loop.threadId === threadId || loop.currentThreadId === threadId
     || loop.chats?.some(chat => chat.threadId === threadId)));
@@ -714,24 +680,30 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     if (isManage) syncManageControls();
   }
 
+  let preparingRollover = false;
   async function resumeInNewChat(loop) {
-    if (!loop?.policy || !createNewChat) return;
+    if (!loop?.policy || !createNewChat || preparingRollover) return;
+    const { threadId, title, sourceClientId } = getContext();
+    preparingRollover = true;
     try {
       if (dialog.open) dialog.close();
-      if (!(await createNewChat({ title: continuationChatTitle(getContext().title, loop.prompt) }))) return;
-      const { files, skippedCheckpoint } = planResumeFiles(loop);
-      if (replaceAttachments) replaceAttachments(files);
-      else for (const file of files) addAttachment?.(file);
-      setPrompt?.(buildResumeOpener(loop));
-      arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy,
+      notify?.('Preparing the continuation using the Loop rollover rules…');
+      const { opener, attachments, checkpoint } = await rpc('loop/rollover/prepare', {
+        threadId, sourceClientId, loopId: loop.id, finishedAt: loop.finishedAt,
+      });
+      if (getContext().threadId !== threadId) return;
+      const destination = await createNewChat({ title: continuationChatTitle(title, loop.prompt) });
+      if (!destination || getContext().threadId !== destination.id) return;
+      replaceAttachments?.(attachments);
+      setPrompt?.(opener);
+      arm({ threadId: destination.id, scenarioId: '', rules: loop.policy,
         ...(loop.workflowAttachments?.length ? { workflowFiles: loop.workflowAttachments } : {}) });
-      const latest = loop.checkpoints?.at(-1);
-      notify?.(skippedCheckpoint
-        ? 'The checkpoint shares a name with a different starting file. Review the attachments before starting the Loop.'
-        : latest?.id ? 'Checkpoint attached. Review the prompt and press Start Loop.'
-          : 'Review the prompt, add any checkpoint you want to carry over, and press Start Loop.');
+      notify?.(checkpoint ? 'Checkpoint attached. Review the prompt and press Start Loop.'
+        : 'Review the prompt and press Start Loop.');
     } catch (error) {
       notify?.(error.message, true);
+    } finally {
+      preparingRollover = false;
     }
   }
 

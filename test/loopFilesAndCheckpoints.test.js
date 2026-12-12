@@ -1145,6 +1145,68 @@ test('the cached picker searches and reuses a verified attachment from a differe
   assert.equal((await files.list('target', '', '', { view: 'cached', query: 'brief' })).total, 1);
 });
 
+test('manual rollover prepares the saved opener and retains the matching file from the source history', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const manager = new Manager();
+  const files = new LoopFiles({ fileStore });
+  const workflow = await fileStore.putUpload({ name: 'workflow.md', content: 'Rules' });
+  const seed = await fileStore.putUpload({ name: 'seed.md', content: 'Initial context' });
+  const store = new PromptLoopStore(root);
+  const scenario = await store.saveScenario({
+    name: 'File handoff',
+    savedAttachments: await files.capture([workflow.id]),
+    rules: { maxIterations: 1, checkpoint: { enabled: true, selector: 'glob', filename: 'handoff-*.tar.xz' },
+      rollover: { checkpoint: 'required', openerMode: 'template', template: 'Continue {{originalPrompt}} from {{previousSessionId}} with {{checkpointName}}' } },
+  });
+  const name = 'handoff-02.tar.xz';
+  const registered = new Map();
+  let hasCheckpoint = true;
+  const bridge = {
+    health: () => ({ clients: [{ id: 'returned-source', ready: true, url: 'https://chatgpt.com/c/original' }] }),
+    registerObservedArtifacts(artifacts) { for (const artifact of artifacts) registered.set(artifact.id, artifact); },
+    async readConversationHistory(sessionId, options) {
+      assert.equal(sessionId, 'original');
+      assert.equal(options.sourceClientId, 'returned-source');
+      return { status: 'available', source: 'conversation-record', messages: [
+        { id: 'answer-1', role: 'assistant', historyFiles: hasCheckpoint ? [{ name, url: `sandbox:/mnt/data/${name}` }] : [] },
+        { id: 'answer-2', role: 'assistant', historyFiles: [{ name: 'other.csv', url: 'sandbox:/mnt/data/other.csv' }] },
+      ] };
+    },
+    async fetchArtifact(id, options) {
+      const artifact = registered.get(id);
+      assert.deepEqual(options.expectedArtifact.historySource, { sessionId: 'original', messageId: 'answer-1' });
+      options.validateDispatch('returned-source');
+      return fileStore.putArtifact({ artifactId: id, name: artifact.name, content: 'checkpoint bytes' });
+    },
+  };
+  const { loops, methods } = createPromptLoopRpc({ turnManager: manager, bridge, fileStore,
+    metadataStore: { rootDir: root, getThread: id => manager.getThread(id) },
+    existingChats: { historyView: async () => ({ items: [] }) } });
+  const { loop } = await loops.start({ threadId: 'target', sourceClientId: 'source', scenarioId: scenario.id,
+    message: 'the task', attachments: [seed.id] });
+  manager.finish({ status: 'completed', output: { answer: 'First step' } });
+  const saved = await until(() => {
+    const current = loops.get('target');
+    return current.status === 'limit' && current;
+  });
+  assert.deepEqual(saved.checkpoints, []);
+  const prepare = methods.get('loop/rollover/prepare');
+  const request = { threadId: 'target', loopId: loop.id, finishedAt: saved.finishedAt, sourceClientId: 'unrelated-tab' };
+  const draft = await prepare(request);
+  assert.equal(draft.opener, `Continue the task from original with ${name}`);
+  assert.deepEqual(draft.attachments.map(file => file.id), [workflow.id, draft.checkpoint.id]);
+  const retained = await fileStore.get(draft.checkpoint.id);
+  assert.equal(retained.kind, 'upload');
+  assert.equal(retained.sha256, draft.checkpoint.sha256);
+  assert.equal((await prepare(request)).checkpoint.id, retained.id);
+  assert.equal(manager.sends.length, 1);
+  assert.equal(manager.threads.size, 1);
+
+  await assert.rejects(prepare({ ...request, finishedAt: 0 }), /saved Loop changed/);
+  hasCheckpoint = false;
+  await assert.rejects(prepare(request), /No eligible checkpoint matched/);
+});
+
 test('multi-rollover checkpoint loop falls back to live conversation history and carries only workflow files plus checkpoint', async t => {
   const { root, fileStore } = await makeStore(t);
   const store = new PromptLoopStore(root);

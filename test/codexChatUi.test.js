@@ -31,11 +31,9 @@ import { FileStore } from '../src/fileStore.js';
 import { config } from '../src/config.js';
 import { LOOP_PRESETS, describeLoopPolicy, detectLoopPreset, isRolloverActive, validateLoopDependencies } from '../tools/codex-chat-ui/loop-policy.js';
 import {
-  buildResumeOpener,
   checkpointSummary,
   loopOwnsThread,
   loopSummary,
-  planResumeFiles,
 } from '../tools/codex-chat-ui/loop-ui.js';
 import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
 
@@ -940,35 +938,4 @@ test('completed turns per chat trigger rollover within Loop budgets', () => {
   assert.equal(evaluateLoopTurn({ ...state, rollovers: 1 }).rule, 'Rollover limit');
   assert.equal(evaluateLoopTurn({ ...state, iteration: 4 }).action, 'limit');
   assert.equal(evaluateLoopTurn({ ...state, answer: 'DONE' }).action, 'complete');
-});
-
-test('resume helpers preserve starting attachments, latest checkpoint, and opener template', () => {
-  const start = { id: 'f1', name: 'brief.pdf', size: 100, sha256: 'aaa' };
-  const cp = { id: 'f2', name: 'result.zip', size: 200, sha256: 'bbb' };
-  const conflict = { id: 'f3', name: 'brief.pdf', size: 999, sha256: 'ccc' };
-  assert.deepEqual(planResumeFiles({ attachments: [start], checkpoints: [cp] }), {
-    files: [start, cp],
-    skippedCheckpoint: false,
-  });
-  assert.deepEqual(planResumeFiles({ attachments: [start], checkpoints: [conflict] }), {
-    files: [start],
-    skippedCheckpoint: true,
-  });
-  assert.equal(buildResumeOpener({
-    prompt: 'Build the model',
-    sessionId: 'chat-1',
-    policy: { rollover: { openerMode: 'template', template: 'Resume {{previousSessionId}} with {{checkpointName}}: {{originalPrompt}}' } },
-    checkpoints: [cp],
-  }), 'Resume chat-1 with result.zip: Build the model');
-  assert.equal(buildResumeOpener({ prompt: 'Build the model', policy: LOOP_PRESETS.simple }), 'Build the model');
-  const wf = { id: 'wf1', name: 'workflow.md', size: 50, sha256: 'wf-sha' };
-  const seed = { id: 'seed1', name: 'initial-only.zip', size: 80, sha256: 'seed-sha' };
-  assert.deepEqual(planResumeFiles({ attachments: [wf, seed], workflowAttachments: [wf], checkpoints: [cp] }), {
-    files: [wf, cp],
-    skippedCheckpoint: false,
-  });
-  assert.deepEqual(planResumeFiles({ attachments: [wf, seed], workflowAttachments: [wf], checkpoints: [] }), {
-    files: [wf],
-    skippedCheckpoint: false,
-  });
 });
