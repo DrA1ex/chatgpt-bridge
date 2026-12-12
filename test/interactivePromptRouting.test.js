@@ -14,6 +14,34 @@ function createConsole(bridge, preferences = {}) {
   return runtime;
 }
 
+test('tab selection reuses a completed lifecycle snapshot and listing effort opens the picker once', async () => {
+  const calls = [];
+  const client = { id: 'tab', contentEpoch: 'first' };
+  const runtime = createConsole({
+    health: () => ({ clients: [client], activeClient: client }),
+    selectClient: () => client,
+    async identifyBrowserTab() {
+      await runtime.intelligenceSync.sync('browser tab connected or changed');
+    },
+    async listModels() {
+      calls.push('models');
+      return { intelligence: { selectedEffort: { id: 'high' } } };
+    },
+    async listEfforts() {
+      calls.push('efforts');
+      return { efforts: [{ id: 'high' }], current: { id: 'high' } };
+    },
+  });
+  await runtime.runCommand('/tab 1');
+  assert.equal(runtime.state.currentEffort, 'high');
+  assert.deepEqual(calls, ['models']);
+  await runtime.runCommand('/effort list');
+  assert.deepEqual(calls, ['models', 'efforts']);
+  client.contentEpoch = 'reloaded';
+  await runtime.intelligenceSync.sync('browser tab connected or changed');
+  assert.deepEqual(calls, ['models', 'efforts', 'models']);
+});
+
 test('plain text and /chat stream through the same request path with queued files', async () => {
   const requests = [];
   const runtime = createConsole({

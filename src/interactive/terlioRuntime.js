@@ -549,8 +549,10 @@ export class TerlioInteractiveRuntime {
         await this.queueStateSave();
       }, (line) => this.pushEventLine(line));
       this.pushEntry({ kind: 'command', title: normalized === message ? message : `${message}  →  ${normalized}`, body: output || 'OK' });
-      if (/^\/(?:model|effort|tab|session)(?:\s|$)/i.test(normalized)) {
-        await this.intelligenceSync.sync('interactive tab, session, model, or effort setting changed', { force: true });
+      if (/^\/tab\s+(?!list$|current$)/i.test(normalized)) {
+        await this.intelligenceSync.sync('interactive tab selected');
+      } else if (/^\/(?:model|effort|session)\s+(?!list$|current$)/i.test(normalized)) {
+        await this.intelligenceSync.sync('interactive session, model, or effort setting changed', { force: true });
       }
     } catch (err) {
       this.pushEntry({ kind: 'error', title: message, body: err.message });

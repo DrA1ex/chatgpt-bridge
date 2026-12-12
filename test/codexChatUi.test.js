@@ -8,6 +8,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
+  createTabPickerSync,
   artifactIdentity,
   artifactsFromItem,
   browserRateBudgetText,
@@ -37,6 +38,124 @@ import {
   planResumeFiles,
 } from '../tools/codex-chat-ui/loop-ui.js';
 import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
+
+function pickerFixture(onError = assert.fail) {
+  const calls = [];
+  const picker = createTabPickerSync({
+    read: id => new Promise((resolve, reject) => {
+      calls.push({ id, reject, finish: (effort = 'high') => resolve({
+        current: { id: 'm1' }, models: [{ id: 'm1' }],
+        intelligence: { selectedEffort: { id: effort }, efforts: [{ id: effort }], capturedAt: 10 },
+      }) });
+    }),
+    render() {},
+    onError,
+  });
+  const sync = (client, options) => picker.sync(client, { foreground: true, ...options });
+  return { picker, sync, calls };
+}
+
+test('WebUI keeps a single model and effort read across lost focus, delayed polls and tab switches', async () => {
+  const { picker, sync, calls } = pickerFixture();
+  const a = { id: 'a', contentEpoch: 'page' };
+  const b = { id: 'b', contentEpoch: 'page' };
+  sync(a, { foreground: false });
+  sync(b, { foreground: false });
+  assert.equal(calls.length, 0);
+  sync(a);
+  const first = picker.current.reading;
+  sync(null);
+  sync(a);
+  assert.equal(picker.current.reading, first);
+  sync(b);
+  calls[0].finish();
+  await first;
+  assert.equal(picker.current.state, null);
+  calls[1].finish('medium');
+  await picker.current.reading;
+  assert.equal(picker.current.state.selectedEffort.id, 'medium');
+  sync(a);
+  assert.equal(picker.current.state.selectedEffort.id, 'high');
+  sync(null);
+  sync(a);
+  assert.deepEqual(calls.map(c => c.id), ['a', 'b']);
+});
+
+test('WebUI ignores delayed or missing model observations and only opens for an unresolved native choice', async () => {
+  const { picker, sync, calls } = pickerFixture();
+  const client = { id: 'a' };
+  const observed = (observedAt, modelRevision, fields) => ({
+    ...client, contentEpoch: 'page', tabObservation: { observedAt, intelligence: { modelRevision, ...fields } },
+  });
+  sync(client);
+  calls[0].finish();
+  await picker.current.reading;
+  sync(observed(9, 2));
+  sync(client);
+  sync(observed(11, 2, { selectedEffort: { id: 'medium' } }));
+  assert.equal(picker.current.state.selectedEffort.id, 'medium');
+  sync(observed(12, 3, { selectedModel: { id: 'm2' } }));
+  assert.equal(picker.current.state.selectedModel.id, 'm2');
+  sync(client);
+  sync(observed(13, 3));
+  sync(observed(14, 4), { foreground: false });
+  assert.equal(calls.length, 1);
+  sync(observed(15, 4));
+  sync(observed(16, 4));
+  assert.equal(calls.length, 2);
+  calls[1].finish();
+  await picker.current.reading;
+  sync(observed(17, 4));
+  assert.equal(calls.length, 2);
+});
+
+test('a failed WebUI picker read waits for explicit refresh instead of reopening on every poll', async () => {
+  const errors = [];
+  const { picker, sync, calls } = pickerFixture(error => errors.push(error.message));
+  const client = { id: 'a', contentEpoch: 'page' };
+  sync(client);
+  calls[0].reject(new Error('Menu unavailable'));
+  await picker.current.reading;
+  sync(client);
+  sync(null);
+  sync(client);
+  assert.deepEqual(errors, ['Menu unavailable']);
+  assert.equal(calls.length, 1);
+  sync(client, { refresh: true });
+  calls[1].finish();
+  await picker.current.reading;
+  assert.equal(picker.current.state.selectedEffort.id, 'high');
+});
+
+test('WebUI isolates late picker results by document and conversation and respects manual refresh', async () => {
+  const { picker, sync, calls } = pickerFixture();
+  const client = { id: 'a', contentEpoch: 'old', session: { id: 'one' } };
+  sync({ ...client, pageReady: false });
+  sync({ ...client, releasePending: true });
+  sync({ ...client, activeRequest: { requestId: 'running' } });
+  assert.equal(calls.length, 0);
+  sync(client);
+  const old = picker.current.reading;
+  client.contentEpoch = 'new';
+  sync(client);
+  calls[1].finish('medium');
+  await picker.current.reading;
+  calls[0].finish('high');
+  await old;
+  assert.equal(picker.current.state.selectedEffort.id, 'medium');
+  sync(client, { refresh: true });
+  sync(client, { refresh: true });
+  assert.equal(calls.length, 3);
+  calls[2].finish();
+  await picker.current.reading;
+  client.session.id = 'two';
+  sync(client);
+  assert.equal(picker.current.state, null);
+  calls[3].finish();
+  await picker.current.reading;
+  picker.reset();
+  assert.equal(picker.current, null);
+});
 
 test('transcript updates keep surviving rows in place and preserve the reader position', () => {
   const children = [];

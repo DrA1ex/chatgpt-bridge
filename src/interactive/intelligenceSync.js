@@ -97,7 +97,7 @@ export class InteractiveIntelligenceSync {
     const active = health.activeClient;
     if (!active?.id) return null;
     const desired = desiredIntelligence({ state: this.runtime.state });
-    const key = JSON.stringify([active.id, active.session?.id || '', desired.model, desired.effort]);
+    const key = JSON.stringify([active.id, active.contentEpoch || '', active.session?.id || '', desired.model, desired.effort]);
     if (!force && key === this.lastKey) return null;
     this.lastKey = key;
 
@@ -106,7 +106,7 @@ export class InteractiveIntelligenceSync {
         const recoveringFromWait = this.waitingNoticeKey === active.id;
         const listed = await bridge.listModels({ sourceClientId: active.id, timeoutMs: 12_000 });
         let snapshot = intelligenceSnapshot(listed);
-        if (!snapshot.efforts.length || !snapshot.effort) {
+        if (!snapshot.effort) {
           const efforts = await bridge.listEfforts({ sourceClientId: active.id, timeoutMs: 12_000 });
           snapshot = intelligenceSnapshot({ ...listed, efforts: efforts.efforts, intelligence: { ...(listed.intelligence || {}), ...(efforts.intelligence || {}) } });
         }

@@ -25,6 +25,114 @@ export function keepManualBrowserTab(clientId, connectedClients, turnActive) {
   return Boolean(clientId) && (turnActive || !Array.isArray(connectedClients) || connectedClients.length > 0);
 }
 
+export function normalizeOption(item) {
+  if (typeof item === 'string') return { value: item, label: item };
+  const value = item?.id || item?.value || item?.slug || item?.name || '';
+  const label = item?.label || item?.displayName || item?.display_name || item?.name || value;
+  return value ? { value: String(value), label: String(label) } : null;
+}
+
+// A WebUI selection can disappear between two focus reports. Keep the read
+// with its ChatGPT document, including while another tab is selected.
+export function createTabPickerSync({ read, render, onError }) {
+  const tabs = new Map();
+  let current = null;
+
+  function select(client) {
+    if (!client) return null;
+    const epoch = client.contentEpoch || '';
+    const observer = client.tabObservation?.observerId || '';
+    const session = client.session?.id || '';
+    let tab = tabs.get(client.id);
+    const replaced = epoch && tab?.epoch ? epoch !== tab.epoch
+      : observer && tab?.observer && observer !== tab.observer;
+    if (!tab || replaced || (session && tab.session && session !== tab.session)) {
+      tab = { clientId: client.id, state: null, reading: null, applying: null, requested: {} };
+      tabs.set(client.id, tab);
+    }
+    tab.epoch ||= epoch;
+    if (observer) tab.observer = observer;
+    tab.session ||= session;
+    return tab;
+  }
+
+  function clearChangedPreference(tab, field, value, kind) {
+    if (normalizeOption(value)?.value === normalizeOption(tab.state?.[field])?.value) return false;
+    delete tab.requested[kind];
+    return true;
+  }
+
+  async function readPicker(tab) {
+    try {
+      const { models, current: selectedModel, intelligence } = await read(tab.clientId);
+      clearChangedPreference(tab, 'selectedModel', selectedModel, 'model');
+      clearChangedPreference(tab, 'selectedEffort', intelligence?.selectedEffort, 'effort');
+      tab.state = { ...intelligence, models, selectedModel };
+    } catch (error) {
+      if (tab === current) onError(error);
+    } finally {
+      tab.reading = null;
+      if (tab === current) render();
+    }
+  }
+
+  function sync(client, { foreground, refresh = false, busy = false, clients }) {
+    const tab = select(client);
+    if (tab !== current) {
+      if (current) current.requested = {};
+      current = tab;
+      if (tab && clients) {
+        for (const [id, other] of tabs) {
+          if (!other.reading && !other.applying && !clients.some(item => item.id === id)) tabs.delete(id);
+        }
+      }
+      render();
+    }
+    if (!tab || busy || tab.reading || tab.applying || client.activeRequest?.requestId
+      || client.releasePending || client.pageReady === false) return;
+
+    const observation = client.tabObservation;
+    const observed = observation?.intelligence;
+    const revision = observed?.modelRevision ?? tab.modelRevision ?? 0;
+    const newer = observation?.observedAt > (tab.state?.capturedAt || 0);
+    if (tab.state && observation?.observedAt && !newer && !refresh) {
+      tab.modelRevision = Math.max(tab.modelRevision || 0, revision);
+      return;
+    }
+    const modelChanged = newer && observed?.selectedModel
+      && normalizeOption(observed.selectedModel)?.value !== normalizeOption(tab.state?.selectedModel)?.value;
+    // A native model choice can close the menu before the checked row is visible.
+    // Missing observations during a turn must never roll back its revision.
+    if (tab.modelRevision === undefined || refresh || (revision > tab.modelRevision && !modelChanged)) {
+      if (!foreground) return;
+      tab.modelRevision = Math.max(tab.modelRevision || 0, revision);
+      tab.reading = readPicker(tab);
+      render();
+      return;
+    }
+    if (revision < tab.modelRevision || !newer || !observed || !tab.state) return;
+    tab.modelRevision = revision;
+    let dirty = false;
+    for (const [field, kind] of [['selectedEffort', 'effort'], ['selectedModel', 'model']]) {
+      const value = observed[field];
+      if (value && clearChangedPreference(tab, field, value, kind)) {
+        tab.state[field] = value;
+        dirty = true;
+      }
+    }
+    tab.state.capturedAt = observation.observedAt;
+    if (dirty) render();
+  }
+
+  function reset() {
+    tabs.clear();
+    current = null;
+    render();
+  }
+
+  return { sync, reset, get current() { return current; } };
+}
+
 export function mergeItemsById(baseItems = [], updates = []) {
   const ordered = [];
   const byId = new Map();
