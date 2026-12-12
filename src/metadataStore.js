@@ -14,6 +14,7 @@ function parse(raw, fallback = null) {
 
 export class MetadataStore {
   #threadUpdates = new AsyncMutex();
+  #itemUpdates = new AsyncMutex();
 
   constructor(rootDir = config.dataDir) {
     this.rootDir = rootDir;
@@ -355,15 +356,20 @@ export class MetadataStore {
 
   async updateItem(id, patch = {}) {
     await this.ready;
-    const current = await this.getItem(id);
-    if (!current) return null;
-    const next = { ...current, ...patch, updatedAt: patch.updatedAt || nowIso(), content: patch.content !== undefined ? patch.content : current.content };
-    if (this.mode === 'sqlite') {
-      await this.db.run('UPDATE items SET status = ?, updated_at = ?, content_json = ?, artifact_id = ? WHERE id = ?', next.status, next.updatedAt, json(next.content || {}), next.artifactId || null, id);
-    } else {
-      await this.jsonStore.put('items', id, next);
-    }
-    return clone(next);
+    return this.#itemUpdates.runExclusive(async () => {
+      const current = await this.getItem(id);
+      if (!current) return null;
+      const updates = typeof patch === 'function' ? patch(current) : patch;
+      if (!updates) return null;
+      const next = { ...current, ...updates, updatedAt: updates.updatedAt || nowIso(),
+        content: updates.content !== undefined ? updates.content : current.content };
+      if (this.mode === 'sqlite') {
+        await this.db.run('UPDATE items SET status = ?, updated_at = ?, content_json = ?, artifact_id = ? WHERE id = ?', next.status, next.updatedAt, json(next.content || {}), next.artifactId || null, id);
+      } else {
+        await this.jsonStore.put('items', id, next);
+      }
+      return clone(next);
+    });
   }
 
   async addTurnEvent(turnId, event = {}) {

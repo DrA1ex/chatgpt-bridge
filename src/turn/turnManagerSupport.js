@@ -149,8 +149,8 @@ export async function publishResponseReferences({ bridge, metadataStore, record,
     ...(Array.isArray(historyFiles) && historyFiles.length ? { historyFiles } : {}),
   };
   if (!Object.keys(references).length) return;
-  const item = await metadataStore.getItem(itemId);
-  if (item?.status !== 'completed' || item.content?.sourceMessageId !== response.messageId) return;
-  await metadataStore.updateItem(itemId, { content: { ...item.content, ...references } });
+  const updated = await metadataStore.updateItem(itemId, item => item.status === 'completed'
+    && item.content?.sourceMessageId === response.messageId && { content: { ...item.content, ...references } });
+  if (!updated) return;
   await record(references.historyFiles ? 'item/agentMessage/references' : 'item/agentMessage/sources', { itemId, threadId: turn.threadId });
 }

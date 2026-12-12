@@ -1327,36 +1327,60 @@ test('historical artifact reconciliation never scans a busy or explicitly differ
   assert.equal(calls, 1);
 });
 
-test('a WebUI can recover a missing file on the same recorded answer while its ChatGPT tab is busy', async () => {
-  const thread = { id: 'thread', sessionId: 'session' };
+test('a WebUI recovers a missing file on a busy tab and serves it from stored history on reopen', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-history-files-'));
+  const metadataStore = new MetadataStore(root);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const thread = await metadataStore.createThread({ id: 'thread', sessionId: 'session' });
   const client = { id: 'tab', session: { id: 'session' }, activeRequest: { requestId: 'later-turn' } };
   const messageId = 'c0ffee00-1111-2222-3333-444444444444';
+  const liveId = 'd0ffee00-1111-2222-3333-444444444444';
   const file = { name: 'result.tar.xz', url: 'sandbox:/mnt/data/result.tar.xz' };
-  const rpc = new CodexRpcServer({
-    turnManager: { on() {}, getThread: async () => thread, getItems: async () => [
-      { type: 'agent_message', status: 'completed', turnId: 'recorded-turn', content: { sourceMessageId: messageId, text: 'Скачать архив' } },
-      { type: 'agent_message', status: 'in_progress', turnId: 'later-turn', content: { sourceMessageId: 'd0ffee00-1111-2222-3333-444444444444' } },
-    ] },
-    bridge: {
-      health: () => ({ clients: [client] }),
-      async recoverResponses() { assert.fail('DOM scan ran over an active lease'); },
-      async readConversationHistory(sessionId, options) {
-        assert.equal(sessionId, thread.sessionId);
-        assert.deepEqual(options, { sourceClientId: client.id, filesOnly: true, background: true, requireCurrentSession: true });
-        return { status: 'available', source: 'conversation-record', conversationId: sessionId, messages: [
-          { role: 'assistant', id: messageId, historyFiles: [file] },
-          { role: 'assistant', id: 'd0ffee00-1111-2222-3333-444444444444', historyFiles: [file] },
-        ] };
-      },
-      registerObservedArtifacts(artifacts) { return artifacts; },
+  const sources = [{ label: 'Existing source', url: 'https://example.test/' }];
+  for (const [id, turnId, status, content] of [
+    ['answer', 'recorded-turn', 'completed', { sourceMessageId: messageId, text: 'Скачать архив', sources }],
+    ['later', 'later-turn', 'in_progress', { sourceMessageId: liveId }],
+  ]) await metadataStore.createItem({ id, threadId: thread.id, turnId, type: 'agent_message', status, content });
+  let connected = true;
+  let reads = 0;
+  const bridge = {
+    health: () => ({ clients: connected ? [client] : [] }),
+    async recoverResponses() { assert.fail('DOM scan ran over an active lease'); },
+    async readConversationHistory(sessionId, options) {
+      reads++;
+      assert.equal(sessionId, thread.sessionId);
+      assert.deepEqual(options, { sourceClientId: client.id, filesOnly: true, background: true, requireCurrentSession: true });
+      return { status: 'available', source: 'conversation-record', conversationId: sessionId, messages: [
+        { role: 'assistant', id: messageId, historyFiles: [file] },
+        { role: 'assistant', id: liveId, historyFiles: [file] },
+      ] };
     },
-    metadataStore: {}, fileStore: {},
-  });
-  const { result } = await rpc.handleMessage({ id: 1, method: 'thread/reconcile',
-    params: { threadId: thread.id, historyFilesOnly: true } }, { trusted: true });
+    registerObservedArtifacts(artifacts) { return artifacts; },
+  };
+  const createRpc = () => new CodexRpcServer({ turnManager: new TurnManager({ bridge, metadataStore }),
+    bridge, metadataStore, fileStore: {} });
+  const rpc = createRpc();
+  const call = (server, method, params) => server.handleMessage({ id: 1, method,
+    params: { threadId: thread.id, ...params } }, { trusted: true });
+  const reconcile = () => call(rpc, 'thread/reconcile', { historyFilesOnly: true });
+  const { result } = await reconcile();
   assert.equal(result.available, true);
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].turnId, 'recorded-turn');
   assert.deepEqual(result.candidates[0].artifacts[0].historySource, { sessionId: thread.sessionId, messageId });
   assert.equal(result.candidates[0].artifacts[0].url, file.url);
+  assert.deepEqual((await metadataStore.getItem('answer')).content, { sourceMessageId: messageId, text: 'Скачать архив', sources,
+    historyFiles: [file] });
+  assert.equal((await metadataStore.getItem('later')).content.historyFiles, undefined);
+  assert.deepEqual((await reconcile()).result.candidates, []);
+  connected = false;
+  const reopened = await call(createRpc(), 'thread/get', { view: 'chat', includeItems: true });
+  const cards = reopened.result.items.filter(item => item.type === 'artifact');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].turnId, 'recorded-turn');
+  assert.equal(cards[0].content.artifact.id, result.candidates[0].artifacts[0].id);
+  assert.equal(reads, 1);
 });

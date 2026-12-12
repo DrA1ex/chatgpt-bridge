@@ -56,7 +56,7 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
   const registered = [];
   const links = new Map();
   const result = items.flatMap(item => {
-    const messageId = item.content?.sourceMessageId;
+    const messageId = nativeId(item.content?.sourceMessageId) || item.content?.sourceMessageId;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(messageId || '')) return [item];
     const uploads = item.content?.historyAttachments;
     if (item.type === 'user_message' && Array.isArray(uploads)) {
@@ -119,12 +119,17 @@ function historyFileArtifact(sessionId, messageId, file) {
 }
 
 export function registerHistoryFiles(bridge, sessionId, message, { requestId, sourceClientId, turnKey }) {
-  const files = (message.historyFiles || []).filter(file => typeof file?.name === 'string'
-    && file.name.length > 0 && file.name.length <= 255 && typeof file.url === 'string' && file.url.startsWith('sandbox:/mnt/data/'));
-  return bridge.registerObservedArtifacts([...new Map(files.map(file => [file.url, {
+  const files = historyFileReferences(message.historyFiles || []);
+  return bridge.registerObservedArtifacts(files.map(file => ({
     ...historyFileArtifact(sessionId, message.id, file), requestId, sourceClientId, sourceTurnKey: turnKey,
     historySource: { sessionId, messageId: message.id },
-  }])).values()], { sessionId });
+  })), { sessionId });
+}
+
+function historyFileReferences(files) {
+  return [...new Map(files.filter(file => typeof file?.name === 'string' && file.name.length > 0
+    && file.name.length <= 255 && typeof file.url === 'string' && file.url.startsWith('sandbox:/mnt/data/'))
+    .map(({ name, url }) => [url, { name, url }])).values()];
 }
 
 export function libraryUploadItems(sessionId, messages, bridge) {
@@ -401,6 +406,7 @@ export class ExistingChatConnector {
       sourceClientId, filesOnly: true, background: true, requireCurrentSession: true,
     });
     if (history.status !== 'available' || history.source !== 'conversation-record' || history.conversationId !== thread.sessionId) return [];
+    if ((await this.metadataStore.getThread(thread.id))?.sessionId !== thread.sessionId) return [];
     const filesByMessage = new Map(history.messages.filter(message => message.role === 'assistant' && Array.isArray(message.historyFiles))
       .map(message => [message.id, message.historyFiles]));
     const readyByTurn = new Map();
@@ -410,16 +416,21 @@ export class ExistingChatConnector {
       if (!readyByTurn.has(item.turnId)) readyByTurn.set(item.turnId, new Set());
       readyByTurn.get(item.turnId).add(artifact.name);
     }
-    const candidates = answers.flatMap(item => {
+    const candidates = [];
+    for (const item of answers) {
       const messageId = nativeId(item.content.sourceMessageId);
-      const files = filesByMessage.get(messageId);
-      if (!files?.length) return [];
+      const files = historyFileReferences(filesByMessage.get(messageId) || []);
+      if (!files.length) continue;
+      const updated = await this.metadataStore.updateItem(item.id, current => current.threadId === thread.id
+        && current.status === 'completed' && nativeId(current.content?.sourceMessageId) === messageId
+        && !current.content.historyFiles?.length && { content: { ...current.content, historyFiles: files } });
+      if (!updated) continue;
       const names = readyByTurn.get(item.turnId);
       const artifacts = registerHistoryFiles(this.bridge, thread.sessionId, {
-        id: messageId, historyFiles: files.filter(file => file && !names?.has(file.name)),
+        id: messageId, historyFiles: files.filter(file => !names?.has(file.name)),
       }, { turnKey: messageId });
-      return artifacts.length ? [{ turnId: item.turnId, messageId, artifacts }] : [];
-    });
+      if (artifacts.length) candidates.push({ turnId: item.turnId, messageId, artifacts });
+    }
     return candidates.reverse();
   }
 
