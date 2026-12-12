@@ -11,6 +11,16 @@ class FixtureElement extends globalThis.EventTarget {
     this.tagName = tagName.toUpperCase();
     this.children = [];
     this.parentElement = null;
+    this.attributes = new Map();
+    this.className = '';
+    this.classList = {
+      toggle: (name, enabled) => {
+        const names = new Set(this.className.split(/\s+/).filter(Boolean));
+        if (enabled) names.add(name);
+        else names.delete(name);
+        this.className = [...names].join(' ');
+      },
+    };
   }
 
   append(...nodes) {
@@ -27,7 +37,8 @@ class FixtureElement extends globalThis.EventTarget {
     this.parentElement = null;
   }
 
-  setAttribute() {}
+  setAttribute(name, value) { this.attributes.set(name, value); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
   attachShadow() { return this.fixtureShadow = new FixtureElement('shadow'); }
   focus() { this.focused = true; }
 }
@@ -67,7 +78,7 @@ function harness(t) {
 const running = { key: 'lease:one', phase: 'executing' };
 const flushRead = () => new Promise((resolve) => setImmediate(resolve));
 
-test('tab shield blocks trusted page input, permits executor input, and keeps a per-operation manual bypass', (t) => {
+test('tab shield blocks trusted page input and can be unlocked and relocked for the same operation', (t) => {
   const { activity, reads, shield, card, input } = harness(t);
   activity.observe(running);
   assert.equal(shield(), undefined, 'the tab is disconnected');
@@ -75,21 +86,39 @@ test('tab shield blocks trusted page input, permits executor input, and keeps a 
   assert.equal(reads.length, 1);
   activity.observe(running);
 
-  const [, detail, allow] = card().children;
+  const activeShield = shield();
+  const [details, lock] = card().children;
+  const [, detail, allow] = details.children;
   assert.equal(detail.textContent, 'Running the request · Planning chat');
+  assert.equal(lock.getAttribute('aria-label'), 'Show Bridge activity');
   assert.equal(input('click', { trusted: true }), false);
+  assert.equal(input('click', { trusted: true, composedPath: () => [activeShield] }), false);
+  const controlPath = () => [allow, details, card(), activeShield];
+  assert.equal(input('click', { trusted: true, composedPath: controlPath }), true);
   assert.equal(input('click', { trusted: false }), true);
   assert.equal(input('keydown', { trusted: true, key: 'Tab' }), false);
   assert.equal(allow.focused, true);
-  assert.equal(input('keydown', { trusted: true, key: 'Escape', composedPath: () => [shield()] }), false);
+  assert.equal(input('keydown', { trusted: true, key: 'Escape', composedPath: controlPath }), false);
 
   allow.dispatchEvent(new globalThis.Event('click'));
-  assert.equal(shield(), undefined);
+  assert.equal(shield(), activeShield);
+  assert.equal(lock.getAttribute('aria-label'), 'Lock tab again');
+  assert.equal(lock.focused, true);
   assert.equal(input('click', { trusted: true }), true);
+  assert.equal(input('keydown', { trusted: true, key: 'Tab' }), true);
   activity.observe({ ...running, phase: 'releasing' });
-  assert.equal(shield(), undefined);
+  assert.equal(lock.getAttribute('aria-label'), 'Lock tab again');
+  assert.equal(input('click', { trusted: true }), true);
+
+  lock.dispatchEvent(new globalThis.Event('click'));
+  assert.equal(lock.getAttribute('aria-label'), 'Show Bridge activity');
+  assert.equal(input('click', { trusted: true }), false);
+
+  allow.dispatchEvent(new globalThis.Event('click'));
   activity.observe({ key: 'lease:two', phase: 'claimed' });
-  assert.ok(shield());
+  assert.equal(lock.getAttribute('aria-label'), 'Show Bridge activity');
+  assert.equal(input('click', { trusted: true }), false);
+  allow.dispatchEvent(new globalThis.Event('click'));
   activity.observe(null);
   assert.equal(shield(), undefined);
 });
