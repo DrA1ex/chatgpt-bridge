@@ -41,11 +41,16 @@ async function attachFiles(attachments, request, { effect, timeoutMs, beforeUplo
   }
 
   beforeUpload?.();
-  const input = await waitForFileInput(request, files.length);
+  let input = await waitForFileInput(request, files.length);
+  if (input !== findFileInput(files.length)) {
+    diagnostic('file.input.rechecking', { requestId: request.requestId });
+    input = await waitForFileInput(request, files.length, 2_000, { openMenu: false });
+  }
   beforeUpload?.();
   const dataTransfer = new DataTransfer();
   for (const file of files) dataTransfer.items.add(file);
   const root = findComposerRoot();
+  if (input !== findFileInput(files.length, root)) throw fileInputUnavailable();
   uploadBaselines.set(request, {
     labels: readComposerFileCardLabels(root),
     idle: root.getAttribute('aria-busy') !== 'true' && !visibleUploadIndicators(root).length,
@@ -142,17 +147,19 @@ function fetchAttachmentThroughExtension(url, headers, expectedStatus = 200) {
   });
 }
 
-async function waitForFileInput(request, fileCount, timeoutMs = 10_000) {
+async function waitForFileInput(request, fileCount, timeoutMs = 10_000, { openMenu = true } = {}) {
   const existing = findFileInput(fileCount);
   if (existing) return existing;
 
-  const attachButton = findAttachButton();
-  if (attachButton) {
-    attachButton.click();
-    diagnostic('file.attach_button.clicked', { requestId: request.requestId });
-    await delay(350);
-  } else {
-    diagnostic('file.attach_button.not_found', { requestId: request.requestId });
+  if (openMenu) {
+    const attachButton = findAttachButton();
+    if (attachButton) {
+      attachButton.click();
+      diagnostic('file.attach_button.clicked', { requestId: request.requestId });
+      await delay(350);
+    } else {
+      diagnostic('file.attach_button.not_found', { requestId: request.requestId });
+    }
   }
 
   const started = Date.now();
@@ -162,13 +169,16 @@ async function waitForFileInput(request, fileCount, timeoutMs = 10_000) {
     await delay(200);
   }
 
-  throw Object.assign(new Error('The active ChatGPT composer did not expose a file attachment control. The prompt was not sent.'), {
+  throw fileInputUnavailable();
+}
+
+function fileInputUnavailable() {
+  return Object.assign(new Error('The active ChatGPT composer did not expose a file attachment control. The prompt was not sent.'), {
     code: 'ATTACHMENT_UPLOAD_FAILED',
   });
 }
 
-function findFileInput(fileCount) {
-  const root = findComposerRoot();
+function findFileInput(fileCount, root = findComposerRoot()) {
   if (!root || root === document.body) return null;
   // The composer also mounts separate hidden camera and media inputs.
   return Array.from(root.querySelectorAll('input[type="file"]')).find(input =>
@@ -194,6 +204,7 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
     let mostVisible = 0;
     let mostReady = 0;
     let highestPercent = 0;
+    let rechecking = false;
     const observer = new MutationObserver(() => inspect());
     let timer = setTimeout(() => inspect(true), timeoutMs);
     const poll = typeof setInterval === 'function' ? setInterval(() => inspect(), 400) : null;
@@ -219,16 +230,23 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
           diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: Date.now() - started });
           resolve();
         } else {
+          if (timedOut && rechecking) {
+            throw Object.assign(new Error(`ChatGPT could not confirm the attachment upload after ${Math.ceil(timeoutMs / 1000)} seconds without progress and a final check (${visible}/${names.length} files visible). The prompt was not sent.`), {
+              code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
+            });
+          }
           if (visible > mostVisible || readyCount > mostReady || percent > highestPercent) {
             mostVisible = Math.max(mostVisible, visible);
             mostReady = Math.max(mostReady, readyCount);
             highestPercent = Math.max(highestPercent, percent);
-            clearTimeout(timer);
-            timer = setTimeout(() => inspect(true), timeoutMs);
+            if (!rechecking) {
+              clearTimeout(timer);
+              timer = setTimeout(() => inspect(true), timeoutMs);
+            }
           } else if (timedOut) {
-            throw Object.assign(new Error(`ChatGPT showed no attachment upload progress for ${Math.ceil(timeoutMs / 1000)} seconds (${visible}/${names.length} files visible). The prompt was not sent.`), {
-              code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
-            });
+            rechecking = true;
+            diagnostic('file.upload.rechecking', { requestId: request.requestId, timeoutMs: 2_000 });
+            timer = setTimeout(() => inspect(true), 2_000);
           }
           const progress = `${visible}:${readyCount}:${busy}:${percent ?? ''}`;
           if (progress !== lastProgress) {
@@ -326,7 +344,8 @@ function readAttachmentUploadState(names, request) {
   const namedProgress = labels.length > 0 && pendingNames.length === labels.length && !error;
   const readyCount = ready ? names.length : namedProgress ? visibleNames.length - pendingNames.length : 0;
   const percent = ready ? 100 : readUploadPercent(root, composer, indicators, names.length, readyCount);
-  return { known, ready, visibleNames, fileCardLabels, readyCount, busy, error, percent };
+  return { known, ready, visibleNames, fileCardLabels, readyCount, busy, error, percent,
+    confirmedFromUploadBaseline: Boolean(ready && baseline && fileCardLabels.length) };
 }
 
 function readUploadPercent(root, composer, indicators, total, readyCount) {

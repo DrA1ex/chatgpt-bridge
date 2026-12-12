@@ -106,10 +106,15 @@
       const preconditions = payload.preconditions && typeof payload.preconditions === 'object' ? payload.preconditions : {};
       const expected = payload.evidence && typeof payload.evidence === 'object' ? payload.evidence : {};
       const request = getActiveRequest();
+      const effect = payload.backgroundEvidence?.effect;
+      const exactEffect = effect?.effectId === effectId && effect.requestId === requestId && effect.kind === effectType
+        && Boolean(payload.preconditionsHash) && effect.preconditionsHash === payload.preconditionsHash;
+      const undispatched = exactEffect && effect.status === 'planned' && !effect.dispatchedAt;
       let outcome = 'uncertain';
       let reason = 'effect_specific_evidence_missing';
       const evidence = {
         effectType,
+        provenNotExecuted: undispatched,
         activeRequestId: String(request?.requestId || ''),
         phase: String(request?.phase || ''),
         sessionId: String(getCurrentSession()?.id || ''),
@@ -175,16 +180,19 @@
         const expectedNames = expectedAttachments.map((item) => String(item?.name || '')).filter(Boolean);
         const expectedCount = plannedAttachments?.length
           ?? Math.max(expectedNames.length, Number(expected.attachmentCount || preconditions.attachmentCount) || 0);
-        const upload = readAttachmentUploadState(expectedNames);
+        const upload = readAttachmentUploadState(expectedNames, request);
         const visibleCount = composerAttachmentCount();
+        const uploadVerified = upload.confirmedFromUploadBaseline
+          || (exactEffect && effect.status === 'succeeded' && upload.ready && upload.fileCardLabels?.length);
         Object.assign(evidence, { expectedAttachmentCount: expectedCount, expectedNames, visibleAttachmentCount: visibleCount,
           visibleNames: upload.visibleNames, uploadBusy: upload.busy, uploadError: upload.error });
         if (plannedAttachments?.length === 0 && preconditions.uploadWaitMs === 0) {
           outcome = 'succeeded'; reason = 'no_file_uploads_planned';
-        } else if (expectedCount > 0 && upload.ready && expectedNames.length === expectedCount) {
+        } else if (expectedCount > 0 && uploadVerified && expectedNames.length === expectedCount) {
           outcome = 'succeeded'; reason = 'expected_attachments_ready_in_composer';
-        } else if (expectedCount > 0 && upload.known && !upload.busy && !upload.error && phaseRank(request.phase) < 5 && visibleCount === 0) {
-          outcome = 'not_started'; reason = 'attachment_stage_not_reached';
+        } else if (expectedCount > 0 && undispatched && upload.known && !upload.busy && !upload.error
+          && visibleCount === 0 && !upload.fileCardLabels?.length && !upload.visibleNames?.length) {
+          outcome = 'not_started'; reason = 'attachment_upload_not_dispatched';
         } else reason = 'attachment_identity_does_not_prove_effect';
       } else if (effectType === 'prompt.submit' || effectType === 'prompt.steer') {
         const expectedText = String(expected.message || preconditions.message || request.pendingSubmittedTurnExpectedText || '');
@@ -211,8 +219,8 @@
           } else reason = 'steer_submission_not_provable';
         } else if (request.submittedUserTurnKey) {
           outcome = 'succeeded'; reason = 'submitted_user_turn_observed';
-        } else if (expectedText && currentComposerText === expectedText) {
-          outcome = 'not_started'; reason = 'expected_prompt_still_in_composer';
+        } else if (undispatched) {
+          outcome = 'not_started'; reason = 'prompt_submission_not_dispatched';
         } else reason = 'prompt_submission_not_provable';
       } else if (effectType === 'prompt.cancel') {
         const stillGenerating = Boolean(findStopButton?.() || isGenerating?.());

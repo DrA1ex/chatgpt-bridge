@@ -32,6 +32,7 @@ function makeHarness({
   intelligence = {},
   composerText = '',
   composerRootText = '',
+  fileCards = [],
   attachmentNodes = [],
   uploadBusy = false,
   generating = false,
@@ -52,7 +53,9 @@ function makeHarness({
     innerText: composerRootText,
     textContent: composerRootText,
     getAttribute: name => name === 'aria-busy' && uploadBusy ? 'true' : null,
-    querySelectorAll: selector => selector.includes('aria-busy') ? attachmentNodes : [],
+    querySelectorAll: selector => selector.includes('aria-keyshortcuts')
+      ? fileCards.map(name => ({ getAttribute: key => key === 'aria-label' ? name : null }))
+      : selector.includes('aria-busy') ? attachmentNodes : [],
   };
   const { readAttachmentUploadState } = context.ChatGptAttachmentCommands.createAttachmentCommands({
     findComposerRoot: () => composerRoot,
@@ -98,6 +101,13 @@ function makeHarness({
   };
 }
 
+function uploadDispatchEvidence(status) {
+  return { preconditionsHash: 'expected-hash', backgroundEvidence: { effect: {
+    status, dispatchedAt: status === 'planned' ? 0 : 1,
+    kind: 'attachments.upload', effectId: 'effect-1', requestId: 'request-1', preconditionsHash: 'expected-hash',
+  } } };
+}
+
 const cases = [
   {
     name: 'page readiness succeeds only from observed page evidence',
@@ -130,14 +140,21 @@ const cases = [
     outcome: 'uncertain', reason: 'selected_intelligence_does_not_match_expected',
   },
   {
-    name: 'attachment upload succeeds from exact visible names',
-    options: { composerRootText: 'alpha.txt beta.zip' },
-    payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }, { name: 'beta.zip' }] } },
+    name: 'attachment upload succeeds from exact ready file cards and the persisted receipt',
+    options: { fileCards: ['alpha.txt', 'beta.zip'] },
+    payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }, { name: 'beta.zip' }] },
+      ...uploadDispatchEvidence('succeeded') },
     outcome: 'succeeded', reason: 'expected_attachments_ready_in_composer',
   },
   {
+    name: 'a card with the right name cannot prove an upload across reload without its receipt',
+    options: { fileCards: ['alpha.txt'] },
+    payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }] }, ...uploadDispatchEvidence('dispatched') },
+    outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
+  },
+  {
     name: 'attachment upload remains uncertain while the visible file is uploading',
-    options: { composerRootText: 'alpha.txt', uploadBusy: true },
+    options: { fileCards: ['alpha.txt'], uploadBusy: true },
     payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }] } },
     outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
   },
@@ -147,10 +164,22 @@ const cases = [
     outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
   },
   {
-    name: 'attachment upload is not started before its stage with an empty composer',
+    name: 'attachment upload is not started only with an empty composer and the exact undispatched effect',
     options: { request: { requestId: 'request-1', phase: 'model_applied', options: {}, responseEpoch: 1 } },
-    payload: { effectType: 'attachments.upload', evidence: { attachmentCount: 1 } },
-    outcome: 'not_started', reason: 'attachment_stage_not_reached',
+    payload: { effectType: 'attachments.upload', evidence: { attachmentCount: 1 }, ...uploadDispatchEvidence('planned') },
+    outcome: 'not_started', reason: 'attachment_upload_not_dispatched',
+  },
+  {
+    name: 'a missing attachment does not prove that a dispatched upload did not start',
+    options: { request: { requestId: 'request-1', phase: 'model_applied', options: {}, responseEpoch: 1 } },
+    payload: { effectType: 'attachments.upload', evidence: { attachmentCount: 1 }, ...uploadDispatchEvidence('dispatched') },
+    outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
+  },
+  {
+    name: 'a filename in composer prose does not confirm upload recovery',
+    options: { composerRootText: 'alpha.txt' },
+    payload: { effectType: 'attachments.upload', evidence: { attachments: [{ name: 'alpha.txt' }] } },
+    outcome: 'uncertain', reason: 'attachment_identity_does_not_prove_effect',
   },
   {
     name: 'prompt submit succeeds only after a submitted user turn is observed',
@@ -159,10 +188,10 @@ const cases = [
     outcome: 'succeeded', reason: 'submitted_user_turn_observed',
   },
   {
-    name: 'prompt submit is proved not started when exact text remains in composer',
+    name: 'matching composer text cannot prove an unacknowledged Send did not happen',
     options: { composerText: 'hello' },
     payload: { effectType: 'prompt.submit', evidence: { message: 'hello' } },
-    outcome: 'not_started', reason: 'expected_prompt_still_in_composer',
+    outcome: 'uncertain', reason: 'prompt_submission_not_provable',
   },
   {
     name: 'prompt submit remains uncertain without a turn or composer proof',

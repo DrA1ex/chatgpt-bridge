@@ -71,13 +71,17 @@ test('ordinary send becomes ready on a DOM mutation while hidden-tab timers are 
 
 const libraryComposer = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/library-composer-readiness.json', import.meta.url), 'utf8'));
 
-for (const outcome of ['populated draft', 'late Send', 'disabled Send', 'wrong file ID', 'changed text', 'ended request']) {
+for (const outcome of ['populated draft', 'late Send', 'modal dismissed', 'attachment reappears', 'new user turn',
+  'disabled Send', 'wrong file ID', 'changed text', 'ended request']) {
   test(`Library submission handles ${outcome}`, async () => {
     const { sandbox } = await bootstrapExtensionContentRuntime();
     const library = sandbox.ChatGptLibraryFileMentions;
     const references = libraryComposer.references.map(library.parse);
     const submittedText = [libraryComposer.message, ...references.map(file => file.name)].join('\n');
     let time = 0;
+    let activeDialog = outcome === 'modal dismissed' || outcome === 'new user turn';
+    let uploadsReady = outcome !== 'attachment reappears';
+    let turns = [];
     const observers = new Set();
     const timers = new Map();
     sandbox.Date = { now: () => time };
@@ -89,7 +93,7 @@ for (const outcome of ['populated draft', 'late Send', 'disabled Send', 'wrong f
     sandbox.clearTimeout = id => timers.delete(id);
     sandbox.MutationObserver = class {
       constructor(notify) { this.notify = notify; }
-      observe(_target, options) { this.attributes = options.attributeFilter; observers.add(this); }
+      observe(target, options) { this.target = target; this.attributes = options.attributeFilter; observers.add(this); }
       disconnect() { observers.delete(this); }
     };
     sandbox.DataTransfer = class extends Map {
@@ -117,7 +121,7 @@ for (const outcome of ['populated draft', 'late Send', 'disabled Send', 'wrong f
     const hasDraft = outcome === 'populated draft';
     let draftText = hasDraft ? submittedText : '';
     let liveMentions = hasDraft ? libraryComposer.mentions : [];
-    let sendEnabled = outcome === 'wrong file ID' || outcome === 'changed text';
+    let sendEnabled = activeDialog || !uploadsReady || outcome === 'wrong file ID' || outcome === 'changed text';
     const send = {
       isConnected: true,
       getAttribute(name) {
@@ -164,36 +168,66 @@ for (const outcome of ['populated draft', 'late Send', 'disabled Send', 'wrong f
       queueMicrotask(() => { draftText = ''; liveMentions = []; });
       return true;
     };
-    sandbox.document.querySelectorAll = selector => selector.includes('#prompt-textarea[contenteditable]') ? [editor] : [];
+    sandbox.document.querySelectorAll = selector => {
+      if (selector.includes('#prompt-textarea[contenteditable]')) return [editor];
+      if (activeDialog && selector.includes(`[role="${libraryComposer.blockingDialog.role}"][aria-modal="${libraryComposer.blockingDialog['aria-modal']}"]`)) return [{}];
+      return [];
+    };
     const request = { requestId: 'library-submit', options: {} };
     let activeRequest = request;
     const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
       CONFIG: { promptSubmitAckTimeoutMs: 1_000 },
       getActiveRequest: () => activeRequest,
+      getTurnNodes: () => turns,
+      turnRole: turn => turn.role,
     }));
     let checkedBoundary = 0;
     const pending = commands.enterPrompt(libraryComposer.message, request, {
       libraryReferences: references, submittedText,
-      onSubmissionBoundary: () => { checkedBoundary++; },
+      attachmentsReady: () => uploadsReady,
+      onSubmissionBoundary: () => { assert.equal(uploadsReady, true); checkedBoundary++; },
     });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(pastes, 1);
     assert.equal(clicks, 0);
     if (hasDraft) assert.deepEqual(liveMentions, libraryComposer.mentions);
 
-    if (hasDraft || outcome === 'late Send' || outcome === 'ended request') {
+    const notifyBody = () => {
+      for (const observer of observers) {
+        if (observer.target === sandbox.document.body && observer.attributes.includes('aria-disabled')) observer.notify();
+      }
+    };
+    if (outcome === 'modal dismissed' || outcome === 'attachment reappears' || outcome === 'new user turn') {
+      advance(10_000);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(clicks, 0);
+      activeDialog = false;
+      uploadsReady = true;
+      if (outcome === 'new user turn') turns = [{ role: 'user', textContent: submittedText }];
+      const rejected = outcome === 'new user turn' && assert.rejects(pending, { code: 'PROMPT_SUBMIT_UNCERTAIN' });
+      notifyBody();
+      if (rejected) {
+        await rejected;
+        assert.equal(clicks, 0);
+        assert.equal(checkedBoundary, 0);
+      } else {
+        assert.equal((await pending).confirmed, true);
+        assert.equal(clicks, 1);
+        assert.equal(checkedBoundary, 1);
+      }
+    } else if (hasDraft || outcome === 'late Send' || outcome === 'ended request') {
       advance(1_600);
       if (outcome === 'ended request') activeRequest = null;
       sendEnabled = true;
-      for (const observer of observers) {
-        if (observer.attributes.includes('aria-disabled')) observer.notify();
-      }
+      notifyBody();
       if (activeRequest) {
         assert.equal((await pending).confirmed, true);
         assert.equal(checkedBoundary, 1);
         assert.equal(clicks, 1);
       } else {
-        await assert.rejects(pending, { code: 'PROMPT_SUBMIT_NOT_READY', provenNotExecuted: true });
+        const rejected = assert.rejects(pending, { code: 'PROMPT_SUBMIT_NOT_READY', provenNotExecuted: true });
+        advance(10_000);
+        await rejected;
         assert.equal(checkedBoundary, 0);
         assert.equal(clicks, 0);
       }
@@ -202,6 +236,8 @@ for (const outcome of ['populated draft', 'late Send', 'disabled Send', 'wrong f
         'changed text': 'COMPOSER_TEXT_CHANGED' };
       const rejected = assert.rejects(pending, { code: codes[outcome], provenNotExecuted: true });
       advance(10_000);
+      await new Promise(resolve => setImmediate(resolve));
+      advance(15_000);
       await rejected;
       assert.equal(checkedBoundary, 0);
       assert.equal(clicks, 0);
@@ -850,9 +886,11 @@ test('a proven unsubmitted passive prompt is rolled back instead of poisoning th
   sandbox.setTimeout = globalThis.setTimeout;
   sandbox.clearTimeout = globalThis.clearTimeout;
   const diagnostics = [];
+  const loopRequest = { requestId: 'loop-stale', options: {} };
   const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
     CONFIG: { promptSubmitAckTimeoutMs: 1_000 },
     DOM_PARSER: sandbox.ChatGptDomParserCore,
+    getActiveRequest: () => loopRequest,
     diagnostic(name, data) { diagnostics.push({ name, data }); },
     async delay() {},
   }));
@@ -869,7 +907,7 @@ test('a proven unsubmitted passive prompt is rolled back instead of poisoning th
   assert.equal(diagnostics.some((entry) => entry.name === 'prompt.submit.rolled_back'), true);
 
   let atBoundary = false;
-  await assert.rejects(commands.enterPrompt('guarded Loop prompt', { requestId: 'loop-stale', options: {} }, {
+  await assert.rejects(commands.enterPrompt('guarded Loop prompt', loopRequest, {
     kind: 'prompt', onSubmissionBoundary: () => { atBoundary = true; },
   }), error => {
     assert.equal(error.code, 'PROMPT_SUBMIT_UNCERTAIN');

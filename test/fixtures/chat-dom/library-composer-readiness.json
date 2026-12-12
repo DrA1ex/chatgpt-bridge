@@ -29,5 +29,6 @@
       "chatgpt-library-file-mention-title": "second.zip"
     }
   ],
-  "sendButton": { "type": "submit", "aria-label": "Отправить", "data-state": "closed" }
+  "sendButton": { "type": "submit", "aria-label": "Отправить", "data-state": "closed" },
+  "blockingDialog": { "role": "dialog", "aria-modal": "true" }
 }

@@ -230,7 +230,9 @@ export function reduceRequestEffectTransition(state, event) {
         const diagnostics = [{ code: 'stale_effect_reconciliation', message: `Ignored stale reconciliation for ${originalId}` }];
         return { state: appendDiagnostics(state, diagnostics), effects: [], deadlines: [], diagnostics, accepted: false };
       }
-      const outcome = String(data.outcome || 'uncertain');
+      const needsDispatchProof = ['attachments.upload', 'prompt.submit'].includes(data.effectType);
+      const outcome = data.outcome === 'not_started' && needsDispatchProof && data.evidence?.provenNotExecuted !== true
+        ? 'uncertain' : String(data.outcome || 'uncertain');
       if (data.effectType === 'attachments.upload' && outcome === 'succeeded' && data.reason === 'no_attachments_requested') {
         return terminalResult(state, RequestTerminalCode.EFFECT_FAILED,
           String(slot.lastResult?.data?.message || 'Could not confirm the requested attachments'), data, event);
@@ -283,6 +285,12 @@ export function reduceRequestEffectTransition(state, event) {
         };
       }
       if (outcome === 'not_started') {
+        const attempt = Math.max(1, Number(data.attempt) || 1);
+        if (data.effectType === 'attachments.upload' && attempt >= 2) {
+          return terminalResult(state, RequestTerminalCode.EFFECT_FAILED,
+            'ChatGPT could not start the attachment upload after one verified retry. The prompt was not sent.',
+            { ...data, code: 'ATTACHMENT_UPLOAD_FAILED' }, event);
+        }
         const retryable = String(data.retryPolicy || 'if_unconfirmed') !== 'never';
         if (!retryable) {
           return terminalResult(
@@ -315,7 +323,7 @@ export function reduceRequestEffectTransition(state, event) {
               idempotencyKey: String(data.idempotencyKey || ''),
               retryPolicy: String(data.retryPolicy || 'if_unconfirmed'),
               preconditions: data.preconditions || {},
-              attempt: Math.max(1, Number(data.attempt) || 1),
+              attempt,
               resumeMode: 'retry_same',
             },
           }],

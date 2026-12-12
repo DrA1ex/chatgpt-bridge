@@ -17,7 +17,7 @@ const COMMAND_FILES = [
 const sources = await Promise.all(COMMAND_FILES.map((file) => fs.readFile(path.resolve(file), 'utf8')));
 const { renamedFile } = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/attachment-upload-observations.json', import.meta.url), 'utf8'));
 
-function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequestKey = '', loopTarget, sessionAfterComposer, upload } = {}) {
+function makeHarness({ anchor = null, lateAnchor = false, requestKeyAfterAnchor = '', initialRequestKey = '', loopTarget, sessionAfterComposer, upload } = {}) {
   const context = {
     console, URL, File, Event: globalThis.Event, setTimeout, clearTimeout, document: { body: {} },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -47,6 +47,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
   const options = { sessionId: 'session-admission', ...(loopTarget ? { loopTarget } : {}) };
   let session = ['empty', 'new'].includes(loopTarget) ? { id: 'new', url: 'https://chatgpt.com/' } : { id: options.sessionId };
   let sent = 0;
+  const anchorWaits = [];
   let boundary;
   const attachments = (upload?.names || []).map(name => ({ name, content: 'fixture' }));
   let fileCardNames = upload?.previousCards || [];
@@ -124,7 +125,9 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     turnKey: (turn) => turn.key,
     waitForChatPageReady: async () => {},
     waitForDocumentReady: async () => {},
-    waitForSubmittedUserTurnAnchor: async (value) => {
+    waitForSubmittedUserTurnAnchor: async (value, _baseline, { timeoutMs }) => {
+      anchorWaits.push(timeoutMs);
+      if (lateAnchor && anchorWaits.length === 1) return null;
       if (requestKeyAfterAnchor) value.submittedUserTurnKey = requestKeyAfterAnchor;
       return anchor;
     },
@@ -168,6 +171,7 @@ function makeHarness({ anchor = null, requestKeyAfterAnchor = '', initialRequest
     request,
     errors,
     effectResults,
+    anchorWaits,
     sent: () => sent,
     boundary: () => boundary,
     async submit() {
@@ -190,7 +194,16 @@ test('prompt submission fails closed when ChatGPT does not expose a new matching
     assert.equal(harness.errors[0]?.code, 'PROMPT_USER_TURN_ADMISSION_UNCONFIRMED', scenario.name);
     assert.equal(harness.request.phase, 'waiting_for_user_turn', scenario.name);
     assert.equal(harness.effectResults.length, 0, scenario.name);
+    assert.equal(harness.sent(), 1, scenario.name);
   }
+});
+
+test('a late exact user turn confirms the original Send without another click', async () => {
+  const harness = makeHarness({ anchor: { key: 'user-late' }, lateAnchor: true, requestKeyAfterAnchor: 'user-late' });
+  await harness.submit();
+  assert.deepEqual(harness.anchorWaits, [5_000, 2_000]);
+  assert.equal(harness.sent(), 1);
+  assert.equal(harness.effectResults[0]?.submittedUserTurnKey, 'user-late');
 });
 
 test('prompt submission admits the exact new user-turn key returned by ChatGPT', async () => {

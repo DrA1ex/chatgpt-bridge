@@ -243,25 +243,19 @@
         });
         await runObservedRequestEffect(request, currentStepKind, async () => {
           if (options.loopTarget) requireLoopTarget();
+          const names = uploads.map(item => String(item.name || item.filename || item.id || 'attachment'));
+          const readUploads = names.length ? () => readAttachmentUploadState(names, request) : null;
           const confirmAttachments = () => {
             if (options.loopTarget) requireLoopTarget();
-            const names = uploads.map(item => String(item.name || item.filename || item.id || 'attachment'));
-            const upload = names.length ? readAttachmentUploadState(names, request) : null;
-            if (upload && !upload.ready) {
-              diagnostic('prompt.attachments_unconfirmed', { requestId, ...upload });
-              throw Object.assign(new Error('ChatGPT no longer shows all requested attachments. The prompt was not sent.'), {
-                code: 'ATTACHMENTS_MISSING_BEFORE_SUBMIT', provenNotExecuted: true,
-                cancellationEvidence: { source: 'composer', reason: 'attachments_missing_before_submit' },
-              });
-            }
+            PROMPT_ADMISSION.requireReadyUploads(readUploads?.(), { requestId, diagnostic });
           };
           await enterPrompt(message, request, { kind: 'prompt', libraryReferences, submittedText,
+            attachmentsReady: readUploads ? () => readUploads().ready : undefined,
             onSubmissionBoundary: options.loopTarget || attachments.length ? confirmAttachments : undefined });
           request.update('request.anchor_updated', { sentAt: Date.now() });
           setRequestPhase(request, 'prompt_submitted', { meaningful: true });
-          const submittedUserTurn = await waitForSubmittedUserTurnAnchor(request, submissionBaseline, { kind: 'prompt', replace: false, timeoutMs: 5_000 });
-          refreshRequestTurnAnchors(request);
-          const submittedUserTurnKey = PROMPT_ADMISSION.requireNewUserTurnAnchor({ anchor: submittedUserTurn, baseline: submissionBaseline, request, setRequestPhase });
+          const submittedUserTurnKey = await PROMPT_ADMISSION.confirmSubmittedUserTurn({ request, baseline: submissionBaseline,
+            getActiveRequest, waitForSubmittedUserTurnAnchor, refreshRequestTurnAnchors, setRequestPhase, diagnostic });
           return {
             submittedUserTurnKey,
             session: getCurrentSession(),

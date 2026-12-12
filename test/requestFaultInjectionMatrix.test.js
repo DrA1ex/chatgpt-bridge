@@ -209,6 +209,21 @@ test('a legacy attachment probe cannot resume prompt submission after upload fai
   assert.ok(result.effects.every(effect => effect.type !== RequestEffectType.PROMPT_EXECUTION_STEP));
 });
 
+test('upload reconciliation retries only once after explicit non-dispatch proof', () => {
+  for (const [attempt, provenNotExecuted, retries] of [[1, false, false], [1, true, true], [2, true, false]]) {
+    const requestId = 'request-upload-recheck';
+    const effect = { effectId: `upload-${attempt}`, effectType: 'attachments.upload', attempt };
+    let result = apply(null, event(RequestEventType.CREATED, requestId));
+    result = apply(result.state, event(RequestEventType.EFFECT_STARTED, requestId, effect));
+    result = apply(result.state, event(RequestEventType.EFFECT_UNCERTAIN, requestId, effect));
+    result = apply(result.state, event(RequestEventType.EFFECT_RECONCILED, requestId, {
+      ...effect, outcome: 'not_started', retryPolicy: 'if_unconfirmed', evidence: { provenNotExecuted },
+    }));
+    assert.equal(result.effects.some(item => item.data.resumeMode === 'retry_same'), retries);
+    assert.equal(result.state.terminal?.evidence?.code, attempt === 2 ? 'ATTACHMENT_UPLOAD_FAILED' : undefined);
+  }
+});
+
 test('stale reconciliation cannot overwrite a newer active or settled browser effect', () => {
   const requestId = 'request-stale-reconciliation';
   let result = apply(null, event(RequestEventType.CREATED, requestId));

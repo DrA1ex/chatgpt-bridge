@@ -268,12 +268,21 @@ async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitR
   return await promise;
 }
 
+function promptBlockedByDialog(root = findComposerRootStrict()) {
+  return Boolean(root?.closest?.('[inert], [aria-hidden="true"]')
+    || Array.from(document.querySelectorAll('dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"]')).some(isVisible));
+}
+
 async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesComposer = () => true) {
   const started = Date.now();
   const limit = Math.max(250, Number(timeoutMs) || 2_000);
-  const ready = () => matchesComposer() && findSendButton([findComposerRootStrict()].filter(Boolean));
+  const ready = () => {
+    if (!matchesComposer()) return null;
+    const root = findComposerRootStrict();
+    return root && !promptBlockedByDialog(root) ? findSendButton([root]) : null;
+  };
   let button = ready();
-  const root = findChatMain() || document.body;
+  const root = document.body || findChatMain();
   if (!button && root && typeof MutationObserver === 'function') {
     button = await new Promise(resolve => {
       const finish = (value) => {
@@ -287,8 +296,8 @@ async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesCompos
       });
       observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
         attributeFilter: [
-          'aria-disabled', 'aria-hidden', 'aria-label', 'class', 'data-appearance', 'data-state',
-          'data-testid', 'disabled', 'hidden', 'style', 'type', 'value',
+          'aria-busy', 'aria-disabled', 'aria-hidden', 'aria-label', 'aria-modal', 'class', 'data-appearance', 'data-state',
+          'data-testid', 'disabled', 'hidden', 'inert', 'open', 'role', 'style', 'type', 'value',
           'chatgpt-library-file-mention-id', 'chatgpt-library-file-mention-file-id',
         ] });
       const timer = setTimeout(() => finish(ready() || null), limit);
@@ -303,6 +312,7 @@ async function waitForPromptSendButton(request, timeoutMs = 2_000, matchesCompos
     requestId: request?.requestId || '', waitedMs: Date.now() - started,
     sendButtonVisible: Boolean(button || findSendButton([findComposerRootStrict()].filter(Boolean))),
     composerMatches: Boolean(button || matchesComposer()),
+    blockedByDialog: promptBlockedByDialog(),
   });
   return button || null;
 }
@@ -320,8 +330,25 @@ function composerTextChangedError() {
 }
 
 function promptSendNotReadyError() {
-  return composerSubmissionError('PROMPT_SUBMIT_NOT_READY', 'ChatGPT showed the Library files but did not enable Send. The prompt was not sent.',
+  const reason = promptBlockedByDialog() ? 'A ChatGPT dialog was still blocking Send.' : 'ChatGPT did not enable Send.';
+  return composerSubmissionError('PROMPT_SUBMIT_NOT_READY', `${reason} The prompt was not sent.`,
     'prompt_send_control_not_available');
+}
+
+function requireCurrentPromptTarget(request, pathname) {
+  if (getActiveRequest() !== request || location.pathname !== pathname) {
+    throw composerSubmissionError('PROMPT_SUBMIT_NOT_READY', 'The request or ChatGPT conversation changed before Send.',
+      'request_or_conversation_changed_before_submit');
+  }
+}
+
+function requireNoNewPromptTurn(request, baseline, expectedText) {
+  const evidence = promptSubmissionEvidence(request, baseline, expectedText, null, { requireUserTurn: true });
+  if (request.submittedUserTurnKey || evidence.turnKey || findStopButton() || isGenerating()) {
+    throw Object.assign(new Error('ChatGPT showed a new turn or active generation before Bridge could send the prompt.'), {
+      code: 'PROMPT_SUBMIT_UNCERTAIN',
+    });
+  }
 }
 
 async function enterPrompt(message, request, options = {}) {
@@ -329,13 +356,16 @@ async function enterPrompt(message, request, options = {}) {
   const expectedText = options.submittedText ?? message;
   const mentions = options.libraryReferences || [];
   const library = mentions.length ? globalThis.ChatGptLibraryFileMentions : null;
+  const guarded = kind === 'prompt' && Boolean(library || options.onSubmissionBoundary);
+  const pathname = guarded ? location.pathname : '';
   const ackTimeoutMs = resolveSubmissionAckTimeoutMs(request, kind);
   const baselineTurnKeys = new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
 
   // Passive wakes and steering require a new user turn even if the modern
   // ChatGPT composer cleared during the click.
   const evidenceOptions = { requireUserTurn: kind === 'passive' || kind === 'steer' };
-  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, expectedText, null, evidenceOptions);
+  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, expectedText, null,
+    { requireUserTurn: guarded || evidenceOptions.requireUserTurn });
   if (existingEvidence.confirmed) {
     diagnostic('prompt.submit.already_confirmed', { requestId: request.requestId, kind, ...existingEvidence });
     return existingEvidence;
@@ -347,21 +377,40 @@ async function enterPrompt(message, request, options = {}) {
   if (!findChatMain()) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
+  if (guarded) {
+    requireCurrentPromptTarget(request, pathname);
+    requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+  }
   if (library) {
     await setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
+  } else {
+    const deferSendRead = guarded ? () => promptBlockedByDialog() || options.attachmentsReady?.() === false : null;
+    await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer', deferSendRead });
+    diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
+  }
+  if (guarded) {
     const matches = () => {
       const liveComposer = findComposer();
-      return library.matches(liveComposer, mentions) && composerMatchesText(liveComposer, expectedText);
+      return getActiveRequest() === request && location.pathname === pathname
+        && composerMatchesText(liveComposer, expectedText) && (!library || library.matches(liveComposer, mentions))
+        && (options.attachmentsReady?.() ?? true);
     };
-    if (!await waitForPromptSendButton(request, 10_000, matches)) {
+    let ready = await waitForPromptSendButton(request, 10_000, matches);
+    if (!ready) {
+      requireCurrentPromptTarget(request, pathname);
+      requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+      diagnostic('prompt.submit.rechecking', { requestId: request.requestId, timeoutMs: 5_000 });
+      ready = await waitForPromptSendButton(request, 5_000, matches);
+    }
+    if (!ready) {
+      requireCurrentPromptTarget(request, pathname);
+      requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
       const liveComposer = findComposer();
-      if (!library.matches(liveComposer, mentions)) throw library.missingReferenceError();
+      if (library && !library.matches(liveComposer, mentions)) throw library.missingReferenceError();
       if (!composerMatchesText(liveComposer, expectedText)) throw composerTextChangedError();
+      if (options.attachmentsReady?.() === false) options.onSubmissionBoundary?.();
       throw promptSendNotReadyError();
     }
-  } else {
-    await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer' });
-    diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
   }
 
   let method = '';
@@ -374,19 +423,17 @@ async function enterPrompt(message, request, options = {}) {
     } else {
       evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
       // Read the live send control again after React settles the composer.
-      const readyButton = library ? null : await waitForPromptSendButton(request, 1_000);
+      const readyButton = guarded ? null : await waitForPromptSendButton(request, 1_000);
       method = submitComposer(composer, request, {
         kind,
         attempt: 1,
         button: readyButton || undefined,
-        requireSendButton: Boolean(library),
+        requireSendButton: guarded,
         expectedText,
-        onSubmissionBoundary: library ? () => {
-          if (getActiveRequest() !== request) {
-            throw composerSubmissionError('PROMPT_SUBMIT_NOT_READY', 'The request ended before the prompt could be sent.',
-              'request_ended_before_submit');
-          }
-          if (!library.matches(findComposer(), mentions)) throw library.missingReferenceError();
+        onSubmissionBoundary: guarded ? () => {
+          requireCurrentPromptTarget(request, pathname);
+          requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+          if (library && !library.matches(findComposer(), mentions)) throw library.missingReferenceError();
           options.onSubmissionBoundary?.();
         } : options.onSubmissionBoundary,
       });
@@ -413,7 +460,7 @@ async function enterPrompt(message, request, options = {}) {
   const currentComposer = findComposer();
   const textStillPresent = Boolean(expectedText.trim() && composerMatchesText(currentComposer, expectedText));
   const generationActive = Boolean(findStopButton() || isGenerating());
-  if (textStillPresent && !generationActive && (kind !== 'prompt' || !options.onSubmissionBoundary)) {
+  if (textStillPresent && !generationActive && kind !== 'prompt') {
     try { await restoreComposerText(currentComposer, composerBeforeText); } catch {}
     diagnostic('prompt.submit.rolled_back', {
       requestId: request?.requestId || '',
@@ -438,6 +485,7 @@ async function enterPrompt(message, request, options = {}) {
 function submitComposer(composer, request, options = {}) {
   const kind = String(options.kind || 'prompt');
   const attempt = Number(options.attempt || 1);
+  if (kind === 'prompt' && promptBlockedByDialog()) throw promptSendNotReadyError();
   if (typeof options.expectedText === 'string' && !composerMatchesText(findComposer(), options.expectedText)) {
     throw composerTextChangedError();
   }
@@ -551,6 +599,7 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
   await delay(20);
 
   const nativeInput = element.tagName === 'TEXTAREA' || element.tagName === 'INPUT';
+  const matchesText = () => findComposer() === element && composerMatchesText(element, text);
   const attempts = nativeInput ? [
     { name: 'native_value', apply: () => setComposerTextByNativeValue(element, text) },
   ] : !text.trim() ? [
@@ -584,9 +633,9 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
     // Let the editor commit its paste transaction before accepting the visible
     // text. A synchronously available button can precede React's final draft.
     await delay(80);
-    const matchesText = () => findComposer() === element && composerMatchesText(element, text);
-    const button = options.requireSendReady === false ? null : await waitForPromptSendButton(request, 900, matchesText);
-    if (matchesText() && (button || options.requireSendReady === false)) {
+    const button = options.requireSendReady === false || options.deferSendRead?.()
+      ? null : await waitForPromptSendButton(request, 900, matchesText);
+    if (matchesText() && (button || options.requireSendReady === false || options.deferSendRead?.())) {
       diagnostic('composer.text_verified', {
         requestId: request.requestId, method: attempt.name, length: text.length, sendReady: Boolean(button),
       });
@@ -598,6 +647,7 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
       });
     }
   }
+  if (options.deferSendRead && matchesText()) return;
 
   diagnostic('composer.text_verify_failed', {
     requestId: request.requestId,

@@ -213,15 +213,17 @@ test('ZIP attachments use the active composer file input alongside hidden camera
   assert.deepEqual(visibleNames, filenames);
 });
 
-for (const outcome of ['ready', 'progress', 'timeout', 'error']) {
+for (const outcome of ['ready', 'progress', 'late receipt', 'timeout', 'error']) {
   test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
     let state = uploadFixture.uploading;
     let notify;
     let expire;
     let timerCount = 0;
+    let uploadChanges = 0;
     let disconnected = false;
     const events = [];
-    const input = { getAttribute: () => null, hasAttribute: () => false, dispatchEvent() {} };
+    const input = { getAttribute: () => null, hasAttribute: () => false,
+      dispatchEvent(event) { if (event.type === 'change') uploadChanges++; } };
     const root = {
       getAttribute: name => name === 'aria-busy' && state.busy ? 'true' : null,
       querySelectorAll(selector) {
@@ -233,9 +235,13 @@ for (const outcome of ['ready', 'progress', 'timeout', 'error']) {
       },
     };
     const body = {};
-    const sandbox = vm.createContext({ File, Blob, Event: class {},
+    const sandbox = vm.createContext({ File, Blob, Event: class { constructor(type) { this.type = type; } },
       document: { body },
-      setTimeout(callback, timeout) { assert.equal(timeout, 520_000); expire = callback; return ++timerCount; },
+      setTimeout(callback, timeout) {
+        assert.ok(timeout === 520_000 || timeout === 2_000);
+        expire = callback;
+        return ++timerCount;
+      },
       clearTimeout() { expire = null; },
       MutationObserver: class {
         constructor(callback) { notify = callback; }
@@ -269,7 +275,12 @@ for (const outcome of ['ready', 'progress', 'timeout', 'error']) {
       notify();
       assert.equal(timerCount, before + 1, 'a percentage regression cannot renew the idle budget');
     }
-    if (outcome === 'ready' || outcome === 'progress') {
+    if (outcome === 'late receipt') {
+      expire();
+      assert.equal(disconnected, false);
+      assert.equal(uploadChanges, 1);
+    }
+    if (outcome === 'ready' || outcome === 'progress' || outcome === 'late receipt') {
       state = uploadFixture.settled;
       notify();
       await pending;
@@ -280,6 +291,8 @@ for (const outcome of ['ready', 'progress', 'timeout', 'error']) {
       if (outcome === 'timeout') {
         state = { visibleFiles: 0, busy: false, sendEnabled: true };
         expire();
+        assert.equal(disconnected, false);
+        expire();
       } else {
         state = { ...uploadFixture.settled, error: ' Upload failed' };
         notify();
@@ -289,6 +302,7 @@ for (const outcome of ['ready', 'progress', 'timeout', 'error']) {
     }
     assert.equal(disconnected, true);
     assert.equal(expire, null);
+    assert.equal(uploadChanges, 1);
   });
 }
 
