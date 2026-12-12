@@ -156,6 +156,9 @@ test('generated downloads fail closed for unmatched messages, ambiguous paths, a
   for (const resolvedUrl of [
     'https://example.net/backend-api/estuary/content?fn=result.csv',
     'https://chatgpt.com/backend-api/estuary/content?fn=another.csv',
+    'https://chatgpt.com/backend-api/estuary/content?id=file_valid&sig=EXAMPLE&fn=another.csv',
+    'https://chatgpt.com/backend-api/estuary/content?id=file_valid&id=file_other&sig=EXAMPLE',
+    'https://chatgpt.com/backend-api/estuary/content?id=file_valid',
     'https://user@chatgpt.com/backend-api/estuary/content?fn=result.csv',
   ]) {
     const result = await readGeneratedFile('assistant', 'result.csv', { url, fetch: async target => Response.json(
@@ -163,6 +166,57 @@ test('generated downloads fail closed for unmatched messages, ambiguous paths, a
     ) });
     assert.deepEqual(result, { status: 'unavailable', reason: 'unsupported_download', fileReferenced: true });
   }
+});
+
+test('a generated historical file with an opaque signed URL requires the response to confirm its filename', async () => {
+  const root = 'tools/chrome-bridge-extension';
+  const scriptPaths = ['shared/transferIntegrity.js', 'shared/artifactImage.js', 'content/conversationReconciliation.js', 'content/artifactTransfer.js'];
+  const scripts = await Promise.all(scriptPaths.map(file => fs.readFile(`${root}/${file}`, 'utf8')));
+  const chat = record();
+  const reference = 'sandbox:/mnt/data/report.tar.xz';
+  chat.mapping['assistant-node'].message.content.parts = [`<link href="${reference}">Download</link>`];
+  const signedUrl = 'https://chatgpt.com/backend-api/estuary/content?id=file_archive&sig=EXAMPLE';
+  let disposition;
+  const messages = [];
+  const sandbox = vm.createContext({ location: new URL(url), URL, AbortController, setTimeout, clearTimeout,
+    crypto: globalThis.crypto, TextDecoder, btoa,
+    fetch: async (target, options) => {
+      if (new URL(target).pathname.endsWith('/interpreter/download')) {
+        return Response.json({ download_url: signedUrl });
+      }
+      if (target !== signedUrl) {
+        assert.equal(target, 'https://chatgpt.com/backend-api/conversation/conversation');
+        return Response.json(chat);
+      }
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.mode, 'same-origin');
+      const headers = { 'content-type': 'application/x-xz' };
+      if (disposition) headers['content-disposition'] = disposition;
+      return new Response(new Uint8Array([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0]), { headers });
+    } });
+  for (const script of scripts) vm.runInContext(script, sandbox);
+  const transfer = sandbox.ChatGptArtifactTransfer.createArtifactTransfer({
+    CONFIG: {}, isBrowserOnlyArtifactUrl: () => false, isCurrentPageNavigationUrl: () => false,
+    diagnostic() {}, EXTENSION_API: { httpRequest: () => assert.fail('Exact downloads must stay in the source origin') },
+    send: body => messages.push(body),
+  });
+  const command = { commandId: 'read', type: 'artifact.history.read',
+    artifact: { id: 'archive', kind: 'file', name: 'report.tar.xz', url: reference,
+      historySource: { sessionId: 'conversation', messageId: 'assistant' } } };
+  for (const header of ['', 'attachment; filename="other.tar.xz"']) {
+    disposition = header;
+    await transfer.handleArtifactFetch(command);
+    assert.equal(messages.length, 1);
+    const [error] = messages.splice(0);
+    assert.equal(error.type, 'command.error');
+    assert.match(error.message, /did not confirm the requested file name/);
+  }
+  disposition = 'attachment; filename="report.tar.xz"';
+  await transfer.handleArtifactFetch(command);
+  assert.equal(messages.at(-1).type, 'artifact.data.done', messages.at(-1).message);
+  assert.equal(messages.at(-1).name, 'report.tar.xz');
+  assert.doesNotMatch(JSON.stringify(messages), /EXAMPLE/);
 });
 
 test('historical layout downloads retain exact paths for both targeted and file-only reads', async () => {

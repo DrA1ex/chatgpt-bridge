@@ -378,13 +378,23 @@
     const payload = await response.json();
     let download;
     try { download = new URL(text(payload?.download_url), page.origin); } catch { return { status: 'unavailable', reason: 'unsupported_download' }; }
-    const identity = download.searchParams.getAll(uploaded ? 'id' : 'fn');
     if (download.origin !== page.origin || download.username || download.password
-      || download.pathname !== '/backend-api/estuary/content' || identity.length !== 1
-      || identity[0] !== (uploaded ? reference : expected.fileName)) {
+      || download.pathname !== '/backend-api/estuary/content') {
       return { status: 'unavailable', reason: 'unsupported_download' };
     }
-    return { status: 'available', url: download.href };
+    const ids = download.searchParams.getAll('id');
+    const names = download.searchParams.getAll('fn');
+    if (uploaded ? ids.length === 1 && ids[0] === reference : names.length === 1 && names[0] === expected.fileName) {
+      return { status: 'available', url: download.href };
+    }
+    // Estuary can sign an opaque file ID without including the basename.
+    // The byte response then has to prove the name in Content-Disposition.
+    const signatures = download.searchParams.getAll('sig');
+    if (!uploaded && !names.length && ids.length === 1 && /^file[-_][a-zA-Z0-9_-]{1,128}$/.test(ids[0])
+      && signatures.length === 1 && signatures[0]) {
+      return { status: 'available', url: download.href, requireResponseName: true };
+    }
+    return { status: 'unavailable', reason: 'unsupported_download' };
   }
 
   async function readGeneratedFile(assistantMessageId, fileName, deps = {}) {

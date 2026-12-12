@@ -125,6 +125,8 @@ A resource row can pair a named preview with a download button revealed by keybo
 
 Some generated file cards display a plain **Download** button whose source names an interpreter file under `/mnt/data`. Resolve that file through the same conversation and final assistant message as the button. Use the same-origin interpreter download request and verify the returned file name before reading the bytes. A proven card reference takes this path without activating the button. Other download controls use the existing browser capture paths.
 
+The Estuary download URL may provide the exact filename in `fn` or identify the file with a signed opaque ID. For an opaque ID, require the exact filename in the byte response's `Content-Disposition` header before streaming the file.
+
 Imported artifact cards use `artifact.history.read` with the exact conversation, assistant message and sandbox reference. The connected tab reads that conversation through its signed-in session and stays on its current page. The command can run during an active request and returns only the verified file bytes through the artifact transfer protocol.
 
 Imported user attachments use the same command with the original user message, attachment position, name and available size. The extension resolves the upload ID from that exact message, requests a download scoped to the conversation and verifies the returned same-origin content URL identifies that upload. The upload ID and signed URL remain in the browser.

@@ -82,7 +82,9 @@
           if (resolved.status !== 'available') {
             throw new Error(`ChatGPT could not provide this file (${resolved.reason || resolved.status})`);
           }
-          const data = await fetchArtifactData(resolved.url, artifact, signal, { sameOrigin: true, uploaded });
+          const data = await fetchArtifactData(resolved.url, artifact, signal, {
+            sameOrigin: true, uploaded, requireResponseName: resolved.requireResponseName,
+          });
           if (data.name !== artifact.name) throw new Error('ChatGPT returned a different file name');
           await streamArtifactPayload(commandId, artifact, { ...data,
             captureSource: uploaded ? 'chatgpt-user-upload' : 'chatgpt-interpreter-file',
@@ -356,7 +358,9 @@
           if (generated) diagnostic('artifact.interpreter_file.lookup', { artifactId: artifact.id, status: generated.status, reason: generated.reason });
           if (generated?.fileReferenced) {
             if (generated.status !== 'available') throw new Error(`ChatGPT could not provide this generated file (${generated.reason})`);
-            const data = await fetchArtifactData(generated.url, artifact, signal);
+            const data = await fetchArtifactData(generated.url, { ...artifact, name: fileName }, signal, {
+              sameOrigin: true, requireResponseName: generated.requireResponseName,
+            });
             return { ...data, captureSource: 'chatgpt-interpreter-file' };
           }
           if (materializationControl.cancelled) throw new Error('Artifact command cancelled');
@@ -816,7 +820,7 @@
       send({ type: 'artifact.data.done', commandId, artifactId: artifact.id, name, mime, filePath, size: download.size || 0, totalChunks: 0, encodedSize: 0, captureSource: download.captureSource || 'chrome-downloads', ...browserDownloadIdentity });
     }
   
-    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false } = {}) {
+    async function fetchArtifactData(url, artifact, signal = null, { sameOrigin = false, uploaded = false, requireResponseName = false } = {}) {
       if (url.startsWith('data:')) {
         const match = url.match(/^data:([^;,]+)?;base64,(.+)$/);
         if (!match) throw new Error('Unsupported data URL artifact');
@@ -835,6 +839,11 @@
           : await fetch(url, options);
         diagnostic?.('artifact.retrieval.response', { artifactId: artifact.id, context: 'content', status: response.status });
         if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
+        const responseName = filenameFromContentDisposition(response.headers.get('content-disposition') || '');
+        if (requireResponseName && responseName !== artifact.name) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error('ChatGPT did not confirm the requested file name');
+        }
         const bytes = sameOrigin
           ? await readBoundedArtifactBytes(response, uploaded ? artifact.size : undefined)
           : new Uint8Array(await response.arrayBuffer());
@@ -845,8 +854,7 @@
           const safeMime = image || (mime.startsWith('image/') ? 'application/octet-stream' : mime);
           return { name: artifact.name, mime: safeMime, bytes };
         }
-        const contentDisposition = response.headers.get('content-disposition') || '';
-        const name = filenameFromContentDisposition(contentDisposition) || artifact.name || guessNameFromUrl(url) || 'artifact';
+        const name = responseName || artifact.name || guessNameFromUrl(url) || 'artifact';
         return { name, mime, bytes: validateArtifactBytes(bytes, { ...artifact, name, mime }, url) };
       } catch (fetchErr) {
         if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID' || fetchErr.code === 'CHATGPT_RATE_LIMIT'
