@@ -1,5 +1,5 @@
 {
-  "source": "Sanitized ChatGPT composer with a binary upload and two inline Library references. The regression models Send becoming ready after the old wait expired.",
+  "source": "Sanitized ChatGPT composer with a binary upload and two inline Library references. A live rollover draft showed two copies of the opener and both references after paste.",
   "message": "Compare the two Library files with the uploaded archive.",
   "references": [
     {

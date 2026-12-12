@@ -88,7 +88,8 @@ export function loopSummary(loop) {
   const pending = loop.status !== 'running' && loop.pendingRollover;
   let rollover = '';
   if (pending?.openDelivery === 'proved_not_started') rollover = 'Replacement tab open ended before dispatch';
-  else if (pending?.target) rollover = 'Replacement tab admitted, delivery unconfirmed';
+  else if (pending?.target) rollover = loop.decision?.errorCode === 'ATTACHMENTS_MISSING_BEFORE_SUBMIT'
+    ? 'Replacement tab admitted' : 'Replacement tab admitted, delivery unconfirmed';
   else if (Number.isInteger(pending?.createdBrowserTabId)) rollover = 'Replacement tab created, connection unconfirmed';
   else if (pending) rollover = 'Replacement tab creation unconfirmed';
   const turnText = loop.maxIterations > 0 ? `Turn ${loop.iteration} of ${loop.maxIterations}` : `Turn ${loop.iteration} (unlimited)`;

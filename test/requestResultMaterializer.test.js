@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RequestResultMaterializer } from '../src/bridge/coordinator/requestResultMaterializer.js';
-import { RequestTerminalCode } from '../src/bridge/state/requestEvents.js';
+import { RequestTerminalCode, SubmissionState } from '../src/bridge/state/requestEvents.js';
 
 function setup(artifacts = []) {
   const state = { requestId: 'request', answer: 'old stream', thinking: '', artifacts,
@@ -25,6 +25,22 @@ test('canonical observation recovers a missing projection and preserves message 
   assert.equal(state.result.answer, 'Final answer');
   assert.equal(state.result.messageId, 'assistant-id');
   assert.equal(state.result.userTurnKey, 'user-id');
+});
+
+test('pre-submit attachment rejection exposes non-delivery only with proof and no previous submission', async () => {
+  for (const [provenNotExecuted, submission, delivery] of [
+    [true, SubmissionState.ACCEPTED, 'proved_not_started'],
+    [false, SubmissionState.ACCEPTED, undefined],
+    [true, SubmissionState.SUBMITTED, undefined],
+  ]) {
+    const { state, materializer, canonical } = setup();
+    canonical.submission = submission;
+    canonical.terminal = { code: RequestTerminalCode.EFFECT_FAILED, message: 'Attachment verification stopped Send',
+      evidence: { code: 'ATTACHMENTS_MISSING_BEFORE_SUBMIT', effectType: 'prompt.submit', provenNotExecuted } };
+    await materializer.finishFromCanonicalState(state, canonical);
+    assert.equal(state.error.code, 'ATTACHMENTS_MISSING_BEFORE_SUBMIT');
+    assert.equal(state.error.delivery, delivery);
+  }
 });
 
 test('artifact settlement failure terminates the runtime with a specific error', async () => {

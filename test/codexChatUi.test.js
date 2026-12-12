@@ -704,6 +704,9 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
     pendingRollover: { createdBrowserTabId: 14 } }), /Replacement tab created, connection unconfirmed$/);
   assert.match(loopSummary({ ...loop, status: 'stopped', pendingRollover: { target: { browserTabId: 22 } } }),
     /Replacement tab admitted, delivery unconfirmed$/);
+  assert.match(loopSummary({ ...loop, status: 'failed', pendingRollover: { target: { browserTabId: 22 } },
+    decision: { errorCode: 'ATTACHMENTS_MISSING_BEFORE_SUBMIT' }, reason: 'The prompt was not sent.' }),
+    /The prompt was not sent\. · Replacement tab admitted$/);
   assert.match(loopSummary({ ...loop, status: 'blocked', pendingRollover: { openDelivery: 'proved_not_started' } }),
     /Replacement tab open ended before dispatch$/);
 });

@@ -71,7 +71,7 @@ test('ordinary send becomes ready on a DOM mutation while hidden-tab timers are 
 
 const libraryComposer = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/library-composer-readiness.json', import.meta.url), 'utf8'));
 
-for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed text', 'ended request']) {
+for (const outcome of ['populated draft', 'late Send', 'disabled Send', 'wrong file ID', 'changed text', 'ended request']) {
   test(`Library submission handles ${outcome}`, async () => {
     const { sandbox } = await bootstrapExtensionContentRuntime();
     const library = sandbox.ChatGptLibraryFileMentions;
@@ -97,10 +97,10 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
     };
     sandbox.ClipboardEvent = class { constructor(type, data) { Object.assign(this, { type }, data); } };
     sandbox.InputEvent = class { constructor(type) { this.type = type; } };
-    let replacedEditor = null;
+    let selectedEditor = null;
     sandbox.window.getSelection = () => ({
-      removeAllRanges() { replacedEditor = null; },
-      addRange(range) { replacedEditor = range.element; },
+      removeAllRanges() { selectedEditor = null; },
+      addRange(range) { selectedEditor = range.element; },
     });
     sandbox.document.createRange = () => ({ selectNodeContents(element) { this.element = element; } });
     const advance = (to) => {
@@ -114,13 +114,22 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
 
     let clicks = 0;
     let pastes = 0;
+    const hasDraft = outcome === 'populated draft';
+    let draftText = hasDraft ? submittedText : '';
+    let liveMentions = hasDraft ? libraryComposer.mentions : [];
     let sendEnabled = outcome === 'wrong file ID' || outcome === 'changed text';
     const send = {
       isConnected: true,
       getAttribute(name) {
         return name === 'aria-disabled' ? String(!sendEnabled) : libraryComposer.sendButton[name] ?? null;
       },
-      click() { clicks++; editor.innerText = ''; editor.textContent = ''; },
+      click() {
+        assert.equal(editor.innerText, submittedText);
+        assert.equal(liveMentions.length, references.length);
+        clicks++;
+        editor.innerText = editor.textContent = '';
+        liveMentions = [];
+      },
     };
     const form = {
       tagName: 'FORM', matches: () => false,
@@ -129,21 +138,31 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
     };
     const main = { isConnected: true, contains: node => node === editor, querySelectorAll: () => [] };
     const editor = {
-      tagName: 'DIV', isContentEditable: true, innerText: submittedText, textContent: submittedText,
+      tagName: 'DIV', isContentEditable: true, innerText: draftText, textContent: draftText,
       getAttribute: name => name === 'contenteditable' ? 'true' : null,
       closest: selector => selector === 'form' ? form : main,
       focus() {},
-      querySelectorAll: () => libraryComposer.mentions.map((attributes, index) => ({
+      querySelectorAll: () => liveMentions.map((attributes, index) => ({
         getAttribute: name => outcome === 'wrong file ID' && index === 1 && name === 'chatgpt-library-file-mention-file-id'
           ? 'file_000000000003' : attributes[name] ?? null,
       })),
       dispatchEvent(event) {
         if (event.type !== 'paste') return;
-        assert.equal(replacedEditor, this);
+        assert.equal(selectedEditor, this);
         pastes++;
         const text = event.clipboardData.get('text/plain');
-        this.innerText = this.textContent = outcome === 'changed text' ? `${text}\nExtra text` : text;
+        // The live editor pastes into its current document when its model still contains the draft.
+        draftText = [draftText, text].filter(Boolean).join('\n');
+        liveMentions = [...liveMentions, ...libraryComposer.mentions];
+        this.innerText = this.textContent = outcome === 'changed text' ? `${draftText}\nExtra text` : draftText;
       },
+    };
+    sandbox.document.execCommand = command => {
+      assert.equal(command, 'delete');
+      assert.equal(selectedEditor, editor);
+      editor.innerText = editor.textContent = '';
+      queueMicrotask(() => { draftText = ''; liveMentions = []; });
+      return true;
     };
     sandbox.document.querySelectorAll = selector => selector.includes('#prompt-textarea[contenteditable]') ? [editor] : [];
     const request = { requestId: 'library-submit', options: {} };
@@ -160,8 +179,9 @@ for (const outcome of ['late Send', 'disabled Send', 'wrong file ID', 'changed t
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(pastes, 1);
     assert.equal(clicks, 0);
+    if (hasDraft) assert.deepEqual(liveMentions, libraryComposer.mentions);
 
-    if (outcome === 'late Send' || outcome === 'ended request') {
+    if (hasDraft || outcome === 'late Send' || outcome === 'ended request') {
       advance(1_600);
       if (outcome === 'ended request') activeRequest = null;
       sendEnabled = true;

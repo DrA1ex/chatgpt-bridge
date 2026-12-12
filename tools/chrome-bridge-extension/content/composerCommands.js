@@ -137,7 +137,7 @@ function composerTextValue(element) {
   return String(element.value ?? element.innerText ?? element.textContent ?? '');
 }
 
-function restoreComposerText(element, value = '') {
+async function restoreComposerText(element, value = '') {
   if (!element) return;
   const text = String(value || '');
   if (!text) {
@@ -145,7 +145,7 @@ function restoreComposerText(element, value = '') {
     return;
   }
   if (element.tagName === 'TEXTAREA' || element.tagName === 'INPUT') setComposerTextByNativeValue(element, text);
-  else setComposerTextByPaste(element, text);
+  else await setComposerTextByPaste(element, text);
 }
 
 function assertSteerWindowOpen(request, stopVisible) {
@@ -348,8 +348,7 @@ async function enterPrompt(message, request, options = {}) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
   if (library) {
-    composer.focus();
-    setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
+    await setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
     const matches = () => {
       const liveComposer = findComposer();
       return library.matches(liveComposer, mentions) && composerMatchesText(liveComposer, expectedText);
@@ -395,7 +394,7 @@ async function enterPrompt(message, request, options = {}) {
   } catch (error) {
     evidenceWaiter?.cancel?.();
     if (error?.code === 'COMPOSER_TEXT_CHANGED' || (kind === 'steer' && error?.provenNotExecuted === true)) {
-      try { restoreComposerText(composer, composerBeforeText); } catch {}
+      try { await restoreComposerText(composer, composerBeforeText); } catch {}
       diagnostic(`${kind}.submit.rolled_back`, {
         requestId: request?.requestId || '',
         code: String(error?.code || ''),
@@ -415,7 +414,7 @@ async function enterPrompt(message, request, options = {}) {
   const textStillPresent = Boolean(expectedText.trim() && composerMatchesText(currentComposer, expectedText));
   const generationActive = Boolean(findStopButton() || isGenerating());
   if (textStillPresent && !generationActive && (kind !== 'prompt' || !options.onSubmissionBoundary)) {
-    try { restoreComposerText(currentComposer, composerBeforeText); } catch {}
+    try { await restoreComposerText(currentComposer, composerBeforeText); } catch {}
     diagnostic('prompt.submit.rolled_back', {
       requestId: request?.requestId || '',
       kind,
@@ -609,7 +608,12 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
   throw new Error('COMPOSER_TEXT_VERIFY_FAILED: ChatGPT did not expose an enabled send control after bounded composer input attempts');
 }
 
-function setComposerTextByPaste(element, text, html) {
+async function setComposerTextByPaste(element, text, html) {
+  if (composerTextValue(element).trim()) {
+    clearComposerElement(element);
+    // Let ProseMirror observe the deletion before paste reads its editor state.
+    await Promise.resolve();
+  }
   selectComposerContents(element);
   const data = new DataTransfer();
   data.setData('text/plain', text);
