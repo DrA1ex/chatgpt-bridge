@@ -16,32 +16,39 @@
   const OVERLAY_BLOCKED_EVENTS = new Set(['wheel', 'dragstart', 'drop', 'paste', 'contextmenu']);
   const styles = `
     :host {
-      all: initial; position: fixed; inset: 0; z-index: 2147483647;
-      box-sizing: border-box; width: auto; height: auto; margin: 0; padding: 20px; border: 0;
-      max-width: none; max-height: none;
-      display: grid; place-items: center; overflow: hidden; overscroll-behavior: contain; touch-action: none;
-      background: rgb(0 0 0 / 24%); color: #20232a; color-scheme: light dark;
-      font: 14px/1.5 system-ui, sans-serif;
+      all: initial; position: fixed; inset: auto 16px 16px auto; z-index: 2147483647;
+      width: min(320px, calc(100vw - 32px)); height: auto; margin: 0; padding: 0; border: 0;
+      display: block; overflow: visible; background: transparent; color: #242424; color-scheme: light dark;
+      font: 12px/1.35 system-ui, sans-serif;
     }
-    :host(.notice) { place-items: end end; pointer-events: none; background: transparent; padding-bottom: 24px; }
+    :host(.notice) { pointer-events: none; }
     section {
-      box-sizing: border-box; width: min(100%, 340px); padding: 20px 24px;
-      background: #fff; border: 1px solid #d5d8e0; border-radius: 14px;
-      box-shadow: 0 12px 40px rgb(0 0 0 / 24%);
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px;
+      box-sizing: border-box; padding: 8px 10px 8px 12px;
+      background: #fafafa; border: 1px solid #dedede; border-radius: 12px;
+      box-shadow: 0 3px 14px rgb(0 0 0 / 10%);
     }
-    strong { display: block; font-size: 17px; }
-    p { margin: 6px 0 0; overflow-wrap: anywhere; color: #50596a; }
+    strong { grid-column: 1; grid-row: 1; font-weight: 600; }
+    strong::before {
+      content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: 6px;
+      border-radius: 50%; background: #a26d26; vertical-align: 2px;
+    }
+    p { grid-column: 1; grid-row: 2; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5b5b5b; }
     button {
-      margin-top: 16px; padding: 8px 13px; font: inherit; font-weight: 600; cursor: pointer;
-      border: 1px solid #b1b8c5; border-radius: 8px; background: transparent; color: inherit;
+      grid-column: 2; grid-row: 1 / span 2;
+      padding: 6px 8px; min-height: 30px; font: inherit; font-weight: 600; cursor: pointer;
+      border: 1px solid #d0d0d0; border-radius: 7px; background: transparent; color: inherit;
     }
+    :host(.notice) section { display: block; padding: 10px 12px; }
+    :host(.notice) strong::before { content: none; }
     button:hover { background: rgb(125 125 125 / 12%); }
     button:focus-visible { outline: 2px solid #4873d3; outline-offset: 3px; }
     @media (prefers-color-scheme: dark) {
-      :host { color: #eef0f6; }
-      section { background: #242831; border-color: #454b59; }
-      p { color: #c3cad7; }
-      button { border-color: #686e7c; }
+      :host { color: #eee; }
+      section { background: #222; border-color: #424242; }
+      strong::before { background: #d3a15e; }
+      p { color: #bcbcbc; }
+      button { border-color: #606060; }
     }
   `;
 
@@ -118,13 +125,14 @@
     function render() {
       clearNotice();
       if (!overlay) {
-        const { host, card } = makeCard('ChatGPT Bridge is using this tab');
+        const { host, card } = makeCard('Bridge is using this tab');
         if (typeof host.showPopover === 'function') host.setAttribute('popover', 'manual');
         const detail = document.createElement('p');
         detail.setAttribute('role', 'status');
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = 'Allow manual input';
+        button.textContent = 'Manual input';
+        button.setAttribute('aria-label', 'Allow manual input');
         button.addEventListener('click', () => {
           manualKey = activity.key;
           removeOverlay();
@@ -146,7 +154,10 @@
       }
       const title = document.title.trim().slice(0, 100);
       const detail = title ? `${PHASES[activity.phase]} · ${title}` : PHASES[activity.phase];
-      if (overlay.detail.textContent !== detail) overlay.detail.textContent = detail;
+      if (overlay.detail.textContent !== detail) {
+        overlay.detail.textContent = detail;
+        overlay.detail.title = detail;
+      }
       placeOverlay();
     }
 
