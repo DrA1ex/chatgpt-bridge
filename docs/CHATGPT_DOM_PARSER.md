@@ -68,6 +68,8 @@ The content script records:
 
 The DOM observer may be installed before submission, but turn capture remains disarmed until the baseline has been recorded. After Send, the parser accepts only a new matching user turn. A mutation observed during click confirmation must be consumed immediately rather than waiting for a second mutation.
 
+New-chat navigation requires the home route, a ready empty composer and an empty transcript to stay stable together. A delayed picker opening or selection is checked before another activation. Once the draft matches, the executor waits for the live Send control and rechecks the request and conversation at the click boundary. A final transcript read can confirm a missed mutation at the acknowledgement deadline.
+
 On the current ChatGPT composer, typing a correction can replace Stop with Send
 while generation is active. The extension stages the correction, checks the
 anchored response's completion controls before clicking, and requires a new

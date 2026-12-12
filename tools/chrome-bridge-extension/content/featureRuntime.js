@@ -111,6 +111,7 @@
       EXTENSION_VERSION,
       canNavigateForHistory: () => !isGenerating() && !getActiveRequest(),
       chatPageReadiness: (...args) => preparationApi?.chatPageReadiness(...args),
+      getTurnNodes: turnApi.getTurnNodes,
       delay,
       diagnostic,
       extensionRequest,

@@ -76,6 +76,7 @@ function makeHarness({
     },
     getActiveRequest: () => request,
     getCurrentSession: () => ({ id: sessionId }),
+    waitForNewSession: async () => page.pageReady === true && !composerText,
     pagePresence: () => page,
     readIntelligenceState: async () => intelligence,
     findComposer: () => composer,
@@ -101,11 +102,15 @@ function makeHarness({
   };
 }
 
-function uploadDispatchEvidence(status) {
+function dispatchEvidence(status, kind) {
   return { preconditionsHash: 'expected-hash', backgroundEvidence: { effect: {
     status, dispatchedAt: status === 'planned' ? 0 : 1,
-    kind: 'attachments.upload', effectId: 'effect-1', requestId: 'request-1', preconditionsHash: 'expected-hash',
+    kind, effectId: 'effect-1', requestId: 'request-1', preconditionsHash: 'expected-hash',
   } } };
+}
+
+function uploadDispatchEvidence(status) {
+  return dispatchEvidence(status, 'attachments.upload');
 }
 
 const cases = [
@@ -124,8 +129,27 @@ const cases = [
   {
     name: 'session apply is not started when its stage was never reached',
     options: { request: { requestId: 'request-1', phase: 'page_ready', options: {}, responseEpoch: 1 }, sessionId: 'old' },
-    payload: { effectType: 'session.apply', evidence: { desiredSessionId: 'new', previousSessionId: 'old' } },
+    payload: { effectType: 'session.apply', evidence: { desiredSessionId: 'new', previousSessionId: 'old' },
+      ...dispatchEvidence('planned', 'session.apply') },
     outcome: 'not_started', reason: 'session_stage_not_reached',
+  },
+  {
+    name: 'a different existing conversation cannot confirm a new chat after reload',
+    options: { sessionId: 'other' },
+    payload: { effectType: 'session.apply', preconditions: { newSession: true }, evidence: { previousSessionId: 'old' } },
+    outcome: 'uncertain', reason: 'session_identity_does_not_prove_effect',
+  },
+  {
+    name: 'a stable empty composer confirms a new chat after reload',
+    options: { sessionId: 'new', page: { pageReady: true } },
+    payload: { effectType: 'session.apply', preconditions: { newSession: true } },
+    outcome: 'succeeded', reason: 'new_session_identity_observed',
+  },
+  {
+    name: 'stale executor phase cannot authorize a second model change',
+    options: { request: { requestId: 'request-1', phase: 'page_ready' } },
+    payload: { effectType: 'model.apply', preconditions: { model: 'gpt-5' }, ...dispatchEvidence('dispatched', 'model.apply') },
+    outcome: 'uncertain', reason: 'selected_intelligence_does_not_match_expected',
   },
   {
     name: 'model apply succeeds only when both selected values match',

@@ -93,3 +93,34 @@ test('an already selected session still waits for page readiness and route stabi
   assert.equal(session.id, harness.targetId);
   assert.ok(Date.now() - started >= 1_100);
 });
+
+for (const outcome of ['late route', 'unchanged route', 'stale transcript', 'existing draft']) {
+  test(`new chat verifies the route and empty composer after one click with ${outcome}`, async () => {
+    const location = new URL('https://chatgpt.com/c/previous');
+    let now = 0;
+    let clicks = 0;
+    const button = {
+      getAttribute: name => name === 'aria-label' ? 'New chat' : null,
+      click() { clicks++; },
+    };
+    const document = { readyState: 'complete', querySelectorAll: () => [button] };
+    const context = { location, document, URL, Date: { now: () => now } };
+    vm.runInNewContext(SESSION_COMMANDS, context);
+    const api = context.ChatGptSessionCommands.createSessionCommands({
+      CONFIG: { pageReadySettleMs: 200, sessionSelectTimeoutMs: 2_000 },
+      delay: async ms => {
+        now += ms;
+        if (now >= 1_000 && outcome !== 'unchanged route') location.pathname = '/';
+      },
+      isVisible: () => true, visibleText: () => '',
+      getTurnNodes: () => now < 1_400 || outcome === 'stale transcript' ? [{}] : [],
+      chatPageReadiness: () => ({ ready: true, url: location.href,
+        composer: { value: outcome === 'existing draft' ? 'Draft' : '' } }),
+    });
+    if (outcome === 'late route') {
+      assert.equal((await api.openNewSession()).id, 'new');
+      assert.ok(now >= 1_600);
+    } else await assert.rejects(api.openNewSession(), /empty new ChatGPT conversation/);
+    assert.equal(clicks, 1);
+  });
+}

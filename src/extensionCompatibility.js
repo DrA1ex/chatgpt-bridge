@@ -13,7 +13,7 @@ export const EXTENSION_COMPATIBILITY = Object.freeze({
   minProtocolVersion: 5,
   maxProtocolVersion: 5,
   minExtensionVersion: '2.9.7',
-  recommendedExtensionVersion: '2.9.32',
+  recommendedExtensionVersion: '2.9.33',
   minContentVersion: '4.9.7',
 });
 

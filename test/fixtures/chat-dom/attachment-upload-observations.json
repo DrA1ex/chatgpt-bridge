@@ -10,6 +10,11 @@
   },
   "uploading": { "visibleFiles": 1, "busy": true, "sendEnabled": false },
   "settled": { "visibleFiles": 1, "busy": false, "sendEnabled": false },
+  "progressRemount": {
+    "source": "Regression sequence using the sanitized composer states. The first idle frame is followed by another visible progress indicator.",
+    "gapMs": 150,
+    "resumed": { "visibleFiles": 1, "busy": true, "percent": 85 }
+  },
   "renamedFile": {
     "source": "Sanitized file card in the active ChatGPT composer after a ZIP upload. The rail carries data-composer-attachments and the preview button's accessible label carries the complete filename.",
     "originalName": "archive.zip",

@@ -386,7 +386,7 @@ test('composer steering observes the real send control without relying on hidden
 
 
 
-async function exerciseSteerControl({ finishAt = '' } = {}) {
+async function exerciseSteerControl({ finishAt = '', earlyTimer = false, replaceButton = false } = {}) {
   const { sandbox } = await bootstrapExtensionContentRuntime();
   let mutationCallback = null;
   let stopVisible = true;
@@ -413,7 +413,7 @@ async function exerciseSteerControl({ finishAt = '' } = {}) {
     if (timer) timer.active = false;
   };
 
-  const sendButton = {
+  let sendButton = {
     disabled: false,
     isConnected: true,
     getAttribute(name) {
@@ -487,8 +487,14 @@ async function exerciseSteerControl({ finishAt = '' } = {}) {
   const settleTimer = Array.from(timers.values()).find((timer) => timer.active && timer.delayMs === 350);
   assert.ok(settleTimer, 'expected the 350ms steering stability timer');
   if (finishAt === 'settle') responseFinished = true;
-  now += 350;
+  now += earlyTimer ? 349 : 350;
   settleTimer.callback();
+  if (earlyTimer) {
+    const lastMillisecond = Array.from(timers.values()).find(timer => timer.active && timer.delayMs === 1);
+    assert.ok(lastMillisecond);
+    now++;
+    lastMillisecond.callback();
+  }
 
   function isClosed(error) {
     return error.code === 'STEER_WINDOW_CLOSED' && error.provenNotExecuted === true;
@@ -501,6 +507,11 @@ async function exerciseSteerControl({ finishAt = '' } = {}) {
 
   const control = await pending;
   assert.equal(control.button, sendButton);
+  if (replaceButton) {
+    sendButton = { ...sendButton };
+    control.button.isConnected = false;
+    control.button.click = () => assert.fail('stale Send button');
+  }
   const submit = () => commands.submitComposer(composer, request, { kind: 'steer', button: control.button });
   if (finishAt === 'submit') {
     responseFinished = true;
@@ -514,6 +525,10 @@ async function exerciseSteerControl({ finishAt = '' } = {}) {
 
 test('steering waits while Stop coexists with Send and clicks Send once after Stop goes away', async () => {
   await exerciseSteerControl();
+});
+
+test('steering handles a slightly early stability timer and a replaced Send button', async () => {
+  await exerciseSteerControl({ earlyTimer: true, replaceButton: true });
 });
 
 test('steering refuses a visible Send if the anchored response finishes during control settling', async () => {
@@ -636,7 +651,7 @@ test('artifact source lookup forwards both the stored turn key and turn index', 
 });
 
 
-test('prompt submission evidence is armed before click and resolves from a DOM mutation when timers are throttled', async () => {
+async function exercisePlainPrompt(timing) {
   const { sandbox } = await bootstrapExtensionContentRuntime();
   sandbox.HTMLTextAreaElement = class {};
   let mutationCallback = null;
@@ -647,7 +662,8 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
     observe() { observerArmed = true; }
     disconnect() {}
   };
-  sandbox.setTimeout = () => 1;
+  let deadline;
+  sandbox.setTimeout = callback => { deadline = callback; return 1; };
   sandbox.clearTimeout = () => {};
   sandbox.DataTransfer = class {
     constructor() { this.value = ''; }
@@ -659,19 +675,25 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
   sandbox.InputEvent = class { constructor(type) { this.type = type; } };
 
   const prompt = 'hidden tab prompt';
+  let changes = 0;
+  let clicks = 0;
+  let fallbackSubmits = 0;
   const userTurn = { textContent: prompt };
   const sendButton = {
-    disabled: false,
+    disabled: timing === 'late control',
     isConnected: true,
     getAttribute(name) { return name === 'data-testid' ? 'send-button' : null; },
     click() {
+      clicks++;
       assert.equal(composer.value, prompt);
       assert.equal(observerArmed, true, 'submission observer must be armed before the physical click');
+      if (timing === 'missed mutation') return;
       turns = [userTurn];
       mutationCallback([{ type: 'childList' }]);
     },
   };
   const form = {
+    requestSubmit() { fallbackSubmits++; },
     nodeType: 1,
     tagName: 'FORM',
     isConnected: true,
@@ -687,7 +709,7 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
   const composer = {
     nodeType: 1,
     tagName: 'TEXTAREA',
-    value: prompt,
+    value: '',
     disabled: false,
     readOnly: false,
     isConnected: true,
@@ -697,6 +719,7 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
     closest(selector) { return selector === 'form' ? form : selector.includes('main') ? main : null; },
     querySelectorAll() { return []; },
     dispatchEvent(event) {
+      if (event.type === 'input') changes++;
       if (event?.type === 'paste') this.value = String(event.clipboardData?.value || '');
       return true;
     },
@@ -716,15 +739,39 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
     return [];
   };
 
+  const request = { requestId: 'hidden-request', options: {} };
   const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
     CONFIG: { promptSubmitAckTimeoutMs: 4_000 },
+    getActiveRequest: () => request,
+    diagnostic(name) {
+      if (name === 'prompt.submit.ready' && timing === 'vanished control') sendButton.disabled = true;
+    },
     DOM_PARSER: sandbox.ChatGptDomParserCore,
     getTurnNodes() { return turns; },
     turnKey() { return 'user-hidden'; },
     turnRole() { return 'user'; },
     visibleText(node) { return node.textContent; },
   }));
-  const evidence = await commands.enterPrompt(prompt, { requestId: 'hidden-request', options: {} }, { kind: 'prompt' });
+  const pending = commands.enterPrompt(prompt, request, { kind: 'prompt' });
+  if (timing === 'vanished control') {
+    await assert.rejects(pending, { code: 'PROMPT_SUBMIT_NOT_READY', provenNotExecuted: true });
+    assert.equal(clicks, 0);
+    assert.equal(fallbackSubmits, 0);
+    return;
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  if (timing === 'late control') {
+    assert.equal(clicks, 0);
+    sendButton.disabled = false;
+    mutationCallback();
+  }
+  if (timing === 'missed mutation') {
+    turns = [userTurn];
+    deadline();
+  }
+  const evidence = await pending;
+  assert.equal(changes, 1);
+  assert.equal(clicks, 1);
   assert.equal(evidence.confirmed, true);
   assert.equal(evidence.reason, 'new_user_turn');
   assert.equal(evidence.turnKey, 'user-hidden');
@@ -735,7 +782,11 @@ test('prompt submission evidence is armed before click and resolves from a DOM m
     onSubmissionBoundary: () => { dispatched = true; },
   }), error => error.code === 'COMPOSER_TEXT_CHANGED' && error.provenNotExecuted === true);
   assert.equal(dispatched, false);
-});
+}
+
+for (const timing of ['immediate', 'late control', 'missed mutation', 'vanished control']) {
+  test(`plain prompt checks a single draft and live Send with ${timing}`, () => exercisePlainPrompt(timing));
+}
 
 test('composer submission accepts rendered padding before a Markdown URL with matching DOM text', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();
@@ -887,16 +938,17 @@ test('a proven unsubmitted passive prompt is rolled back instead of poisoning th
   sandbox.clearTimeout = globalThis.clearTimeout;
   const diagnostics = [];
   const loopRequest = { requestId: 'loop-stale', options: {} };
+  let current = { requestId: 'passive-stale', options: {} };
   const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
     CONFIG: { promptSubmitAckTimeoutMs: 1_000 },
     DOM_PARSER: sandbox.ChatGptDomParserCore,
-    getActiveRequest: () => loopRequest,
+    getActiveRequest: () => current,
     diagnostic(name, data) { diagnostics.push({ name, data }); },
     async delay() {},
   }));
 
   await assert.rejects(
-    commands.enterPrompt('stale passive workflow prompt', { requestId: 'passive-stale', options: {} }, { kind: 'passive' }),
+    commands.enterPrompt('stale passive workflow prompt', current, { kind: 'passive' }),
     (error) => {
       assert.equal(error.code, 'PROMPT_SUBMIT_NOT_EXECUTED');
       assert.equal(error.provenNotExecuted, true);
@@ -907,6 +959,7 @@ test('a proven unsubmitted passive prompt is rolled back instead of poisoning th
   assert.equal(diagnostics.some((entry) => entry.name === 'prompt.submit.rolled_back'), true);
 
   let atBoundary = false;
+  current = loopRequest;
   await assert.rejects(commands.enterPrompt('guarded Loop prompt', loopRequest, {
     kind: 'prompt', onSubmissionBoundary: () => { atBoundary = true; },
   }), error => {

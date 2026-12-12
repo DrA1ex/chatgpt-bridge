@@ -47,6 +47,7 @@
       turnKey,
       waitForChatPageReady,
       waitForDocumentReady,
+      waitForNewSession,
       waitForSubmittedUserTurnAnchor,
       pagePresence,
       readIntelligenceState,
@@ -132,17 +133,21 @@
           outcome = 'succeeded'; reason = 'page_readiness_observed';
         }
       } else if (effectType === 'session.apply') {
-        const desired = String(expected.desiredSessionId || expected.sessionId || preconditions.sessionId || request.options?.sessionId || '');
-        const newSession = Boolean(expected.newSession || request.options?.newSession);
+        const desired = String(expected.desiredSessionId || expected.sessionId || preconditions.desiredSessionId || preconditions.sessionId || request.options?.sessionId || '');
+        const newSession = Boolean(expected.newSession || preconditions.newSession || request.options?.newSession);
         const previousSessionId = String(expected.previousSessionId || '');
         Object.assign(evidence, { expectedSessionId: desired, newSession, previousSessionId });
         if (!desired && !newSession) {
           outcome = 'succeeded'; reason = 'no_session_change_requested';
+        } else if (newSession || desired === 'new') {
+          if (evidence.sessionId === 'new' && await waitForNewSession() && getActiveRequest() === request && getCurrentSession()?.id === 'new') {
+            outcome = 'succeeded'; reason = 'new_session_identity_observed';
+          } else if (undispatched && evidence.sessionId === previousSessionId) {
+            outcome = 'not_started'; reason = 'session_stage_not_reached';
+          } else reason = 'session_identity_does_not_prove_effect';
         } else if (desired && evidence.sessionId === desired) {
           outcome = 'succeeded'; reason = 'expected_session_observed';
-        } else if (newSession && evidence.sessionId && evidence.sessionId !== previousSessionId) {
-          outcome = 'succeeded'; reason = 'new_session_identity_observed';
-        } else if (phaseRank(request.phase) < 3 && evidence.sessionId === previousSessionId) {
+        } else if (undispatched && evidence.sessionId === previousSessionId) {
           outcome = 'not_started'; reason = 'session_stage_not_reached';
         } else reason = 'session_identity_does_not_prove_effect';
       } else if (effectType === 'model.apply') {
@@ -164,12 +169,12 @@
             });
             if (modelMatches && effortMatches) {
               outcome = 'succeeded'; reason = 'selected_intelligence_matches_expected';
-            } else if (phaseRank(request.phase) < 4) {
+            } else if (undispatched) {
               outcome = 'not_started'; reason = 'model_stage_not_reached';
             } else reason = 'selected_intelligence_does_not_match_expected';
           } catch (error) {
             evidence.intelligenceReadError = String(error?.message || error || 'unknown');
-            if (phaseRank(request.phase) < 4) {
+            if (undispatched) {
               outcome = 'not_started'; reason = 'model_stage_not_reached';
             } else reason = 'intelligence_state_unavailable';
           }
@@ -214,7 +219,7 @@
             outcome = 'succeeded'; reason = 'steer_response_epoch_committed';
           } else if (pendingBaseline.size && submittedTurnIsNew) {
             outcome = 'succeeded'; reason = 'new_steer_user_turn_observed';
-          } else if (expectedText && currentComposerText === expectedText) {
+          } else if (undispatched && expectedText && currentComposerText === expectedText) {
             outcome = 'not_started'; reason = 'expected_steer_still_in_composer';
           } else reason = 'steer_submission_not_provable';
         } else if (request.submittedUserTurnKey) {

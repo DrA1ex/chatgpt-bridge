@@ -213,13 +213,14 @@ test('ZIP attachments use the active composer file input alongside hidden camera
   assert.deepEqual(visibleNames, filenames);
 });
 
-for (const outcome of ['ready', 'progress', 'late receipt', 'optimistic receipt', 'timeout', 'error']) {
+for (const outcome of ['ready', 'progress', 'late receipt', 'at deadline', 'optimistic receipt', 'progress remount', 'timeout', 'error']) {
   test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
     const optimistic = outcome === 'optimistic receipt';
     let state = optimistic ? uploadFixture.optimisticReceipt : uploadFixture.uploading;
     let notify;
     let expire;
     let confirmReady;
+    let now = 0;
     let timerCount = 0;
     let uploadChanges = 0;
     let disconnected = false;
@@ -238,9 +239,9 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'optimistic receipt'
     };
     const body = {};
     const sandbox = vm.createContext({ File, Blob, Event: class { constructor(type) { this.type = type; } },
-      document: { body },
+      document: { body }, Date: { now: () => now },
       setTimeout(callback, timeout) {
-        if (timeout === 1_500) {
+        if (timeout === 1_500 || timeout === 400) {
           confirmReady = callback;
           return 'confirm-ready';
         }
@@ -293,14 +294,31 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'optimistic receipt'
       notify();
       assert.equal(timerCount, before + 1, 'a percentage regression cannot renew the idle budget');
     }
-    if (outcome === 'late receipt') {
+    if (outcome === 'late receipt' || outcome === 'at deadline') {
       expire();
       assert.equal(disconnected, false);
       assert.equal(uploadChanges, 1);
     }
-    if (['ready', 'progress', 'late receipt', 'optimistic receipt'].includes(outcome)) {
+    if (outcome === 'progress remount') {
       state = uploadFixture.settled;
       notify();
+      assert.equal(disconnected, false);
+      now += uploadFixture.progressRemount.gapMs;
+      state = uploadFixture.progressRemount.resumed;
+      notify();
+      assert.equal(confirmReady, null);
+      assert.equal(events.at(-1)[1].percent, state.percent);
+    }
+    if (['ready', 'progress', 'late receipt', 'at deadline', 'optimistic receipt', 'progress remount'].includes(outcome)) {
+      state = uploadFixture.settled;
+      if (outcome === 'at deadline') {
+        const finalRead = expire;
+        expire = null;
+        finalRead();
+      } else notify();
+      assert.equal(disconnected, false);
+      now += 400;
+      confirmReady();
       await pending;
       assert.equal(events.at(-1)[0], 'files.attach.done');
     } else {
@@ -343,6 +361,8 @@ test('named ChatGPT upload indicators reveal partial file completion while the s
   assert.equal(readAttachmentUploadState(names).readyCount, 3);
   assert.equal(readAttachmentUploadState(names).ready, true);
   assert.equal(readAttachmentUploadState(names).percent, 100);
+  assert.equal(readAttachmentUploadState(['first.zip', 'first.zip']).ready, false);
+  assert.equal(readAttachmentUploadState(['first.zip', 'irst.zip']).ready, false);
 });
 
 test('upload progress extraction reads aria-valuenow, hover title percentages, and SVG rings', async () => {

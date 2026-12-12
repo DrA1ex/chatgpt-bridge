@@ -326,7 +326,7 @@ test('startup discovery waits for the intelligence control instead of opening an
   assert.ok(scans >= 2);
 });
 
-async function checkRadixPickerActivation({ background = false } = {}) {
+async function checkRadixPickerActivation({ background = false, opensDuringPause = false } = {}) {
   const composer = element({ rect: { left: 250, right: 900, top: 650, bottom: 750, width: 650, height: 100 } });
   const trigger = element({ signal: 'High', rect: { left: 300, right: 390, top: 700, bottom: 740, width: 90, height: 40 } });
   trigger.id = 'radix-effort-trigger';
@@ -339,7 +339,7 @@ async function checkRadixPickerActivation({ background = false } = {}) {
     if (name === 'aria-expanded') return opened ? 'true' : 'false';
     return '';
   };
-  trigger.click = () => { clicked = true; opened = !background; };
+  trigger.click = () => { clicked = true; opened = !background && !opensDuringPause; };
   trigger.dispatchEvent = () => { syntheticActivations += 1; };
   const radio = element({ signal: 'High' });
   const model = element({ signal: 'GPT-5.6 Sol' });
@@ -362,11 +362,11 @@ async function checkRadixPickerActivation({ background = false } = {}) {
     roots: [composerRoot],
     composer,
     composerRoot,
-    ...(background ? {
+    ...(background || opensDuringPause ? {
       clock: { now: () => now },
-      delay: async () => {
-        now += 1_400;
-        if (clicked) opened = true;
+      delay: async ms => {
+        now += background ? 1_400 : ms;
+        if (clicked && (background || ms === 240)) opened = true;
       },
     } : {}),
     documentQueries: {
@@ -388,8 +388,26 @@ test('intelligence picker confirms an observed menu when the background tab deli
   await checkRadixPickerActivation({ background: true });
 });
 
+test('a late picker opening during backoff prevents a second activation', async () => {
+  await checkRadixPickerActivation({ opensDuringPause: true });
+});
 
-async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIndex = 2, expectedEffort, verifyPointer = false }) {
+test('a lone attachment menu cannot be activated as an intelligence picker after timeout', async () => {
+  let now = 0;
+  const attachment = element({ signal: 'Add files' });
+  let attempts = 0;
+  attachment.click = () => { attempts++; };
+  attachment.dispatchEvent = () => { attempts++; };
+  const composerRoot = { contains: () => true, querySelectorAll: () => [attachment] };
+  const { commands } = await loadRuntime({
+    composer: element(), composerRoot, clock: { now: () => now },
+    delay: async ms => { now += ms; },
+  });
+  assert.equal(await commands.openIntelligencePicker(), null);
+  assert.equal(attempts, 0);
+});
+
+async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIndex = 2, expectedEffort, verifyPointer = false, lateSelection = false }) {
   const composer = element({ rect: { left: 250, right: 900, top: 650, bottom: 750, width: 650, height: 100 } });
   const trigger = element({ signal: 'Высокий', rect: { left: 700, right: 790, top: 700, bottom: 740, width: 90, height: 40 } });
   trigger.id = 'radix-intelligence-trigger';
@@ -514,10 +532,15 @@ async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIn
   composer.parentElement = composerRoot;
   composer.closest = (selector) => selector === 'form' ? composerRoot : null;
 
+  let selecting = false;
+  let waitCount = 0;
   const { commands } = await loadRuntime({
     roots: [composerRoot],
     composer,
     composerRoot,
+    delay: async () => {
+      if (selecting && ++waitCount === 2) currentIndex = 2;
+    },
     isVisible: (candidate) => !candidate?.hidden,
     documentQueries: {
       querySelectorAll: (selector) => {
@@ -537,6 +560,12 @@ async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIn
   assert.deepEqual(Array.from(state.efforts, (effort) => effort.id), expectedOptions);
   assert.equal(state.selectedEffort?.id, expectedEffort);
   assert.equal(toggleClicks, 0, 'read-only model discovery must not open an already mounted inactive advanced view');
+  if (lateSelection) {
+    selecting = true;
+    const result = await commands.trySelectIntelligenceOption('high', 'effort', {});
+    assert.equal(result.alreadySelected, true);
+    assert.equal(sliderClicks, 0);
+  }
   if (verifyPointer) {
     const option = commands.effortSliderOptions(menu).options.find(entry => entry.id === 'high');
     assert.equal(await commands.selectEffortSliderOption({ root: sliderRoot, slider, control: sliderControl }, option), true);
@@ -547,6 +576,10 @@ async function assertReadsMountedInactiveModelView({ tagged, currentIndex, maxIn
 
 test('model listing reads mounted inactive advanced-view options without opening it', async () => {
   await assertReadsMountedInactiveModelView({ tagged: true, currentIndex: 2, expectedEffort: 'high' });
+});
+
+test('a late effort selection is observed without clicking the slider again', async () => {
+  await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 1, expectedEffort: 'medium', lateSelection: true });
 });
 
 test('the composer picker reads the ARIA effort and mounted models without test IDs', async () => {

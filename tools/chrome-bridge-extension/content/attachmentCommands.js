@@ -163,13 +163,12 @@ async function waitForFileInput(request, fileCount, timeoutMs = 10_000, { openMe
   }
 
   const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+  for (;;) {
     const input = findFileInput(fileCount);
     if (input) return input;
+    if (Date.now() - started >= timeoutMs) throw fileInputUnavailable();
     await delay(200);
   }
-
-  throw fileInputUnavailable();
 }
 
 function fileInputUnavailable() {
@@ -200,7 +199,6 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
   const started = Date.now();
   const names = files.map((file) => file.name);
   return new Promise((resolve, reject) => {
-    const optimisticReadySettleMs = 1_500;
     let lastProgress = '';
     let mostVisible = 0;
     let mostReady = 0;
@@ -209,19 +207,23 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
     let readySince = null;
     let readyTimer = null;
     let rechecking = false;
+    let confirmingAtDeadline = false;
+    let settled = false;
     const observer = new MutationObserver(() => inspect());
     let timer = setTimeout(() => inspect(true), timeoutMs);
     const poll = typeof setInterval === 'function' ? setInterval(() => inspect(), 400) : null;
     observer.observe(document.body, {
       subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: [
-        'aria-busy', 'aria-label', 'aria-valuenow', 'aria-valuemax', 'aria-valuemin', 'aria-valuetext',
+        'aria-busy', 'aria-label', 'aria-keyshortcuts', 'data-composer-attachments',
+        'aria-valuenow', 'aria-valuemax', 'aria-valuemin', 'aria-valuetext',
         'value', 'max', 'title', 'role', 'hidden', 'class', 'style', 'data-testid',
         'stroke-dasharray', 'stroke-dashoffset',
       ],
     });
 
     function inspect(timedOut = false) {
+      if (settled) return;
       try {
         const { ready, visibleNames, fileCardLabels, readyCount, busy, error, percent } = readAttachmentUploadState(names, request);
         const visible = visibleNames.length;
@@ -235,29 +237,37 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
           if (readyTimer != null) clearTimeout(readyTimer);
           readyTimer = null;
         }
-        if (ready) {
-          // ChatGPT can render a filename before mounting the upload progress UI.
-          if (!sawUploadBusy) {
-            const now = Date.now();
-            readySince ??= now;
-            const remaining = optimisticReadySettleMs - (now - readySince);
-            if (remaining > 0) {
-              readyTimer ??= setTimeout(() => {
-                readyTimer = null;
-                inspect();
-              }, remaining);
-              if (timedOut) timer = setTimeout(() => inspect(true), remaining);
-              return;
-            }
-          }
+        // A filename can precede progress, and the spinner can disappear between files.
+        const now = Date.now();
+        const settleMs = sawUploadBusy ? 400 : 1_500;
+        if (ready) readySince ??= now;
+        if (ready && now - readySince >= settleMs) {
           uploadBaselines.get(request).confirmedCards = fileCardLabels.length > 0;
           diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: Date.now() - started });
           resolve();
         } else {
-          if (timedOut && rechecking) {
+          if (timedOut && rechecking && (!ready || confirmingAtDeadline)) {
             throw Object.assign(new Error(`ChatGPT could not confirm the attachment upload after ${Math.ceil(timeoutMs / 1000)} seconds without progress and a final check (${visible}/${names.length} files visible). The prompt was not sent.`), {
               code: 'ATTACHMENT_UPLOAD_UNCONFIRMED',
             });
+          }
+          if (ready) {
+            const remaining = settleMs - (now - readySince);
+            if (timedOut) {
+              // The last observation may be the first full receipt. Bound the
+              // final confirmation even if the indicators keep flickering.
+              rechecking = true;
+              confirmingAtDeadline = true;
+              if (readyTimer != null) clearTimeout(readyTimer);
+              readyTimer = null;
+              timer = setTimeout(() => inspect(true), remaining);
+            } else if (readyTimer == null && !confirmingAtDeadline) {
+              readyTimer = setTimeout(() => {
+                readyTimer = null;
+                inspect();
+              }, remaining);
+            }
+            return;
           }
           if (visible > mostVisible || readyCount > mostReady || percent > highestPercent) {
             mostVisible = Math.max(mostVisible, visible);
@@ -285,6 +295,7 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
       } catch (error) {
         reject(error);
       }
+      settled = true;
       observer.disconnect();
       clearTimeout(timer);
       if (readyTimer != null) clearTimeout(readyTimer);
@@ -304,6 +315,14 @@ function originalDuplicateName(label) {
   const stem = dot > 0 ? label.slice(0, dot) : label;
   const suffix = stem.match(/\([1-9]\d*\)$/);
   return suffix && stem.slice(0, suffix.index) + (dot > 0 ? label.slice(dot) : '');
+}
+
+function matchFileText(names, text) {
+  const lines = text.split(/\r?\n/).map(line => line.trim());
+  return names.map(name => {
+    const index = lines.indexOf(name);
+    return index < 0 ? null : lines.splice(index, 1)[0];
+  });
 }
 
 function matchFileCards(names, labels, baseline) {
@@ -358,7 +377,7 @@ function readAttachmentUploadState(names, request) {
   const baseline = uploadBaselines.get(request);
   const matched = fileCardLabels.length || baseline?.confirmedCards
     ? matchFileCards(names, fileCardLabels, baseline)
-    : names.map(name => text.includes(name) ? name : null);
+    : matchFileText(names, text);
   const visibleNames = names.filter((_name, index) => matched[index]);
   const error = text.match(/(upload failed|failed to upload|could not upload|unsupported file|file too large|ошибка загрузки|не удалось загрузить|файл слишком большой)/i)?.[0] || '';
   const indicators = visibleUploadIndicators(root);
@@ -370,7 +389,7 @@ function readAttachmentUploadState(names, request) {
   const readyCount = ready ? names.length : namedProgress ? visibleNames.length - pendingNames.length : 0;
   const percent = ready ? 100 : readUploadPercent(root, composer, indicators, names.length, readyCount);
   return { known, ready, visibleNames, fileCardLabels, readyCount, busy, error, percent,
-    confirmedFromUploadBaseline: Boolean(ready && baseline && fileCardLabels.length) };
+    confirmedFromUploadBaseline: Boolean(ready && baseline?.confirmedCards && fileCardLabels.length) };
 }
 
 function readUploadPercent(root, composer, indicators, total, readyCount) {

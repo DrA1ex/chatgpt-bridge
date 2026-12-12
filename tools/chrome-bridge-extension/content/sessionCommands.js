@@ -14,6 +14,7 @@
       delay,
       diagnostic,
       extensionRequest,
+      getTurnNodes,
       isVisible,
       safeLaunchBridgeServerUrl,
       schedulePageStatus,
@@ -653,8 +654,16 @@ async function openNewSession() {
   });
   if (button) button.click();
   else location.href = '/';
-  await waitForUrlChangeOrDelay(800);
+  const ready = await waitForNewSession();
+  if (!ready || location.pathname !== '/') throw new Error('Could not verify an empty new ChatGPT conversation.');
   return getCurrentSession();
+}
+
+function waitForNewSession() {
+  const timeoutMs = Math.max(250, Number(CONFIG.sessionSelectTimeoutMs) || 6000);
+  return waitForStableSession((url, page) => new URL(url).pathname === '/'
+    && getTurnNodes().length === 0 && page.composer
+    && !String(page.composer.value ?? page.composer.textContent ?? '').trim(), timeoutMs);
 }
 
 async function selectSessionById(sessionId) {
@@ -692,45 +701,29 @@ async function selectSessionById(sessionId) {
   return sessionAfterSwitch;
 }
 
-function waitForUrlChangeOrDelay(minDelayMs = 800) {
-  const before = location.href;
-  const started = Date.now();
-  return new Promise((resolve) => {
-    const tick = () => {
-      if (location.href !== before && document.readyState !== 'loading') {
-        setTimeout(resolve, 350);
-        return;
-      }
-      if (Date.now() - started >= minDelayMs) {
-        resolve();
-        return;
-      }
-      setTimeout(tick, 100);
-    };
-    tick();
-  });
-}
-
 async function waitForSessionId(sessionId, timeoutMs = 6000) {
   const desired = conversationIdFromUrl(sessionId) || String(sessionId || '').trim();
   if (!desired) return false;
+  return waitForStableSession(url => conversationIdFromUrl(url) === desired, timeoutMs);
+}
+
+async function waitForStableSession(matchesTarget, timeoutMs) {
   const started = Date.now();
   const settleMs = Math.max(150, Number(CONFIG.pageReadySettleMs) || 1_000);
-  let stableSince = 0;
+  let stableSince = null;
   let stableUrl = '';
-  while (Date.now() - started < timeoutMs) {
+  for (;;) {
     const currentUrl = String(location.href || '');
     let readiness = null;
     try { readiness = chatPageReadiness(); } catch {}
     const readinessUrl = String(readiness?.url || '');
     const exactReadyRoute = document.readyState !== 'loading'
-      && conversationIdFromUrl(currentUrl) === desired
       && readiness?.ready === true
       && readinessUrl === currentUrl
-      && conversationIdFromUrl(readinessUrl) === desired;
+      && matchesTarget(currentUrl, readiness);
 
     if (exactReadyRoute) {
-      if (!stableSince || stableUrl !== currentUrl) {
+      if (stableSince == null || stableUrl !== currentUrl) {
         stableSince = Date.now();
         stableUrl = currentUrl;
       }
@@ -741,12 +734,12 @@ async function waitForSessionId(sessionId, timeoutMs = 6000) {
         if (finalUrl === stableUrl
           && finalReadiness?.ready === true
           && String(finalReadiness.url || '') === finalUrl
-          && conversationIdFromUrl(finalUrl) === desired) return true;
-        stableSince = 0;
+          && matchesTarget(finalUrl, finalReadiness)) return true;
+        stableSince = null;
         stableUrl = '';
       }
     } else {
-      stableSince = 0;
+      stableSince = null;
       stableUrl = '';
     }
 
@@ -774,6 +767,7 @@ async function waitForSessionId(sessionId, timeoutMs = 6000) {
       handleBrowserTabReload,
       handleExtensionReload,
       openNewSession,
+      waitForNewSession,
       selectSessionById,
     });
   }

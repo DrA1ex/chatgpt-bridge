@@ -209,6 +209,21 @@ test('a legacy attachment probe cannot resume prompt submission after upload fai
   assert.ok(result.effects.every(effect => effect.type !== RequestEffectType.PROMPT_EXECUTION_STEP));
 });
 
+test('a stale observation cannot authorize a repeated session, picker or steering action', () => {
+  for (const effectType of ['session.apply', 'model.apply', 'prompt.steer']) {
+    const requestId = 'request-observation-only';
+    const effect = { effectId: 'original', effectType };
+    let result = apply(null, event(RequestEventType.CREATED, requestId));
+    result = apply(result.state, event(RequestEventType.EFFECT_STARTED, requestId, effect));
+    result = apply(result.state, event(RequestEventType.EFFECT_UNCERTAIN, requestId, effect));
+    result = apply(result.state, event(RequestEventType.EFFECT_RECONCILED, requestId, {
+      ...effect, outcome: 'not_started', retryPolicy: 'if_unconfirmed', evidence: { phase: 'page_ready' },
+    }));
+    assert.ok(result.effects.every(item => item.data.resumeMode !== 'retry_same'), effectType);
+    assert.equal(result.state.diagnostics.at(-1)?.code, 'browser_effect_reconcile_inconclusive', effectType);
+  }
+});
+
 test('upload reconciliation retries only once after explicit non-dispatch proof', () => {
   for (const [attempt, provenNotExecuted, retries] of [[1, false, false], [1, true, true], [2, true, false]]) {
     const requestId = 'request-upload-recheck';

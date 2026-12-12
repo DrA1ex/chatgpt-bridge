@@ -335,8 +335,6 @@ test('extension reanchors active request tracking after a real steer user turn',
   assert.match(source, /DOM_PARSER\.selectLatestMatchingNewTurnRecord/);
   assert.match(source, /pendingSubmittedTurnExpectedText/);
   assert.match(source, /user_turn_text_mismatch/);
-  assert.match(source, /send_button\.not_found_form_submit_fallback/);
-  assert.match(source, /form\.requestSubmit\(\)/);
   assert.match(source, /DOM_PARSER\.selectLatestTurnAfterRecord/);
 });
 

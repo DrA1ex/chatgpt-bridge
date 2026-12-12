@@ -230,7 +230,7 @@ export function reduceRequestEffectTransition(state, event) {
         const diagnostics = [{ code: 'stale_effect_reconciliation', message: `Ignored stale reconciliation for ${originalId}` }];
         return { state: appendDiagnostics(state, diagnostics), effects: [], deadlines: [], diagnostics, accepted: false };
       }
-      const needsDispatchProof = ['attachments.upload', 'prompt.submit'].includes(data.effectType);
+      const needsDispatchProof = ['session.apply', 'model.apply', 'attachments.upload', 'prompt.submit', 'prompt.steer'].includes(data.effectType);
       const outcome = data.outcome === 'not_started' && needsDispatchProof && data.evidence?.provenNotExecuted !== true
         ? 'uncertain' : String(data.outcome || 'uncertain');
       if (data.effectType === 'attachments.upload' && outcome === 'succeeded' && data.reason === 'no_attachments_requested') {

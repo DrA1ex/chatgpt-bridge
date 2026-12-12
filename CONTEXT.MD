@@ -7,8 +7,8 @@ This project exposes HTTP, OpenAI-compatible, RPC, workflow, and Terlio.js inter
 Candidate source versions for this checkout (not a deployment claim):
 
 - bridge package: `6.6.2`;
-- extension: `2.9.32`;
-- content runtime: `4.9.32`;
+- extension: `2.9.33`;
+- content runtime: `4.9.33`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - WebSocket endpoint: `/extension/ws`.

@@ -61,7 +61,7 @@ function promptSubmissionEvidence(request, baselineTurnKeys, message, composerBe
 
 function createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, message, composerBefore, timeoutMs, options = {}) {
   const started = Date.now();
-  const target = findChatMain() || document.body || document.documentElement;
+  const target = document.body || findChatMain() || document.documentElement;
   let observer = null;
   let timer = null;
   let settled = false;
@@ -95,11 +95,15 @@ function createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, message
     });
   }
 
-  timer = setTimeout(() => finish({
-    confirmed: false,
-    reason: 'submission_ack_timeout',
-    lastReason: lastEvidence?.reason || 'no_submission_evidence',
-  }), timeoutMs);
+  timer = setTimeout(() => {
+    // A throttled or replaced observation root can hide the user turn mutation.
+    const final = promptSubmissionEvidence(request, baselineTurnKeys, message, composerBefore, { requireUserTurn: true });
+    finish(final.confirmed ? final : {
+      confirmed: false,
+      reason: 'submission_ack_timeout',
+      lastReason: final.reason || lastEvidence?.reason || 'no_submission_evidence',
+    });
+  }, timeoutMs);
 
   return Object.freeze({
     async wait() {
@@ -164,12 +168,12 @@ function assertSteerWindowOpen(request, stopVisible) {
 
 async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitReadyTimeoutMs(request)) {
   const started = Date.now();
-  const target = findComposerRootStrict() || findChatMain() || document.body || document.documentElement;
+  const target = document.body || findComposerRootStrict() || findChatMain() || document.documentElement;
   let observer = null;
   let timer = null;
   let settled = false;
   let lastDiagnosticAt = 0;
-  let readySince = 0;
+  let readySince = null;
   let readyTimer = null;
   let resolvePromise = null;
   let rejectPromise = null;
@@ -213,19 +217,24 @@ async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitR
       return;
     }
     const now = Date.now();
-    if (button && !stopVisible) {
-      if (!readySince) {
+    if (button && !stopVisible && !promptBlockedByDialog(roots[0])) {
+      if (readySince == null) {
         readySince = now;
-        readyTimer = setTimeout(() => inspect(), 350);
         diagnostic('steer.submit.candidate', { requestId: request?.requestId || '', settleMs: 350 });
-        return;
       }
-      if (now - readySince >= 350) {
+      const remaining = 350 - (now - readySince);
+      if (remaining <= 0) {
         succeed(button);
         return;
       }
-    } else if (readySince) {
-      readySince = 0;
+      if (readyTimer == null) {
+        readyTimer = setTimeout(() => {
+          readyTimer = null;
+          inspect();
+        }, remaining);
+      }
+    } else if (readySince != null) {
+      readySince = null;
       if (readyTimer) clearTimeout(readyTimer);
       readyTimer = null;
     }
@@ -253,10 +262,12 @@ async function waitForSteerSubmitButton(request, timeoutMs = resolveSteerSubmitR
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['aria-disabled', 'aria-label', 'data-testid', 'disabled'],
+      attributeFilter: ['aria-disabled', 'aria-label', 'aria-modal', 'aria-hidden', 'data-testid', 'disabled', 'inert', 'open', 'hidden'],
     });
   }
   timer = setTimeout(() => {
+    inspect();
+    if (settled) return;
     const error = new Error(`STEER_SUBMIT_NOT_READY: ChatGPT did not expose an enabled steering send control within ${timeoutMs}ms`);
     error.code = 'STEER_SUBMIT_NOT_READY';
     error.retryable = true;
@@ -356,16 +367,15 @@ async function enterPrompt(message, request, options = {}) {
   const expectedText = options.submittedText ?? message;
   const mentions = options.libraryReferences || [];
   const library = mentions.length ? globalThis.ChatGptLibraryFileMentions : null;
-  const guarded = kind === 'prompt' && Boolean(library || options.onSubmissionBoundary);
-  const pathname = guarded ? location.pathname : '';
+  const steering = kind === 'steer';
+  const pathname = location.pathname;
   const ackTimeoutMs = resolveSubmissionAckTimeoutMs(request, kind);
   const baselineTurnKeys = new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
 
   // Passive wakes and steering require a new user turn even if the modern
   // ChatGPT composer cleared during the click.
-  const evidenceOptions = { requireUserTurn: kind === 'passive' || kind === 'steer' };
-  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, expectedText, null,
-    { requireUserTurn: guarded || evidenceOptions.requireUserTurn });
+  const evidenceOptions = { requireUserTurn: kind === 'passive' || steering };
+  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, expectedText, null, { requireUserTurn: true });
   if (existingEvidence.confirmed) {
     diagnostic('prompt.submit.already_confirmed', { requestId: request.requestId, kind, ...existingEvidence });
     return existingEvidence;
@@ -377,18 +387,15 @@ async function enterPrompt(message, request, options = {}) {
   if (!findChatMain()) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
-  if (guarded) {
-    requireCurrentPromptTarget(request, pathname);
-    requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
-  }
+  requireCurrentPromptTarget(request, pathname);
+  if (!steering) requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
   if (library) {
     await setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
   } else {
-    const deferSendRead = guarded ? () => promptBlockedByDialog() || options.attachmentsReady?.() === false : null;
-    await focusAndSetComposerText(composer, message, request, { requireSendReady: kind !== 'steer', deferSendRead });
+    await focusAndSetComposerText(composer, message, request, pathname);
     diagnostic('composer.filled', { requestId: request.requestId, kind, length: message.length });
   }
-  if (guarded) {
+  if (!steering) {
     const matches = () => {
       const liveComposer = findComposer();
       return getActiveRequest() === request && location.pathname === pathname
@@ -416,31 +423,23 @@ async function enterPrompt(message, request, options = {}) {
   let method = '';
   let evidenceWaiter = null;
   try {
-    if (kind === 'steer') {
-      const ready = await waitForSteerSubmitButton(request);
-      evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
-      method = submitComposer(composer, request, { kind, attempt: 1, button: ready.button, expectedText: message });
-    } else {
-      evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
-      // Read the live send control again after React settles the composer.
-      const readyButton = guarded ? null : await waitForPromptSendButton(request, 1_000);
-      method = submitComposer(composer, request, {
-        kind,
-        attempt: 1,
-        button: readyButton || undefined,
-        requireSendButton: guarded,
-        expectedText,
-        onSubmissionBoundary: guarded ? () => {
-          requireCurrentPromptTarget(request, pathname);
-          requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
-          if (library && !library.matches(findComposer(), mentions)) throw library.missingReferenceError();
-          options.onSubmissionBoundary?.();
-        } : options.onSubmissionBoundary,
-      });
-    }
+    if (steering) await waitForSteerSubmitButton(request);
+    requireCurrentPromptTarget(request, pathname);
+    evidenceWaiter = createPromptSubmissionEvidenceWaiter(request, baselineTurnKeys, expectedText, composer, ackTimeoutMs, evidenceOptions);
+    method = submitComposer(composer, request, {
+      kind,
+      expectedText,
+      onSubmissionBoundary() {
+        requireCurrentPromptTarget(request, pathname);
+        if (!steering) requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+        if (library && !library.matches(findComposer(), mentions)) throw library.missingReferenceError();
+        options.onSubmissionBoundary?.();
+      },
+    });
   } catch (error) {
     evidenceWaiter?.cancel?.();
-    if (error?.code === 'COMPOSER_TEXT_CHANGED' || (kind === 'steer' && error?.provenNotExecuted === true)) {
+    if (steering && error?.provenNotExecuted === true && getActiveRequest() === request
+      && location.pathname === pathname && findComposer() === composer && composerMatchesText(composer, expectedText)) {
       try { await restoreComposerText(composer, composerBeforeText); } catch {}
       diagnostic(`${kind}.submit.rolled_back`, {
         requestId: request?.requestId || '',
@@ -460,7 +459,7 @@ async function enterPrompt(message, request, options = {}) {
   const currentComposer = findComposer();
   const textStillPresent = Boolean(expectedText.trim() && composerMatchesText(currentComposer, expectedText));
   const generationActive = Boolean(findStopButton() || isGenerating());
-  if (textStillPresent && !generationActive && kind !== 'prompt') {
+  if (textStillPresent && !generationActive && kind === 'passive' && getActiveRequest() === request && location.pathname === pathname) {
     try { await restoreComposerText(currentComposer, composerBeforeText); } catch {}
     diagnostic('prompt.submit.rolled_back', {
       requestId: request?.requestId || '',
@@ -485,7 +484,7 @@ async function enterPrompt(message, request, options = {}) {
 function submitComposer(composer, request, options = {}) {
   const kind = String(options.kind || 'prompt');
   const attempt = Number(options.attempt || 1);
-  if (kind === 'prompt' && promptBlockedByDialog()) throw promptSendNotReadyError();
+  if (promptBlockedByDialog()) throw promptSendNotReadyError();
   if (typeof options.expectedText === 'string' && !composerMatchesText(findComposer(), options.expectedText)) {
     throw composerTextChangedError();
   }
@@ -493,7 +492,8 @@ function submitComposer(composer, request, options = {}) {
   const roots = [composerRoot].filter(Boolean);
   const stopVisible = kind === 'steer' && Boolean(findStopButton(roots));
   if (kind === 'steer') assertSteerWindowOpen(request, stopVisible);
-  const button = stopVisible ? null : options.button || findSendButton(roots);
+  const supplied = kind === 'steer' ? null : options.button;
+  const button = stopVisible ? null : supplied || findSendButton(roots);
   if (button) {
     diagnostic('send_button.found', { requestId: request.requestId, kind, attempt, label: button.getAttribute('aria-label') || button.getAttribute('title') || button.getAttribute('data-testid') || '' });
     options.onSubmissionBoundary?.();
@@ -511,20 +511,7 @@ function submitComposer(composer, request, options = {}) {
     throw error;
   }
 
-  if (options.requireSendButton) throw promptSendNotReadyError();
-  const form = composer.closest?.('form') || (composerRoot?.tagName === 'FORM' ? composerRoot : composerRoot?.closest?.('form')) || null;
-  if (form && typeof form.requestSubmit === 'function') {
-    diagnostic('send_button.not_found_form_submit_fallback', { requestId: request.requestId, kind, attempt });
-    options.onSubmissionBoundary?.();
-    form.requestSubmit();
-    return 'form_request_submit';
-  }
-
-  diagnostic('send_button.not_found_keyboard_fallback', { requestId: request.requestId, kind, attempt });
-  options.onSubmissionBoundary?.();
-  composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', which: 13, keyCode: 13, bubbles: true, cancelable: true }));
-  composer.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', which: 13, keyCode: 13, bubbles: true, cancelable: true }));
-  return 'keyboard';
+  throw promptSendNotReadyError();
 }
 
 function waitForComposer(request, timeoutMs = 30_000) {
@@ -594,12 +581,11 @@ function findComposer() {
   return null;
 }
 
-async function focusAndSetComposerText(element, text, request, options = {}) {
+async function focusAndSetComposerText(element, text, request, pathname) {
   element.focus();
   await delay(20);
 
   const nativeInput = element.tagName === 'TEXTAREA' || element.tagName === 'INPUT';
-  const matchesText = () => findComposer() === element && composerMatchesText(element, text);
   const attempts = nativeInput ? [
     { name: 'native_value', apply: () => setComposerTextByNativeValue(element, text) },
   ] : !text.trim() ? [
@@ -613,6 +599,11 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
   ];
 
   for (const attempt of attempts) {
+    requireCurrentPromptTarget(request, pathname);
+    if (findComposer() !== element) {
+      if (composerMatchesText(findComposer(), text)) return;
+      throw composerTextChangedError();
+    }
     let result;
     try { result = await attempt.apply(); } catch (error) {
       diagnostic('composer.text_method_failed', {
@@ -620,7 +611,6 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
         method: attempt.name,
         message: String(error?.message || error).slice(0, 160),
       });
-      continue;
     }
     if (result && result.ok === false) {
       diagnostic('composer.text_method_failed', {
@@ -628,34 +618,29 @@ async function focusAndSetComposerText(element, text, request, options = {}) {
         method: attempt.name,
         message: String(result.error || 'page main world did not verify composer text').slice(0, 160),
       });
-      continue;
     }
-    // Let the editor commit its paste transaction before accepting the visible
-    // text. A synchronously available button can precede React's final draft.
+    // The editor and Send can hydrate separately. Verify the draft even when
+    // the setter timed out, then let the submission guard wait for the control.
     await delay(80);
-    const button = options.requireSendReady === false || options.deferSendRead?.()
-      ? null : await waitForPromptSendButton(request, 900, matchesText);
-    if (matchesText() && (button || options.requireSendReady === false || options.deferSendRead?.())) {
+    const started = Date.now();
+    while (Date.now() - started < 900 && !composerMatchesText(findComposer(), text)) {
+      await delay(100);
+    }
+    if (composerMatchesText(findComposer(), text)) {
       diagnostic('composer.text_verified', {
-        requestId: request.requestId, method: attempt.name, length: text.length, sendReady: Boolean(button),
+        requestId: request.requestId, method: attempt.name, length: text.length,
       });
       return;
     }
-    if (matchesText()) {
-      diagnostic('composer.text_not_submit_ready', {
-        requestId: request.requestId, method: attempt.name, length: text.length, sendReady: false,
-      });
-    }
   }
-  if (options.deferSendRead && matchesText()) return;
 
   diagnostic('composer.text_verify_failed', {
     requestId: request.requestId,
     expectedLength: text.length,
     actualLength: composerTextValue(element).length,
-    reason: 'send_control_not_ready_after_bounded_setter_attempts',
+    reason: 'draft_mismatch_after_bounded_setter_attempts',
   });
-  throw new Error('COMPOSER_TEXT_VERIFY_FAILED: ChatGPT did not expose an enabled send control after bounded composer input attempts');
+  throw new Error('COMPOSER_TEXT_VERIFY_FAILED: ChatGPT did not retain the requested draft');
 }
 
 async function setComposerTextByPaste(element, text, html) {

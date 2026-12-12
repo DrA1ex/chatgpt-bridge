@@ -66,7 +66,7 @@
         && previous.composer === current.composer && previous.chatMain === current.chatMain;
   
       emitChatEvent(request, 'page.ready.wait', { stage, timeoutMs, settleMs });
-      while (Date.now() - started < timeoutMs) {
+      for (;;) {
         const state = chatPageReadiness();
         const signature = JSON.stringify([document.readyState, state.chatMainReady, state.composerReady, state.url]);
         if (signature !== lastState) {
@@ -94,7 +94,9 @@
           candidate = null;
           stablePage = null;
         }
-        await delay(200);
+        const remaining = timeoutMs - (Date.now() - started);
+        if (remaining <= 0) break;
+        await delay(Math.min(200, remaining));
       }
   
       const state = chatPageReadiness();
