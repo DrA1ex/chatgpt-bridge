@@ -1326,3 +1326,37 @@ test('historical artifact reconciliation never scans a busy or explicitly differ
   assert.equal((await reconcile()).result.available, true);
   assert.equal(calls, 1);
 });
+
+test('a WebUI can recover a missing file on the same recorded answer while its ChatGPT tab is busy', async () => {
+  const thread = { id: 'thread', sessionId: 'session' };
+  const client = { id: 'tab', session: { id: 'session' }, activeRequest: { requestId: 'later-turn' } };
+  const messageId = 'c0ffee00-1111-2222-3333-444444444444';
+  const file = { name: 'result.tar.xz', url: 'sandbox:/mnt/data/result.tar.xz' };
+  const rpc = new CodexRpcServer({
+    turnManager: { on() {}, getThread: async () => thread, getItems: async () => [
+      { type: 'agent_message', status: 'completed', turnId: 'recorded-turn', content: { sourceMessageId: messageId, text: 'Скачать архив' } },
+      { type: 'agent_message', status: 'in_progress', turnId: 'later-turn', content: { sourceMessageId: 'd0ffee00-1111-2222-3333-444444444444' } },
+    ] },
+    bridge: {
+      health: () => ({ clients: [client] }),
+      async recoverResponses() { assert.fail('DOM scan ran over an active lease'); },
+      async readConversationHistory(sessionId, options) {
+        assert.equal(sessionId, thread.sessionId);
+        assert.deepEqual(options, { sourceClientId: client.id, filesOnly: true, background: true, requireCurrentSession: true });
+        return { status: 'available', source: 'conversation-record', conversationId: sessionId, messages: [
+          { role: 'assistant', id: messageId, historyFiles: [file] },
+          { role: 'assistant', id: 'd0ffee00-1111-2222-3333-444444444444', historyFiles: [file] },
+        ] };
+      },
+      registerObservedArtifacts(artifacts) { return artifacts; },
+    },
+    metadataStore: {}, fileStore: {},
+  });
+  const { result } = await rpc.handleMessage({ id: 1, method: 'thread/reconcile',
+    params: { threadId: thread.id, historyFilesOnly: true } }, { trusted: true });
+  assert.equal(result.available, true);
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].turnId, 'recorded-turn');
+  assert.deepEqual(result.candidates[0].artifacts[0].historySource, { sessionId: thread.sessionId, messageId });
+  assert.equal(result.candidates[0].artifacts[0].url, file.url);
+});

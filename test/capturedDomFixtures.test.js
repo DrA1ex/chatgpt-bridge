@@ -60,6 +60,18 @@ test('unsupported chart dimensions fall back to visible text', async () => {
   }
 });
 
+test('a native layout download requests exact record references without inferring a filename from its caption', async () => {
+  const html = await fs.readFile(path.join(ROOT, 'layout-download/01-final.html'), 'utf8');
+  const parser = await createAssistantFixtureParser();
+  const parsed = parser.parse(html);
+  assert.equal(parsed.parserAudit.hasLayoutDownloadControls, true);
+  assert.match(parsed.answer, /Скачать архив результатов/);
+  assert.match(parsed.answer, /контрольные суммы проверены/);
+  assert.equal(parsed.artifacts.length, 0);
+  assert.equal(parser.parse(html.replace('Open Скачать архив результатов', 'Open results documentation'))
+    .parserAudit.hasLayoutDownloadControls, undefined);
+});
+
 test('captured ChatGPT DOM fixtures reproduce parser semantics without a live browser', async (t) => {
   const fixtureFiles = await walk(ROOT, '.fixture.json');
   assert.ok(fixtureFiles.length > 0, 'At least one captured DOM fixture is required');

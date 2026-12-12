@@ -47,7 +47,7 @@ function chatNotification(method, params) {
   if (method === 'item/agentMessage/delta') {
     return { turnId: params.turnId, itemId: params.itemId, text: params.text };
   }
-  if (method === 'item/agentMessage/sources') {
+  if (method === 'item/agentMessage/sources' || method === 'item/agentMessage/references') {
     return { turnId: params.turnId, threadId: params.threadId };
   }
   if (CHAT_REFRESH_NOTIFICATIONS.has(method)) {
@@ -404,13 +404,15 @@ export class CodexRpcServer extends EventEmitter {
     if (!thread) throw new Error(`Thread not found: ${id}`);
     const sessionId = String(thread.sessionId || '');
     if (!sessionId) return { available: false, reason: 'thread_has_no_session', sessionId, candidates: [] };
-    if (typeof this.bridge?.recoverResponses !== 'function' || typeof this.bridge?.health !== 'function') {
+    const historyFilesOnly = params.historyFilesOnly === true;
+    const recover = historyFilesOnly ? this.bridge?.readConversationHistory : this.bridge?.recoverResponses;
+    if (typeof recover !== 'function' || typeof this.bridge?.health !== 'function') {
       return { available: false, reason: 'recovery_unavailable', sessionId, candidates: [] };
     }
 
     const health = this.bridge.health();
     const matches = (health?.clients || []).filter((client) => client?.compatible !== false
-      && String(client?.session?.id || client?.sessionId || '') === sessionId);
+      && (sessionIdFromClient(client) || client.sessionId) === sessionId);
     const requestedSource = String(params.sourceClientId || '');
     let source = requestedSource ? matches.find((client) => client.id === requestedSource) : null;
     if (!requestedSource && health?.selectedClientId) source = matches.find((client) => client.id === health.selectedClientId) || null;
@@ -422,8 +424,15 @@ export class CodexRpcServer extends EventEmitter {
       candidates: [],
     };
 
-    // Historical artifact recovery is optional UI work, not part of the
-    // active request pipeline. Never run its expensive DOM scan over a lease.
+    if (historyFilesOnly) {
+      if (source.quarantined) {
+        return { available: false, reason: 'recovery_unavailable', sessionId, candidates: [] };
+      }
+      const candidates = await this.existingChats.recoverHistoryFileCandidates(thread, source.id);
+      return { available: true, sessionId, sourceClientId: source.id, candidates };
+    }
+
+    // Keep the expensive DOM scan off a leased tab.
     if (source.quarantined || source.activeRequest?.requestId || source.releasePending
       || this.promptLoops.get(id)?.status === 'running') {
       return { available: false, reason: 'session_client_busy', sessionId, candidates: [] };

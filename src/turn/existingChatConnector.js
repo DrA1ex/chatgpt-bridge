@@ -45,7 +45,8 @@ export function importedHistoryItems(thread) {
 }
 
 function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
-  if (!items.some(item => item.content?.historyFiles?.length || item.content?.historyAttachments?.length)) return items;
+  if (!concreteSession(thread?.sessionId)
+    || !items.some(item => item.content?.historyFiles?.length || item.content?.historyAttachments?.length)) return items;
   const artifactsByTurn = new Map();
   for (const item of items) {
     if (item.type !== 'artifact' || !item.content?.artifact?.name) continue;
@@ -351,7 +352,9 @@ export class ExistingChatConnector {
   async historyView(thread, localItems, turns = [], { includeAttachmentIndex = false } = {}) {
     localItems = await annotateLocalDelivery(localItems, turns,
       turnId => this.metadataStore.listTurnEvents(turnId, { limit: 1000 }));
-    if (!thread?.metadata?.importedChat) return { items: mergeConversationItems([], localItems, [], false) };
+    if (!thread?.metadata?.importedChat) return {
+      items: addHistoryFiles(thread, mergeConversationItems([], localItems, [], false), this.bridge, includeAttachmentIndex),
+    };
     const pending = this.isBranchChanging(thread.id) ? this.#branchChanges.get(thread.id) : null;
     const regenerating = pending?.kind === 'regenerate' ? pending : null;
     const editing = pending?.kind === 'edit' ? pending : null;
@@ -387,6 +390,37 @@ export class ExistingChatConnector {
         ...(regenerating ? { regenerating: true } : {}), ...(editing ? { editing: true } : {}), observedAt: live?.observedAt || observed?.observedAt || pending?.lastObservedAt,
       } : null,
     };
+  }
+
+  async recoverHistoryFileCandidates(thread, sourceClientId) {
+    const localItems = await this.turnManager.getItems({ threadId: thread.id, limit: 5000 });
+    const answers = localItems.filter(item => item.type === 'agent_message' && item.status === 'completed'
+      && nativeId(item.content?.sourceMessageId) && !item.content.historyFiles?.length);
+    if (!answers.length) return [];
+    const history = await this.bridge.readConversationHistory(thread.sessionId, {
+      sourceClientId, filesOnly: true, background: true, requireCurrentSession: true,
+    });
+    if (history.status !== 'available' || history.source !== 'conversation-record' || history.conversationId !== thread.sessionId) return [];
+    const filesByMessage = new Map(history.messages.filter(message => message.role === 'assistant' && Array.isArray(message.historyFiles))
+      .map(message => [message.id, message.historyFiles]));
+    const readyByTurn = new Map();
+    for (const item of localItems) {
+      const artifact = item.type === 'artifact' && item.content?.artifact;
+      if (artifact?.phase !== 'READY' || artifact.downloadable === false) continue;
+      if (!readyByTurn.has(item.turnId)) readyByTurn.set(item.turnId, new Set());
+      readyByTurn.get(item.turnId).add(artifact.name);
+    }
+    const candidates = answers.flatMap(item => {
+      const messageId = nativeId(item.content.sourceMessageId);
+      const files = filesByMessage.get(messageId);
+      if (!files?.length) return [];
+      const names = readyByTurn.get(item.turnId);
+      const artifacts = registerHistoryFiles(this.bridge, thread.sessionId, {
+        id: messageId, historyFiles: files.filter(file => file && !names?.has(file.name)),
+      }, { turnKey: messageId });
+      return artifacts.length ? [{ turnId: item.turnId, messageId, artifacts }] : [];
+    });
+    return candidates.reverse();
   }
 
   #completedEditHistory(thread, history, pending) {

@@ -165,6 +165,36 @@ test('generated downloads fail closed for unmatched messages, ambiguous paths, a
   }
 });
 
+test('historical layout downloads retain exact paths for both targeted and file-only reads', async () => {
+  const data = record();
+  const assistant = data.mapping['assistant-node'].message;
+  const reference = 'sandbox:/mnt/data/report%20archive.tar.xz';
+  assistant.content.parts = [
+    '<box><row><text><link href="' + reference + '">Скачать архив</link></text></row>'
+      + '<caption>40 МиБ · контрольные суммы проверены</caption></box>',
+    '`<link href="sandbox:/mnt/data/code-example.zip">Example</link>`',
+    '<link href="https://example.test/download.zip">External</link>',
+  ];
+  const { projectHistory, readGeneratedFile, readHistory } = globalThis.ChatGptConversationReconciliation;
+  const historyFiles = [{ name: 'report archive.tar.xz', url: reference }];
+  const [projected] = await projectHistory(data, 'conversation', 'assistant');
+  assert.deepEqual(projected.historyFiles, historyFiles);
+  const catalog = await readHistory('conversation', { url, filesOnly: true, fetch: async () => Response.json(data) });
+  assert.deepEqual(catalog.messages, [{ id: 'assistant', role: 'assistant', historyFiles }]);
+  const download = 'https://chatgpt.com/backend-api/estuary/content?fn=report+archive.tar.xz';
+  const result = await readGeneratedFile('assistant', historyFiles[0].name, {
+    url, history: { conversationId: 'conversation', reference },
+    fetch: async target => {
+      const request = new URL(target);
+      if (!request.pathname.endsWith('/interpreter/download')) return Response.json(data);
+      assert.equal(request.searchParams.get('message_id'), 'assistant');
+      assert.equal(request.searchParams.get('sandbox_path'), '/mnt/data/report archive.tar.xz');
+      return Response.json({ download_url: download });
+    },
+  });
+  assert.equal(result.url, download);
+});
+
 test('imported history preserves file cards and upload labels while keeping code examples literal', async () => {
   const data = record();
   const user = data.mapping['user-node'].message;

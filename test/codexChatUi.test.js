@@ -652,6 +652,19 @@ test('stored archive cards render Markdown copy, the file icon and the local dow
   assert.match(html, /<a href="\/artifact\/history_fixture\?download=1&amp;sourceClientId=extension%3Atab%3A1"[^>]*>Скачать архив v750<\/a>/);
 });
 
+test('a recovered historical download stays next to its exact answer across transcript refreshes', () => {
+  const answer = { id: 'answer', type: 'agent_message', turnId: 'original', content: { sourceMessageId: 'message' } };
+  const next = { id: 'next', type: 'user_message', turnId: 'next-turn' };
+  const artifact = { id: 'history_fixture', name: 'result.tar.xz', fromHistory: true, url: 'sandbox:/mnt/data/result.tar.xz' };
+  const candidates = [{ messageId: 'message', turnId: 'original', artifacts: [artifact] }];
+  const result = reconcileArtifactItems(candidates, [answer, next]);
+  assert.deepEqual(result.map(item => item.id), ['answer', 'recovered-artifact:history_fixture', 'next']);
+  assert.deepEqual(artifactsFromItem(result[1])[0], { ...artifact, recovered: true });
+  assert.deepEqual(reconcileArtifactItems(candidates, result), result);
+  assert.deepEqual(reconcileArtifactItems(candidates, [{ ...answer, content: { sourceMessageId: 'replacement' } }, next])
+    .map(item => item.id), ['answer', 'next']);
+});
+
 test('a top-level history grid renders its nested cards in source order', async () => {
   const { renderMarkdown } = await import('../tools/codex-chat-ui/markdown.js');
   const source = [

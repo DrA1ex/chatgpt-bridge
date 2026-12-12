@@ -3185,7 +3185,7 @@ import katex from './vendor/katex.mjs';
       scheduleRefreshTurn(0);
       return;
     }
-    if (method === 'item/agentMessage/sources' && params.threadId === currentThreadId) {
+    if (['item/agentMessage/sources', 'item/agentMessage/references'].includes(method) && params.threadId === currentThreadId) {
       if (currentNotification) scheduleRefreshTurn(0);
       else void loadThreadConversation({ id: currentThreadId }, { quiet: true });
       return;
@@ -3830,11 +3830,10 @@ import katex from './vendor/katex.mjs';
     historicalStepsByTurn = new Map([...byTurn].map(([turnId, related]) => [turnId, historicalReasoningSteps(related)]));
   }
 
-  async function loadThreadConversation(thread, { quiet = false } = {}) {
+  async function loadThreadConversation(thread, { quiet = false, reconcileFiles = !quiet } = {}) {
     const threadId = String(thread?.id || currentThreadId || '').trim();
     if (!threadId || !isOpen()) return;
     const generation = ++threadLoadGeneration;
-    recoveredCandidates = [];
 
     try {
       const info = await rpc('thread/get', {
@@ -3882,6 +3881,7 @@ import katex from './vendor/katex.mjs';
       updateInterruptButton();
       renderItems();
       void loadLoopStatus(threadId);
+      if (reconcileFiles) void reconcileThreadArtifacts(threadId, generation, { historyFilesOnly: true });
       if (!loopIsRunning() && !submittingTurn
         && (!currentTurnId || terminalStatuses.has(String(currentTurn?.status || '')))) {
         void reconcileThreadArtifacts(threadId, generation);
@@ -3892,11 +3892,15 @@ import katex from './vendor/katex.mjs';
     }
   }
 
-  async function reconcileThreadArtifacts(threadId, generation) {
+  async function reconcileThreadArtifacts(threadId, generation, { historyFilesOnly = false } = {}) {
     try {
-      const result = await rpc('thread/reconcile', { threadId, limit: 10, timeoutMs: 15_000 });
-      if (generation !== threadLoadGeneration || currentThreadId !== threadId) return;
-      recoveredCandidates = result?.available && Array.isArray(result.candidates) ? result.candidates : [];
+      const result = await rpc('thread/reconcile', { threadId, limit: 10, timeoutMs: 15_000, historyFilesOnly });
+      if (currentThreadId !== threadId || (!historyFilesOnly && generation !== threadLoadGeneration)) return;
+      if (!result?.available || !Array.isArray(result.candidates)) return;
+      recoveredCandidates = [
+        ...recoveredCandidates.filter(candidate => Boolean(candidate.artifacts?.some(artifact => artifact.fromHistory)) !== historyFilesOnly),
+        ...result.candidates,
+      ];
       renderItems();
     } catch (err) {
       logLine('!', `thread/reconcile: ${err.message}`, 'log-note');
@@ -4482,6 +4486,7 @@ import katex from './vendor/katex.mjs';
       draftAttachmentsByThread.set(currentThreadId, { selectedFiles, uploadedFiles });
     }
     currentThreadId = threadId;
+    recoveredCandidates = [];
     if (threadId) sessionStorage.setItem(selectedChatKey, threadId);
     else sessionStorage.removeItem(selectedChatKey);
     const saved = draftAttachmentsByThread.get(threadId);

@@ -368,7 +368,9 @@ export function recoveredArtifactItems(candidates = [], existingItems = []) {
         status: 'completed',
         artifactId: id,
         sourceTurnKey: String(candidate.turnKey || ''),
-        content: { artifact: { ...artifact, id, recovered: true }, recovered: true },
+        content: { artifact: { ...artifact, id, recovered: true }, recovered: true,
+          ...(artifact.fromHistory ? { sourceMessageId: candidate.messageId } : {}),
+        },
       });
     }
   }
@@ -381,6 +383,8 @@ export function reconcileArtifactItems(candidates = [], existingItems = []) {
   const items = existingItems.map((item) => ({ ...item }));
   const anchors = new Map();
   const historyNames = new Map();
+  const answersByTurn = new Map(items.filter(item => item.type === 'agent_message')
+    .map(item => [item.turnId, item]));
   for (const item of items) {
     for (const artifact of artifactsFromItem(item)) {
       anchors.set(artifactIdentity(artifact), item);
@@ -391,9 +395,12 @@ export function reconcileArtifactItems(candidates = [], existingItems = []) {
       }
     }
   }
-  candidates = candidates.map(candidate => ({ ...candidate,
-    artifacts: candidate.artifacts?.filter(artifact => !historyNames.get(candidate.messageId)?.has(artifact.name)) || [],
-  }));
+  candidates = candidates.map(candidate => {
+    const sourceMessageId = answersByTurn.get(candidate.turnId)?.content?.sourceMessageId?.replace(/^assistant:/, '');
+    return { ...candidate, artifacts: (candidate.artifacts || []).filter(artifact =>
+      (!artifact.fromHistory || sourceMessageId === candidate.messageId)
+      && !historyNames.get(candidate.messageId)?.has(artifact.name)) };
+  });
   const recovered = recoveredArtifactItems(candidates, items);
   const missing = new Map(recovered.map((item) => [artifactIdentity(artifactsFromItem(item)[0]), item]));
   const ordered = [];
@@ -414,7 +421,16 @@ export function reconcileArtifactItems(candidates = [], existingItems = []) {
           delete anchor.artifacts;
         }
         ordered.push(anchor);
-      } else if (missing.has(identity)) ordered.push(missing.get(identity));
+      } else if (missing.has(identity)) {
+        const recoveredItem = missing.get(identity);
+        const answer = artifact.fromHistory ? answersByTurn.get(candidate.turnId) : null;
+        if (answer) {
+          let position = items.indexOf(answer) + 1;
+          while (items[position]?.type === 'artifact' && items[position].turnId === candidate.turnId) position++;
+          items.splice(position, 0, recoveredItem);
+        }
+        ordered.push(recoveredItem);
+      }
     }
   }
   for (let index = 0; index < ordered.length; index += 1) {

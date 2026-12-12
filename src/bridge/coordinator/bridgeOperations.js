@@ -102,6 +102,7 @@ export class BridgeOperations {
       ...(options.observeGeneration ? { historyObserveGeneration: true } : {}),
       ...(options.allowUnlisted ? { historyAllowUnlisted: true } : {}),
       ...(options.sourceMessageId ? { historyMessageId: options.sourceMessageId } : {}),
+      ...(options.filesOnly ? { historyFilesOnly: true } : {}),
     }, { ...options, timeoutMs: options.sourceMessageId ? 7_000 : 40_000 });
     const history = response.history;
     if (history?.conversationId !== sessionId || !['available', 'unavailable'].includes(history?.status)

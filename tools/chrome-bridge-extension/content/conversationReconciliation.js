@@ -193,6 +193,7 @@
   }
 
   const fileButton = /<button\b[^<>]*?\bonClick\s*=\s*\{\s*\(\s*\)\s*=>\s*GenUI\.openUrl\(\s*(["'])(sandbox:\/mnt\/data\/[^"'<>\\\r\n]+)\1\s*\)\s*\}[^<>]*>/g;
+  const layoutFileLink = /<(?:link|a)\b[^<>]*?\shref\s*=\s*(["'])(sandbox:\/mnt\/data\/[^"'<>\\\r\n]+)\1[^<>]*>/g;
   const fileLink = /(?<![!\\])\[[^\]\n]+\]\((sandbox:\/mnt\/data\/[^\s()<>]+|<sandbox:\/mnt\/data\/[^<>\n]+>)\)/g;
 
   function fileReference(url) {
@@ -250,6 +251,7 @@
       const references = [
         ...[...prose.matchAll(fileLink)].map(match => ({ at: match.index, url: match[1].replace(/^<|>$/g, '') })),
         ...[...prose.matchAll(fileButton)].map(match => ({ at: match.index, url: match[2] })),
+        ...[...prose.matchAll(layoutFileLink)].map(match => ({ at: match.index, url: match[2] })),
       ];
       for (const { url } of references.sort((a, b) => a.at - b.at)) add(url);
       return '';
@@ -301,7 +303,7 @@
   }
 
   // Hidden context, upload identifiers and signed URLs stay in the browser.
-  async function projectHistory(record, conversationId, sourceMessageId = '') {
+  async function projectHistory(record, conversationId, sourceMessageId = '', { filesOnly = false } = {}) {
     if (!conversationId || record?.conversation_id !== conversationId) return null;
     const branch = currentBranch(record);
     if (!branch) return null;
@@ -316,8 +318,12 @@
         || message.status === 'in_progress' || message.end_turn === false)) continue;
       if (!['text', 'multimodal_text'].includes(message.content?.content_type) || !Array.isArray(message.content.parts)) continue;
       let body = message.content.parts.filter((part) => typeof part === 'string').join('\n');
-      const files = role === 'assistant' && !sourceMessageId && completedAssistant(message) ? generatedFiles(body) : null;
+      const files = role === 'assistant' && completedAssistant(message) ? generatedFiles(body) : null;
       const historyFiles = files ? [...files.values()].filter(Boolean).map(({ name, url }) => ({ name, url })) : [];
+      if (filesOnly) {
+        if (historyFiles.length) messages.push({ id: String(message.id), role, historyFiles });
+        continue;
+      }
       const historyAttachments = role === 'user' ? await uploadedFiles(message, conversationId) : [];
       if (historyFiles.length) body = projectFileCards(body, files);
       if (body.trim() || historyFiles.length || historyAttachments.length) messages.push({
@@ -502,7 +508,7 @@
         return { ...result, fileReferenced };
       }
       if (history) {
-        const messages = await projectHistory(record, expected.conversationId, expected.sourceMessageId);
+        const messages = await projectHistory(record, expected.conversationId, expected.sourceMessageId, deps);
         if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
         controller.signal.throwIfAborted();
         if (!messages) return unavailable('unsupported_record');

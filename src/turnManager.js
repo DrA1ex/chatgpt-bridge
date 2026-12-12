@@ -13,7 +13,7 @@ import {
   nowIso,
   publicThread,
   publicTurn,
-  publishResponseSources,
+  publishResponseReferences,
   persistTurnFailure,
   textFromInput,
   TurnItemWrites,
@@ -423,8 +423,9 @@ export class TurnManager extends EventEmitter {
 
       await reasoningTracker.finalize(response);
       const answerItemId = await answerWriter.finish(response);
-      if (answerItemId && response.parserAudit?.hasCitationControls && response.messageId && response.session?.id && response.sourceClientId) {
-        void publishResponseSources({ bridge: this.bridge, metadataStore: this.metadataStore, turn, itemId: answerItemId,
+      if (answerItemId && (response.parserAudit?.hasCitationControls || response.parserAudit?.hasLayoutDownloadControls)
+        && response.messageId && response.session?.id && response.sourceClientId) {
+        void publishResponseReferences({ bridge: this.bridge, metadataStore: this.metadataStore, turn, itemId: answerItemId,
           response, record: (type, data) => this.#record(turn.id, type, data) }).catch(() => {});
       }
       if (response.session?.id) await this.metadataStore.updateThread(turn.threadId, { sessionId: response.session.id });

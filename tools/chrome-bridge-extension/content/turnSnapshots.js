@@ -933,6 +933,12 @@ function extractFinalAnswer(finalNode, excludedRoots = []) {
   )).some(element => isVisible(element) && (
     element.matches('[data-testid="webpage-citation-pill"]') || element.querySelector('[role="presentation"] img')
   ))) parserAudit.hasCitationControls = true;
+  if (parserAudit && Array.from(finalNode.querySelectorAll(
+    '[data-dil-response] [data-d-component="pressable"][role="link"][aria-label]',
+  )).some(element => isVisible(element) && !isExcluded(element)
+    && /^(?:open|открыть)\s+(?:download|скачать)(?:\s|$)/iu.test(element.getAttribute('aria-label').trim()))) {
+    parserAudit.hasLayoutDownloadControls = true;
+  }
   const passMetrics = roots
     .map((root) => globalThis.ChatGptResponseParserCore?.parserPassMetrics?.(parserPasses.get(root)))
     .filter(Boolean);

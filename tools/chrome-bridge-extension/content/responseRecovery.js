@@ -214,6 +214,7 @@
         if (payload.historySessionId) {
           const sessionId = String(payload.historySessionId);
           const sourceMessageId = typeof payload.historyMessageId === 'string' ? payload.historyMessageId : '';
+          const filesOnly = payload.historyFilesOnly === true;
           if (sourceMessageId && (session.id !== sessionId || !/^[a-zA-Z0-9_-]{1,128}$/.test(sourceMessageId))) {
             throw new Error('Requested message sources are not in the current ChatGPT conversation');
           }
@@ -230,12 +231,12 @@
           let history = observeGeneration
             ? { status: 'unavailable', source: 'visible-dom', conversationId: sessionId, reason: 'generation_active' }
             : await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, {
-              sourceMessageId, signal: payload.signal, requireCurrentSession: payload.historyRequireCurrentSession,
+              sourceMessageId, filesOnly, signal: payload.signal, requireCurrentSession: payload.historyRequireCurrentSession,
             });
           const sourceGenerating = Boolean(isGenerating?.());
           const sourceRequestActive = Boolean(getActiveRequest?.());
           const currentSession = getCurrentSession();
-          if (sourceMessageId) {
+          if (sourceMessageId || filesOnly) {
             send({ type: 'response.recovered.list', commandId, session: currentSession, candidates: [], history, sourceGenerating, sourceRequestActive });
             return;
           }
