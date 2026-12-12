@@ -269,7 +269,7 @@ export class BrowserExtensionHub extends EventEmitter {
       const tabId = Number.isInteger(message?.source?.tabId) ? message.source.tabId : client.browserTabId;
       const queueKey = Number.isInteger(tabId) ? `tab:${tabId}` : `connection:${client.id}`;
       void this.#enqueueIncoming(queueKey, async () => {
-        if (client.ready && this.#clients.get(client.id) !== client) {
+        if (this.#clients.get(client.id) !== client) {
           try { ws.close(1008, 'stale extension instance'); } catch {}
           return;
         }
@@ -363,9 +363,10 @@ export class BrowserExtensionHub extends EventEmitter {
   }
 
   #removeClient(client, type) {
-    if (!client) return;
+    // A replaced socket can emit close after the same tab has registered again.
+    if (!client || this.#clients.get(client.id) !== client) return;
     this.#clients.delete(client.id);
-    if (this.#selectedClientId === client.id) this.#selectedClientId = '';
+    if (type !== 'client.replaced' && this.#selectedClientId === client.id) this.#selectedClientId = '';
     try { client.ws?.close?.(1001, type); } catch {}
     this.#recordDebugEvent(client.id, { type });
     this.emit('client.closed', this.#publicClient(client));

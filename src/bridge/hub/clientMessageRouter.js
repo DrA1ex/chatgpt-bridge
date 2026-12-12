@@ -22,7 +22,7 @@ export class HubClientMessageRouter {
     // Source epoch/sequence validation is owned by ProtocolV5Adapter. The Hub
     // owns no lease transitions, but it must project quarantine before command
     // waiters are released so a failed tab cannot be selected in the same tick.
-    if (envelope?.messageType === 'lease.quarantined' || payload?.type === 'lease.quarantined') {
+    if (envelope?.messageType === 'lease.quarantined') {
       client.quarantined = true;
       client.quarantineReason = String(payload?.reason || payload?.message || 'release outcome is unresolved');
     } else if (envelope?.messageType === 'lease.released') {
@@ -49,7 +49,9 @@ export class HubClientMessageRouter {
       session: client.session ? { ...client.session } : null,
       tabObservation: client.tabObservation ? structuredClone(client.tabObservation) : null,
     };
-    if (payload.type === 'tab.observation') this.#applyObservation(preview, payload);
+    if (payload.type === 'tab.observation') {
+      if (!this.#applyObservation(preview, payload)) return null;
+    }
     else if (payload.type === 'pong' || payload.type === 'page.status') this.#applyStatus(preview, payload);
     else if (payload.type === 'page.changed') this.#applyPageChanged(preview, payload);
     const eventName = payload.type === 'tab.observation' || payload.type === 'pong' || payload.type === 'page.status' || payload.type === 'page.changed'
@@ -66,12 +68,10 @@ export class HubClientMessageRouter {
   handle(client, payload, envelope) {
     client.lastSeenAt = Date.now();
     this.recordDebugEvent(client.id, { ...payload, protocolMessageId: envelope.messageId, protocolMessageType: envelope.messageType });
-    if (!this.preflight(client, payload, envelope).accepted) return false;
     if (payload.type === 'hello') return this.#hello(client, payload, envelope);
     if (payload.type === 'tab.observation') return this.#observation(client, payload, envelope);
     if (payload.type === 'pong' || payload.type === 'page.status') return this.#status(client, payload, envelope);
     if (payload.type === 'page.changed') return this.#pageChanged(client, payload, envelope);
-    if (payload.type === 'command.result' && payload.activeRequest === null) client.activeRequest = null;
     this.emit('client.message', { clientId: client.id, payload, envelope, client: this.publicClient(client) });
     return undefined;
   }
@@ -93,7 +93,7 @@ export class HubClientMessageRouter {
     client.url = String(payload.url || '');
     const launchMetadata = browserLaunchMetadataFromUrl(client.url);
     client.title = String(payload.title || '');
-    client.browserTabId = Number.isInteger(payload.browserTabId) ? payload.browserTabId : client.browserTabId;
+    client.browserTabId = envelope.source.tabId ?? payload.browserTabId ?? client.browserTabId;
     client.launchToken = String(payload.launchToken || launchMetadata.launchToken || client.launchToken || '');
     client.requestedUrl = String(payload.requestedUrl || launchMetadata.requestedUrl || client.requestedUrl || '');
     client.clientVersion = String(payload.clientVersion || payload.version || client.clientVersion || '');

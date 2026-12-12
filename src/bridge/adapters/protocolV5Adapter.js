@@ -45,7 +45,11 @@ function internalPayloadForEnvelope(envelope, body = {}) {
     };
   }
   if (type === ExtensionMessageType.TRANSPORT_PONG) return { ...body, type: 'pong' };
-  if (type === ExtensionMessageType.TRANSPORT_DIAGNOSTIC) return { ...body, type: String(body.diagnosticType || body.type || 'diagnostic') };
+  if (type === ExtensionMessageType.TRANSPORT_DIAGNOSTIC) {
+    const diagnostic = String(body.diagnosticType || body.type || '');
+    // Diagnostics can describe a page change, never a command or lease terminal.
+    return { ...body, type: ['page.status', 'page.changed', 'status', 'chat.event'].includes(diagnostic) ? diagnostic : 'diagnostic' };
+  }
   if (type === ExtensionMessageType.TAB_OBSERVATION) return { ...body, type: 'tab.observation' };
   if (type === ExtensionMessageType.COMMAND_ACCEPTED) return { ...body, type: 'command.accepted', commandId: envelope.commandId };
   if (type === ExtensionMessageType.COMMAND_PROGRESS) return { ...body, type: 'command.progress', commandId: envelope.commandId };

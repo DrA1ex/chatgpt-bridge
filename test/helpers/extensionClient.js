@@ -40,7 +40,7 @@ export async function connectExtensionClient(hub, hello = {}, options = {}) {
     clientId: sourceClientId,
     tabId: hello.browserTabId ?? 1,
     backgroundEpoch: 'test-background-epoch',
-    contentEpoch: 'test-content-epoch',
+    contentEpoch: options.contentEpoch || 'test-content-epoch',
     sequence: ++sequence,
   });
   const { sourceClientId: _sourceClientId, ...helloOverrides } = hello;

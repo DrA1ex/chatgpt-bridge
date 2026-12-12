@@ -75,6 +75,8 @@ test('hub stores always-on tab observations and rejects stale revisions within o
     clientId: 'tab-observer',
     url: 'https://chatgpt.com/c/session-a',
   });
+  const canonical = [];
+  hub.setCanonicalMessageHandler(({ data }) => canonical.push(data.payload.observation.revision));
   const activities = [];
   hub.on('client.activity', (event) => activities.push(event));
 
@@ -116,6 +118,7 @@ test('hub stores always-on tab observations and rejects stale revisions within o
     assert.equal(client.tabObservation.observerId, 'observer-b');
     assert.equal(client.tabObservation.revision, 1);
     assert.equal(client.session.id, 'session-b');
+    assert.deepEqual(canonical, [2, 1]);
   } finally {
     await clientConnection.close();
   }
@@ -368,4 +371,36 @@ test('hub keeps cloned content identities separate by authoritative Protocol 5 t
     await second.close();
     await first.close();
   }
+});
+
+test('late socket close cannot evict the replacement document or clear its tab selection', async (t) => {
+  const hub = new BrowserExtensionHub();
+  const hello = { clientId: 'extension:tab:81', browserTabId: 81 };
+  const first = await connectExtensionClient(hub, hello);
+  t.after(() => first.close());
+  hub.selectClient(hello.clientId);
+  const closed = [];
+  hub.on('client.closed', client => closed.push(client.contentEpoch));
+  const disconnected = new Promise(resolve => first.ws.once('close', resolve));
+  const second = await connectExtensionClient(hub, hello, { server: first.server, contentEpoch: 'replacement' });
+  t.after(() => second.close());
+  await disconnected;
+  second.send({ type: 'pong', title: 'Still connected' });
+  await waitFor(() => hub.clients.some(client => client.title === 'Still connected'));
+  assert.equal(hub.selectedClientId, hello.clientId);
+  assert.equal(hub.activeClient.contentEpoch, 'replacement');
+  assert.deepEqual(closed, ['test-content-epoch']);
+});
+
+test('diagnostics and unrelated command results cannot change lease ownership', async (t) => {
+  const hub = new BrowserExtensionHub();
+  const activeRequest = { requestId: 'busy', leaseId: 'lease', ownerServerInstanceId: 'owner', responseEpoch: 0 };
+  const connection = await connectExtensionClient(hub, { activeRequest });
+  t.after(() => connection.close());
+  connection.send({ type: 'diagnostic', diagnosticType: 'lease.quarantined' });
+  connection.send({ type: 'command.result', commandId: 'read', resultType: 'models.list', activeRequest: null });
+  connection.send({ type: 'pong', title: 'After read' });
+  await waitFor(() => hub.activeClient?.title === 'After read');
+  assert.equal(hub.activeClient.quarantined, false);
+  assert.equal(hub.activeClient.activeRequest?.requestId, 'busy');
 });
