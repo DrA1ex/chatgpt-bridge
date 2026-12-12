@@ -1,6 +1,13 @@
 {
   "source": "Sanitized browser observations of background upload states and a ChatGPT page with two mounted composers. The settled state models the expected composer change.",
   "name": "sample.txt",
+  "optimisticReceipt": {
+    "source": "Sanitized sequence from the Bridge upload and pre-Send diagnostics. The filename appeared before the composer reported an active upload.",
+    "visibleFiles": 1,
+    "busy": false,
+    "sendEnabled": false,
+    "laterPercent": 77
+  },
   "uploading": { "visibleFiles": 1, "busy": true, "sendEnabled": false },
   "settled": { "visibleFiles": 1, "busy": false, "sendEnabled": false },
   "renamedFile": {

@@ -213,11 +213,13 @@ test('ZIP attachments use the active composer file input alongside hidden camera
   assert.deepEqual(visibleNames, filenames);
 });
 
-for (const outcome of ['ready', 'progress', 'late receipt', 'timeout', 'error']) {
+for (const outcome of ['ready', 'progress', 'late receipt', 'optimistic receipt', 'timeout', 'error']) {
   test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
-    let state = uploadFixture.uploading;
+    const optimistic = outcome === 'optimistic receipt';
+    let state = optimistic ? uploadFixture.optimisticReceipt : uploadFixture.uploading;
     let notify;
     let expire;
+    let confirmReady;
     let timerCount = 0;
     let uploadChanges = 0;
     let disconnected = false;
@@ -238,11 +240,18 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'timeout', 'error'])
     const sandbox = vm.createContext({ File, Blob, Event: class { constructor(type) { this.type = type; } },
       document: { body },
       setTimeout(callback, timeout) {
+        if (timeout === 1_500) {
+          confirmReady = callback;
+          return 'confirm-ready';
+        }
         assert.ok(timeout === 520_000 || timeout === 2_000);
         expire = callback;
         return ++timerCount;
       },
-      clearTimeout() { expire = null; },
+      clearTimeout(id) {
+        if (id === 'confirm-ready') confirmReady = null;
+        else expire = null;
+      },
       MutationObserver: class {
         constructor(callback) { notify = callback; }
         observe(node) { assert.equal(node, body); }
@@ -262,6 +271,15 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'timeout', 'error'])
     });
     const pending = api.attachFiles([{ name: uploadFixture.name, content: 'fixture' }], { requestId: 'upload' }, { timeoutMs: 520_000 });
     await new Promise(resolve => setImmediate(resolve));
+    if (optimistic) {
+      assert.equal(typeof confirmReady, 'function');
+      assert.equal(events.at(-1)[0], 'files.attach.changed', 'a filename alone cannot complete the upload immediately');
+      state = { ...uploadFixture.uploading, percent: state.laterPercent };
+      notify();
+      assert.equal(confirmReady, null);
+      assert.equal(events.at(-1)[1].percent, uploadFixture.optimisticReceipt.laterPercent);
+      assert.equal(uploadChanges, 1);
+    }
     assert.ok(events.some(([name, data]) => name === 'files.attach.progress' && data.visible === 1 && data.busy));
     assert.ok(!disconnected);
 
@@ -280,7 +298,7 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'timeout', 'error'])
       assert.equal(disconnected, false);
       assert.equal(uploadChanges, 1);
     }
-    if (outcome === 'ready' || outcome === 'progress' || outcome === 'late receipt') {
+    if (['ready', 'progress', 'late receipt', 'optimistic receipt'].includes(outcome)) {
       state = uploadFixture.settled;
       notify();
       await pending;

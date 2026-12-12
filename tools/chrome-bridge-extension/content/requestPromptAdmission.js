@@ -24,7 +24,10 @@
   function requireReadyUploads(upload, { requestId, diagnostic }) {
     if (!upload || upload.ready) return;
     diagnostic('prompt.attachments_unconfirmed', { requestId, ...upload });
-    throw Object.assign(new Error('ChatGPT no longer shows all requested attachments. The prompt was not sent.'), {
+    const reason = upload.busy && !upload.error
+      ? 'ChatGPT still shows an attachment upload in progress.'
+      : 'ChatGPT no longer confirms all requested attachments.';
+    throw Object.assign(new Error(`${reason} The prompt was not sent.`), {
       code: 'ATTACHMENTS_MISSING_BEFORE_SUBMIT', provenNotExecuted: true,
       cancellationEvidence: { source: 'composer', reason: 'attachments_missing_before_submit' },
     });

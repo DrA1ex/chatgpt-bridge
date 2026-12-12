@@ -200,10 +200,14 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
   const started = Date.now();
   const names = files.map((file) => file.name);
   return new Promise((resolve, reject) => {
+    const optimisticReadySettleMs = 1_500;
     let lastProgress = '';
     let mostVisible = 0;
     let mostReady = 0;
     let highestPercent = 0;
+    let sawUploadBusy = false;
+    let readySince = null;
+    let readyTimer = null;
     let rechecking = false;
     const observer = new MutationObserver(() => inspect());
     let timer = setTimeout(() => inspect(true), timeoutMs);
@@ -225,7 +229,27 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
           diagnostic('file.upload_error', { requestId: request.requestId, message: error });
           throw Object.assign(new Error(`Attachment upload failed: ${error}`), { code: 'ATTACHMENT_UPLOAD_FAILED' });
         }
+        sawUploadBusy ||= busy;
+        if (!ready) {
+          readySince = null;
+          if (readyTimer != null) clearTimeout(readyTimer);
+          readyTimer = null;
+        }
         if (ready) {
+          // ChatGPT can render a filename before mounting the upload progress UI.
+          if (!sawUploadBusy) {
+            const now = Date.now();
+            readySince ??= now;
+            const remaining = optimisticReadySettleMs - (now - readySince);
+            if (remaining > 0) {
+              readyTimer ??= setTimeout(() => {
+                readyTimer = null;
+                inspect();
+              }, remaining);
+              if (timedOut) timer = setTimeout(() => inspect(true), remaining);
+              return;
+            }
+          }
           uploadBaselines.get(request).confirmedCards = fileCardLabels.length > 0;
           diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: Date.now() - started });
           resolve();
@@ -263,6 +287,7 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
       }
       observer.disconnect();
       clearTimeout(timer);
+      if (readyTimer != null) clearTimeout(readyTimer);
       if (poll != null && typeof clearInterval === 'function') clearInterval(poll);
     }
     inspect();
