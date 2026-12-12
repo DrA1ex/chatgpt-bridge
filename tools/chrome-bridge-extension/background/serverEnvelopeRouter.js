@@ -232,7 +232,8 @@ async function handleCommand(deps) {
   const activeStandalone = activeStandaloneWrite(runtime);
   if (!requestScoped) {
     if (activeStandalone && commandType !== 'command.cancel') return rejectCommand({ state, envelope, payload, sendProtocolMessage, message: `Browser tab is executing standalone command ${activeStandalone.commandId}` });
-    if (runtime.lease && definition.allowDuringLease !== true && commandType !== 'command.cancel') {
+    if (runtime.lease && (!definition.allowDuringLease || (runtime.lease.status === 'quarantined' && definition.operation === 'write'))
+      && commandType !== 'command.cancel') {
       const reason = runtime.lease.status === 'quarantined'
         ? `Browser tab is quarantined: ${runtime.lease.quarantineReason || 'release outcome is unresolved'}`
         : `Browser tab is leased by active request ${runtime.lease.requestId}`;
@@ -241,7 +242,9 @@ async function handleCommand(deps) {
     return registerAndDispatchCommand({ state, envelope, payload, backgroundState, createEnvelopeDraft, flushCriticalOutbox, scheduleReleaseDeadline, post, scope: 'standalone', request: null });
   }
 
-  if (activeStandalone) return rejectCommand({ state, envelope, payload, sendProtocolMessage, message: `Browser tab is executing standalone command ${activeStandalone.commandId}` });
+  // A standalone new-tab launch never writes to the leased document. It
+  // must not block that document's own next step, cancellation or release.
+  if (activeStandalone && !commandDefinition(activeStandalone.commandType)?.allowDuringLease) return rejectCommand({ state, envelope, payload, sendProtocolMessage, message: `Browser tab is executing standalone command ${activeStandalone.commandId}` });
   const staleReleaseRecovery = requestScoped && commandType === 'request.release' && payload.recoveryMode === 'stale_lease';
   if (runtime.lease?.status === 'quarantined' && !staleReleaseRecovery) return rejectCommand({ state, envelope, payload, sendProtocolMessage, message: `Browser tab is quarantined: ${runtime.lease.quarantineReason || 'release outcome is unresolved'}`, code: 'BROWSER_TAB_QUARANTINED' });
   if (definition.mode === 'effect') {

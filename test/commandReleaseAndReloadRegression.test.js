@@ -997,3 +997,29 @@ test('effect reconciliation persists observed evidence and does not settle the p
     assert.equal(runtime.commands['release-existing'].status, 'dispatched');
   } finally { h.restore(); }
 });
+
+test('opening a separate tab leaves the source request free to release, even before the open result', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  const request = { requestId: 'busy', leaseId: 'lease', ownerServerInstanceId: 'server-regression', responseEpoch: 0 };
+  await h.backgroundState.transition(h.state.tabId, { type: 'lease.claim', ...request });
+  await handleServerEnvelope({ ...h, envelope: serverEnvelope({ sequence: 1, commandId: 'open', type: 'browser.tab.open' }) });
+  await handleServerEnvelope({ ...h, envelope: serverEnvelope({ sequence: 2, commandId: 'release', type: 'request.release', request }) });
+  const runtime = await h.backgroundState.read(h.state.tabId);
+  assert.equal(runtime.commands.open?.status, 'dispatched');
+  assert.equal(runtime.commands.open.scope, 'standalone');
+  assert.equal(runtime.commands.release?.status, 'dispatched');
+  assert.equal(runtime.lease.status, 'releasing');
+  assert.deepEqual(h.posted.map(event => event.payload.type), ['browser.tab.open', 'request.release']);
+});
+
+test('quarantined tabs cannot act as new-tab openers', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  await quarantineLease(h, { requestId: 'stale', leaseId: 'lease', ownerServerInstanceId: 'server-regression', responseEpoch: 0 });
+  await handleServerEnvelope({ ...h, envelope: serverEnvelope({ sequence: 1, commandId: 'open', type: 'browser.tab.open' }) });
+  assert.equal(h.sent.at(-1)?.body.code, 'BROWSER_TAB_QUARANTINED');
+  assert.equal(h.posted.length, 0);
+});

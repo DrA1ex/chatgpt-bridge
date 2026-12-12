@@ -18,17 +18,29 @@ function abortError(reason = 'Tab operation cancelled') {
   return error;
 }
 
-function itemOrder(left, right) {
-  // Transport envelopes from the same source must retain sequence order even
-  // when a later envelope has a higher execution priority. Priority may still
-  // move release/recovery work ahead of unrelated local/background work.
-  if (left.serialGroup && left.serialGroup === right.serialGroup) {
-    const leftOrder = Number.isFinite(left.order) ? left.order : left.sequence;
-    const rightOrder = Number.isFinite(right.order) ? right.order : right.sequence;
-    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+function nextOperationIndex(queued) {
+  // Comparing sequence within a group and priority across groups in a single
+  // sort is non-transitive. Only the head of each source may compete on priority.
+  const heads = new Map();
+  let next = -1;
+  function consider(index) {
+    const candidate = queued[index];
+    const current = queued[next];
+    if (!current || candidate.priority < current.priority
+      || (candidate.priority === current.priority && candidate.sequence < current.sequence)) next = index;
   }
-  if (left.priority !== right.priority) return left.priority - right.priority;
-  return left.sequence - right.sequence;
+  for (const [index, item] of queued.entries()) {
+    if (!item.serialGroup) {
+      consider(index);
+      continue;
+    }
+    const head = queued[heads.get(item.serialGroup)];
+    if (!head || (item.order ?? item.sequence) < (head.order ?? head.sequence)) {
+      heads.set(item.serialGroup, index);
+    }
+  }
+  for (const index of heads.values()) consider(index);
+  return next;
 }
 
 export class TabOperationQueue {
@@ -123,7 +135,6 @@ export class TabOperationQueue {
       }
       const state = this.#state(key, true);
       state.queued.push(item);
-      state.queued.sort(itemOrder);
       const nextCount = this.#pendingKey(key);
       this.#highWater.set(key, Math.max(this.#highWater.get(key) || 0, nextCount));
       this.#drain(key);
@@ -165,7 +176,7 @@ export class TabOperationQueue {
   #drain(key) {
     const state = this.#state(key);
     if (!state || state.running || !state.queued.length) return;
-    const item = state.queued.shift();
+    const [item] = state.queued.splice(nextOperationIndex(state.queued), 1);
     state.running = item;
     Promise.resolve()
       .then(() => item.operation(item.controller.signal, item))

@@ -221,7 +221,7 @@
     'sessions.new': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'never', 'conversation_identity', validators.none, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
     'sessions.select': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'conversation_identity', validators.sessionSelect, recovery(CommandReloadRecovery.OBSERVATION)),
     'sessions.delete': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'never', 'session_absence', validators.sessionDelete, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
-    'browser.tab.open': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'tab_identity', validators.none, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
+    'browser.tab.open': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'tab_identity', validators.none, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY, { allowDuringLease: true })),
     'browser.tab.close': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'tab_absent', validators.none, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
     'browser.tab.close-owned': define(CommandScope.STANDALONE, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'tab_absent', validators.none, recovery(CommandReloadRecovery.TYPED_UNCERTAINTY)),
     'browser.tab.reload': define(CommandScope.EITHER, CommandMode.RESULT, CommandOperation.WRITE, 'if_unconfirmed', 'content_epoch', validators.none, recovery(CommandReloadRecovery.CONTENT_EPOCH)),

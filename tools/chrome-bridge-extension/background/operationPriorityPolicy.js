@@ -2,7 +2,7 @@ import { MessageType } from './protocolV5.js';
 import { TabOperationPriority } from './tabOperationQueue.js';
 
 export function serverEnvelopeQueueOptions(envelope = {}) {
-  const type = String(envelope.payload?.type || '');
+  const type = String(envelope.body?.type || '');
   let priority = TabOperationPriority.REQUEST;
   let critical = false;
   if (envelope.messageType === MessageType.TRANSPORT_ACK || envelope.messageType === MessageType.TRANSPORT_HELLO) {
@@ -27,7 +27,7 @@ export function serverEnvelopeQueueOptions(envelope = {}) {
     meta: {
       type,
       requestId: String(envelope.request?.requestId || ''),
-      commandId: String(envelope.commandId || envelope.payload?.commandId || ''),
+      commandId: String(envelope.commandId || envelope.body?.commandId || ''),
     },
   };
 }
@@ -49,7 +49,8 @@ export function contentMessageQueueOptions(message = {}) {
     priority = type === 'bridge.release.cleanup_settled'
       ? TabOperationPriority.RELEASE
       : TabOperationPriority.RECONCILE;
-    critical = true;
+    // Replaceable observations must not consume slots reserved for release and recovery.
+    critical = type !== 'bridge.payload' || !['tab.observation', 'diagnostic', 'page.status', 'page.changed', 'pong'].includes(message.payload?.type);
   } else if (type === 'bridge.extension.reload' || type === 'bridge.tab.reload') {
     priority = TabOperationPriority.MAINTENANCE;
   } else if (type.includes('.cancel') || type.includes('.release')) {
