@@ -2547,6 +2547,7 @@ import katex from './vendor/katex.mjs';
   const queueWaitLimit = setupNumberMode($('rateMaxWaitMs'));
   const terminalStatuses = new Set(['completed', 'completed_without_artifact', 'failed', 'interrupted', 'cancelled']);
   const selectedChatKey = 'bridge.codex.selectedChat';
+  const browserTabStorageKey = 'bridge.codex.browserTabs';
   const draftStorageKey = (threadId = currentThreadId) => threadId ? `bridge.codex.promptDraft:${threadId}` : 'bridge.codex.promptDraft';
 
   let ws = null;
@@ -2938,6 +2939,17 @@ import katex from './vendor/katex.mjs';
   let browserClientTimer = null;
   let browserClientSelectionManual = false;
   const browserTabByThread = new Map();
+  try {
+    for (const [threadId, clientId] of JSON.parse(sessionStorage.getItem(browserTabStorageKey) || '[]')) {
+      if (typeof threadId === 'string' && typeof clientId === 'string') browserTabByThread.set(threadId, clientId);
+    }
+  } catch {}
+
+  function rememberBrowserTab(threadId, clientId) {
+    if (clientId) browserTabByThread.set(threadId, clientId);
+    else browserTabByThread.delete(threadId);
+    sessionStorage.setItem(browserTabStorageKey, JSON.stringify([...browserTabByThread]));
+  }
   const reasoningTimelineByTurn = new Map();
   const reasoningFallbackByTurn = new Map();
   let historicalStepsByTurn = new Map();
@@ -3009,8 +3021,10 @@ import katex from './vendor/katex.mjs';
 
   let reconnectTimer = null;
   let reconnectDelay = 1_000;
+  let reconnectEnabled = true;
   function connect() {
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    if (ws) return;
+    reconnectEnabled = true;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     let url;
@@ -3041,15 +3055,16 @@ import katex from './vendor/katex.mjs';
       try {
         const init = await rpc('initialize', { view: 'chat' });
         logLine('·', { initialized: init });
-        await loadBrowserClients({ deferPicker: true });
+        void loadBrowserClients({ deferPicker: true });
         void refreshExtensionStatus();
         startBrowserClientPolling();
-        if (currentThreadId) await loadThreadConversation({ id: currentThreadId }, { quiet: true });
-        const threads = await loadThreads();
-        if (!currentThreadId) {
-          const previous = threads.find(thread => thread.id === sessionStorage.getItem(selectedChatKey));
-          if (previous) await selectConversation(previous, threads, { keepStartupAttachments: true });
+        if (currentThreadId) {
+          await loadThreadConversation({ id: currentThreadId }, { quiet: true, reconcileFiles: true });
+        } else {
+          const previous = sessionStorage.getItem(selectedChatKey);
+          if (previous) await selectConversation({ id: previous }, null, { keepStartupAttachments: true });
         }
+        await loadThreads();
       } catch (err) {
         toast(err.message, true);
       } finally {
@@ -3097,7 +3112,7 @@ import katex from './vendor/katex.mjs';
       setConnectedUi(false);
       stopPolling();
       stopBrowserClientPolling();
-      if (event.code !== 1000) {
+      if (reconnectEnabled) {
         reconnectTimer = setTimeout(connect, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, 15_000);
       }
@@ -3113,6 +3128,9 @@ import katex from './vendor/katex.mjs';
   }
 
   function disconnect() {
+    reconnectEnabled = false;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     if (ws) ws.close(1000, 'Disconnected by UI');
   }
 
@@ -3986,7 +4004,7 @@ import katex from './vendor/katex.mjs';
 
   async function refreshAfterThreadRemoval(threadId) {
     try {
-      browserTabByThread.delete(threadId);
+      rememberBrowserTab(threadId, '');
       if (currentThreadId === threadId) {
         loopUi.disarm();
         await selectConversation(null);
@@ -4329,7 +4347,7 @@ import katex from './vendor/katex.mjs';
       $('sessionId').value = thread.sessionId || '';
       $('newSession').checked = false;
       sessionExplicitlyEdited = false;
-      if (existingChatSource) browserTabByThread.set(thread.id, existingChatSource);
+      if (existingChatSource) rememberBrowserTab(thread.id, existingChatSource);
       restoreThreadBrowserTab();
       threadItems = [];
       threadTurns = [];
@@ -4415,7 +4433,7 @@ import katex from './vendor/katex.mjs';
       const cwd = $('threadCwd').value.trim();
       const { thread } = await rpc('thread/create', { title, cwd });
       if (!thread?.id) throw new Error('thread/create returned no thread id');
-      if (chosenTab) browserTabByThread.set(thread.id, chosenTab);
+      if (chosenTab) rememberBrowserTab(thread.id, chosenTab);
       await selectConversation(thread);
       await loadThreads();
       toast('New chat created');
@@ -4603,11 +4621,11 @@ import katex from './vendor/katex.mjs';
       renderAttachments();
       if (loop) loopUi.disarm();
       currentThreadId = turn.threadId || params.threadId || currentThreadId;
+      if (currentThreadId) sessionStorage.setItem(selectedChatKey, currentThreadId);
       if (loop && currentThreadId && currentThreadId !== selectedThreadId) {
-        sessionStorage.setItem(selectedChatKey, currentThreadId);
         if (loop.scenarioId) loopUi.rememberWorkflow(currentThreadId, loop.scenarioId);
       }
-      if (sourceClientId) browserTabByThread.set(currentThreadId, sourceClientId);
+      if (sourceClientId) rememberBrowserTab(currentThreadId, sourceClientId);
       if (loop) {
         showLoop(result.loop);
       }
@@ -6360,8 +6378,7 @@ import katex from './vendor/katex.mjs';
 
   $('browserClientSelect').addEventListener('change', () => {
     browserClientSelectionManual = Boolean($('browserClientSelect').value);
-    if (browserClientSelectionManual) browserTabByThread.set(currentThreadId, $('browserClientSelect').value);
-    else browserTabByThread.delete(currentThreadId);
+    rememberBrowserTab(currentThreadId, $('browserClientSelect').value);
     renderHistoryRateLimit();
     renderBrowserRateNotice();
     renderItems();
