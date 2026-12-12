@@ -26,6 +26,17 @@ function extensionMaintenanceReloadUrl(client = {}, options = {}) {
   return url.toString();
 }
 
+function canControlTabs(client) {
+  return client?.ready && !client.quarantined && client.compatible !== false
+    && client.compatibility?.compatible !== false && client.capabilities?.browserTabs === true;
+}
+
+function matchesLaunch(client, launchToken) {
+  // The URL hash is only a fallback when the background has no stored token.
+  return client?.ready && !client.quarantined
+    && (client.launchToken || browserLaunchMetadataFromUrl(client.url).launchToken) === launchToken;
+}
+
 /**
  * Owns server-side browser tab operations and extension reload handoff. Prompt
  * selection remains in BrowserClientCoordinator and calls this controller only
@@ -40,10 +51,7 @@ export class BrowserTabCoordinator {
   }
 
   browserControlClients() {
-    return Array.from(this.hub.clients || []).filter((client) => client?.ready
-      && client.compatible !== false
-      && client.compatibility?.compatible !== false
-      && client.capabilities?.browserTabs === true);
+    return Array.from(this.hub.clients || []).filter(canControlTabs);
   }
 
   browserControlClient(options = {}) {
@@ -73,6 +81,7 @@ export class BrowserTabCoordinator {
         settled = true;
         clearTimeout(timer);
         this.hub.off?.('client.ready', handler);
+        this.hub.off?.('client.activity', activity);
         signal?.removeEventListener('abort', abort);
         if (err) reject(err);
         else resolve(client);
@@ -82,8 +91,13 @@ export class BrowserTabCoordinator {
         finish(null, client);
       };
       const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error('Browser tab wait cancelled'));
+      const activity = ({ client }) => handler(client);
       this.hub.on?.('client.ready', handler);
-      const timer = setTimeout(() => finish(new Error(`Timed out waiting for the new ChatGPT browser tab after ${timeoutMs}ms`)), Math.max(250, Number(timeoutMs) || 20_000));
+      this.hub.on?.('client.activity', activity);
+      const timer = setTimeout(() => {
+        const error = new Error(`Timed out waiting for the new ChatGPT browser tab after ${timeoutMs}ms`);
+        finish(Object.assign(error, { code: 'BROWSER_TAB_WAIT_TIMEOUT' }));
+      }, Math.max(250, Number(timeoutMs) || 20_000));
       timer.unref?.();
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
@@ -94,32 +108,30 @@ export class BrowserTabCoordinator {
     });
   }
 
-  async waitForBrowserControlClient(timeoutMs = 0) {
+  async waitForBrowserControlClient(timeoutMs = 0, signal) {
+    signal?.throwIfAborted();
     const existing = this.rankClients(this.browserControlClients())[0] || null;
     if (existing || timeoutMs <= 0) return existing;
     try {
-      return await this.waitForBrowserClient(
-        (client) => client?.ready
-          && client.compatible !== false
-          && client.compatibility?.compatible !== false
-          && client.capabilities?.browserTabs === true,
-        timeoutMs,
-      );
-    } catch {
+      return await this.waitForBrowserClient(canControlTabs, timeoutMs, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error.code !== 'BROWSER_TAB_WAIT_TIMEOUT') throw error;
       return null;
     }
   }
 
-  async openSystemBrowserTab({ url, launchToken, timeoutMs, bridgeServerUrl, allowIncompatibleClient = false }) {
+  async openSystemBrowserTab({ url, launchToken, timeoutMs, bridgeServerUrl, allowIncompatibleClient = false, signal }) {
+    signal?.throwIfAborted();
     const targetUrl = browserLaunchUrl(url, launchToken, { bridgeServerUrl: bridgeServerUrl || this.runtimeOptions.publicBaseUrl });
     await this.runtimeOptions.openExternalUrl(targetUrl);
     const client = await this.waitForBrowserClient(
-      (candidate) => candidate?.ready
+      (candidate) => matchesLaunch(candidate, launchToken)
         && ((candidate.compatible !== false && candidate.compatibility?.compatible !== false)
-          || (allowIncompatibleClient && Number(candidate.extensionProtocolVersion) === 5))
-        && (candidate.launchToken === launchToken || browserLaunchMetadataFromUrl(candidate.url).launchToken === launchToken),
-      timeoutMs,
+          || (allowIncompatibleClient && Number(candidate.extensionProtocolVersion) === 5)),
+      timeoutMs, signal,
     ).catch((err) => {
+      signal?.throwIfAborted();
       const observed = Array.from(this.hub.clients || []).map((candidate) => {
         const urlToken = browserLaunchMetadataFromUrl(candidate.url).launchToken;
         return `${candidate.id || 'unknown'} url=${candidate.url || '(empty)'} reportedToken=${candidate.launchToken ? 'yes' : 'no'} urlToken=${urlToken ? 'yes' : 'no'} extension=${candidate.extensionVersion || '?'} content=${candidate.clientVersion || '?'}`;
@@ -155,11 +167,12 @@ export class BrowserTabCoordinator {
       source = this.rankClients(this.browserControlClients())[0] || null;
       if (!source && options.allowSystemFallback) {
         const bootstrapWaitMs = Math.max(0, Math.min(timeoutMs, Number(options.bootstrapWaitMs ?? this.runtimeOptions.autoOpenTabBootstrapWaitMs) || 0));
-        source = await this.waitForBrowserControlClient(bootstrapWaitMs);
+        source = await this.waitForBrowserControlClient(bootstrapWaitMs, options.signal);
       }
       if (!source && !options.allowSystemFallback) source = this.browserControlClient(options);
     }
 
+    options.signal?.throwIfAborted();
     if (!source && expectedSessionId) throw new Error('The exact source tab for rollover is unavailable');
     if (!source) return await this.openSystemBrowserTab({
       url,
@@ -167,6 +180,7 @@ export class BrowserTabCoordinator {
       timeoutMs,
       bridgeServerUrl: options.bridgeServerUrl || this.runtimeOptions.publicBaseUrl,
       allowIncompatibleClient: options.allowIncompatibleClient === true,
+      signal: options.signal,
     });
 
     let dispatchAdmitted = false;
@@ -194,19 +208,15 @@ export class BrowserTabCoordinator {
       if (dispatchAdmitted || !(error instanceof Error)) throw error;
       throw Object.assign(error, { delivery: 'proved_not_started' });
     }
-    if (options.requireExactAdmission) {
-      if (response?.launchToken !== launchToken || !Number.isInteger(response.tabId) || response.tabId < 0
-        || response.tabId === source.browserTabId) {
-        throw new Error('Browser tab creation did not return an exact launch identity');
-      }
-      await options.onTabCreated?.(response.tabId);
+    if (response?.launchToken !== launchToken || !Number.isInteger(response.tabId) || response.tabId < 0
+      || response.tabId === source.browserTabId) {
+      throw new Error('Browser tab creation did not return an exact launch identity');
     }
+    if (options.requireExactAdmission) await options.onTabCreated?.(response.tabId);
     const client = await this.waitForBrowserClient(
-      (candidate) => candidate?.ready
-        && candidate.compatible !== false
-        && candidate.compatibility?.compatible !== false
-        && (!options.requireExactAdmission || candidate.browserTabId === response.tabId)
-        && (candidate.launchToken === launchToken || browserLaunchMetadataFromUrl(candidate.url).launchToken === launchToken),
+      (candidate) => matchesLaunch(candidate, launchToken)
+        && candidate.compatible !== false && candidate.compatibility?.compatible !== false
+        && candidate.browserTabId === response.tabId,
       timeoutMs, options.signal,
     );
     return { ...response, launchToken, client: normalizeLaunchedClient(client, launchToken), sourceClientId: source.id, openedBy: 'extension' };
@@ -246,7 +256,10 @@ export class BrowserTabCoordinator {
         if (!client?.ready) return false;
         if (expectedVersion && String(client.extensionVersion || '') !== expectedVersion) return false;
         if (expectedBundleId && String(client.extensionBundleId || '') !== expectedBundleId) return false;
-        return client.id === before.id || Number(client.browserTabId) === Number(before.browserTabId);
+        if (before.backgroundEpoch && client.backgroundEpoch === before.backgroundEpoch) return false;
+        return Number.isInteger(before.browserTabId)
+          ? client.browserTabId === before.browserTabId
+          : client.id === before.id;
       };
       const handler = (client) => {
         if (!check(client)) return;
@@ -261,11 +274,6 @@ export class BrowserTabCoordinator {
       const cleanup = () => { clearTimeout(timer); this.hub.off?.('client.ready', handler); };
       cancelWait = cleanup;
       this.hub.on?.('client.ready', handler);
-      const existing = (this.hub.clients || []).find((client) => check(client) && Date.parse(client.connectedAt || 0) >= requestedAt);
-      if (existing) {
-        cleanup();
-        resolve(existing);
-      }
     });
 
     // Prefer the canonical Protocol 5 reload command. Opening a chrome-extension://
@@ -328,7 +336,7 @@ export class BrowserTabCoordinator {
 
     const accepted = first.value;
     const ownedTabRecovery = options.reloadTabs !== false
-      && Number.isInteger(Number(before.browserTabId))
+      && Number.isInteger(before.browserTabId)
       && BROWSER_LAUNCH_TOKEN_RE.test(String(before.launchToken || ''));
     const pageReloadArmed = accepted?.pageReload?.armed === true;
     const recoveryWakeArmed = accepted?.recoveryWake?.armed === true || accepted?.recoveryAlarm?.armed === true;

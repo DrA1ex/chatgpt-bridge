@@ -70,7 +70,7 @@ class BrowserCommandHub extends EventEmitter {
           payload: commandResult(payload.commandId, 'browser.tab.opened', { tabId: 42, launchToken: payload.launchToken }),
         });
         const opened = {
-          id: 'opened-tab',
+          id: 'opened-tab', browserTabId: 42,
           ready: true,
           compatible: true,
           selected: false,

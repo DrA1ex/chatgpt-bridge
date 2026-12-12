@@ -156,6 +156,7 @@ async autoOpenPromptClient(state, chatOptions = {}, options = {}, reason = 'no_p
       timeoutMs,
       bootstrapWaitMs: Number(options.autoOpenTabBootstrapWaitMs ?? this.runtimeOptions.autoOpenTabBootstrapWaitMs),
       allowSystemFallback: true,
+      signal: state.dispatchAbort?.signal || options.signal,
     });
     const client = opened.client;
     if (!client?.id || !this.isPromptClientIdle(client, state.requestId)) {
@@ -241,7 +242,7 @@ async resolvePromptClient(state, chatOptions = {}, options = {}) {
     return { ...target, reason: 'explicit_fresh_tab', sessionSwitch: false };
   }
   const allClients = Array.from(this.hub.clients || []).filter((client) =>
-    (client?.ready || client?.id) && !isChatGptLibraryUrl(client.url));
+    client?.id && client.ready !== false && !isChatGptLibraryUrl(client.url));
   const incompatibleClients = allClients.filter((client) => client.compatible === false || client.compatibility?.compatible === false);
   const clients = allClients.filter((client) => client.compatible !== false && client.compatibility?.compatible !== false);
   const idleClients = clients.filter((client) => this.isPromptClientIdle(client, state.requestId));

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BrowserTabCoordinator } from '../src/bridge/coordinator/browserTabCoordinator.js';
@@ -69,4 +70,58 @@ test('a Bridge-owned tab starts in the foreground of the opener window', async (
   actions.length = 0;
   assert.equal((await controller.openBridgeTab(port, { url, active: false })).active, false);
   assert.equal(actions.some(([action]) => action === 'focus'), false);
+});
+
+function tabHarness(clients = []) {
+  const hub = Object.assign(new EventEmitter(), { clients });
+  const launched = [];
+  const tabs = new BrowserTabCoordinator({
+    hub,
+    runtimeOptions: { openExternalUrl: async url => launched.push(url) },
+    rankClients: candidates => candidates,
+    sendCommand: async (_type, { launchToken }) => ({ tabId: 42, launchToken }),
+  });
+  return { hub, tabs, launched };
+}
+
+test('aborting while looking for an opener never launches a fallback or leaves listeners', async () => {
+  const { hub, tabs, launched } = tabHarness();
+  const controller = new AbortController();
+  const pending = tabs.openBrowserTab({ allowSystemFallback: true, bootstrapWaitMs: 2000, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepEqual(launched, []);
+  assert.equal(hub.listenerCount('client.ready'), 0);
+  assert.equal(hub.listenerCount('client.activity'), 0);
+});
+
+test('open waits for the created tab and accepts launch metadata arriving after hello', async () => {
+  const launchToken = 'bridge-test-cloned-launch-token';
+  const client = { id: 'target', browserTabId: 42, ready: true };
+  const { hub, tabs } = tabHarness([
+    { id: 'source', browserTabId: 40, ready: true, capabilities: { browserTabs: true } },
+    { id: 'clone', browserTabId: 41, ready: true, launchToken },
+    client,
+  ]);
+  const pending = tabs.openBrowserTab({ launchToken });
+  await new Promise(resolve => setImmediate(resolve));
+  hub.emit('client.activity', { client: { ...client, launchToken: 'bridge-other-token',
+    url: 'https://chatgpt.com/#chatgpt-bridge-launch=' + launchToken } });
+  hub.emit('client.activity', { client: { ...client, launchToken } });
+  const opened = await pending;
+  assert.equal(opened.client.id, client.id);
+  assert.equal(opened.client.launchToken, launchToken);
+  assert.equal(hub.listenerCount('client.ready'), 0);
+  assert.equal(hub.listenerCount('client.activity'), 0);
+});
+
+test('reload ignores a same-worker reconnect and a different tab with the same client ID', async () => {
+  const source = { id: 'source', ready: true, browserTabId: 9, backgroundEpoch: 'original' };
+  const { hub, tabs } = tabHarness([source]);
+  const pending = tabs.reloadExtension({ sourceClientId: source.id });
+  hub.emit('client.ready', { ...source });
+  hub.emit('client.ready', { ...source, browserTabId: 10, backgroundEpoch: 'different' });
+  hub.emit('client.ready', { ...source, backgroundEpoch: 'updated' });
+  assert.equal((await pending).reconnected.backgroundEpoch, 'updated');
+  assert.equal(hub.listenerCount('client.ready'), 0);
 });
