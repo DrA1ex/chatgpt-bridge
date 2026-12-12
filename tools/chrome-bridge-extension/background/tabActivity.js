@@ -4,7 +4,7 @@ const UI_PICKER_READS = new Set(['models.list', 'efforts.list']);
 
 function projectTabActivity(runtime) {
   const lease = runtime.lease;
-  // Document attachment changes the status to reconciling even before cleanup has been recovered.
+  // Older persisted runtimes may have marked a quarantined lease as reconciling.
   if (lease?.status === LeaseStatus.QUARANTINED || (lease?.status === LeaseStatus.RECONCILING && lease.quarantinedAt)) {
     return { phase: LeaseStatus.QUARANTINED };
   }

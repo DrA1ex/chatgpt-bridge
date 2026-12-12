@@ -58,15 +58,16 @@
     const lease = recovery?.lease;
     const requestId = String(lease?.requestId || existingRequest?.requestId || '');
     if (!requestId) throw new Error('Recovered request lease is missing requestId');
+    const responseEpoch = Math.max(0, Number(lease?.responseEpoch ?? existingRequest?.responseEpoch) || 0);
     const base = createRequestState(
       requestId,
       existingRequest?.options || {},
       lease?.ownerServerInstanceId || existingRequest?.ownerServerInstanceId || '',
       lease?.leaseId || existingRequest?.leaseId || '',
-      { startedAt: Number(existingRequest?.startedAt) || Number(lease?.claimedAt) || Date.now() },
+      { responseEpoch, startedAt: Number(existingRequest?.startedAt) || Number(lease?.claimedAt) || Date.now() },
     );
     const recoverableFields = [
-      'commandId', 'responseEpoch', 'baselineAssistantCount', 'turnBaselineReady', 'turnCaptureArmed',
+      'commandId', 'baselineAssistantCount', 'turnBaselineReady', 'turnCaptureArmed',
       'promptSubmissionStartedAt', 'submittedUserTurnKey', 'submittedUserTurnIndex',
       'submittedUserTurnLogged', 'assistantTurnKey', 'assistantTurnIndex',
       'pendingSubmittedTurnKind', 'pendingSubmittedTurnExpectedText', 'promptHash',
@@ -77,6 +78,10 @@
       'observerRootMissingLogged', 'generationStartWarningSent', 'firstOutputWarningSent',
       'maxRequestTimeoutWarningSent', 'steerWaitStartedAt', 'steerWaitExpiredAt',
     ];
+    if (existingRequest && responseEpoch !== existingRequest.responseEpoch) {
+      // The new response needs its own submitted turn and assistant boundary.
+      return { ...base, phase: 'reconciling', recovering: true };
+    }
     const recovered = { ...base };
     for (const field of recoverableFields) {
       if (Object.prototype.hasOwnProperty.call(existingRequest || {}, field)) recovered[field] = existingRequest[field];

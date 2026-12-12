@@ -208,3 +208,30 @@ test('prompt.send does not create a second content-owned command acceptance or t
   assert.match(source, /runObservedRequestEffect\(request, currentStepKind/);
   assert.match(source, /settleEffectCommandWithoutExecution/);
 });
+
+test('same-lease reconnect keeps the live executor, retired handles cannot update a replacement', async () => {
+  const { sandbox } = await bootstrapExtensionContentRuntime();
+  const factory = sandbox.ChatGptRequestState;
+  const store = sandbox.ChatGptRequestExecutionState.createRequestExecutionStore({ recoverRequest: factory.recoverRequestState });
+  const lease = { requestId: 'request', ownerServerInstanceId: 'server', leaseId: 'lease', responseEpoch: 2 };
+  assert.equal(store.recover({ lease }).accepted, true);
+  const original = store.getCurrent();
+  assert.equal(original.responseEpoch, 2);
+  original.update('request.anchor_updated', { submittedUserTurnKey: 'first' });
+  assert.equal(store.recover({ lease }).accepted, true);
+  assert.equal(store.getCurrent(), original);
+  assert.equal(store.recover({ lease: { ...lease, requestId: 'other' } }).accepted, false);
+  assert.equal(store.getCurrent(), original);
+  assert.equal(store.recover({ lease: { ...lease, responseEpoch: 3 } }).accepted, true);
+  assert.equal(store.getCurrent().submittedUserTurnKey, '');
+  assert.equal(store.getCurrent().responseEpoch, 3);
+  assert.throws(() => original.update('request.anchor_updated', { submittedUserTurnKey: 'wrong' }), { code: 'REQUEST_EXECUTOR_STALE' });
+  const retired = store.getCurrent();
+  store.setCurrent(null);
+  store.setCurrent(factory.createRequestState('replacement'));
+  assert.equal(retired.snapshot(), null);
+  assert.equal(retired.requestId, undefined);
+  assert.equal(store.setCurrent(retired).accepted, false);
+  assert.throws(() => retired.update('request.executor_updated', { phase: 'old' }), { code: 'REQUEST_EXECUTOR_STALE' });
+  assert.equal(store.getCurrent().phase, 'created');
+});

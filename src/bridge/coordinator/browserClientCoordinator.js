@@ -399,7 +399,7 @@ resolveResumeTarget(options = {}, { throwOnMissing = true } = {}) {
   const sourceClientId = String(options.sourceClientId || options.clientId || '').trim();
   const expectedRequestId = String(options.expectedRequestId || '').trim();
   const preferredRequestId = String(options.preferredRequestId || '').trim();
-  const clients = Array.from(this.hub.clients || []).filter((client) => client.compatible !== false && client.compatibility?.compatible !== false);
+  const clients = Array.from(this.hub.clients || []).filter((client) => !client.quarantined && client.compatible !== false && client.compatibility?.compatible !== false);
   const candidates = clients
     .filter((client) => client?.ready && client.activeRequest?.requestId)
     .map((client) => ({ clientId: client.id, client, activeRequest: client.activeRequest, selected: Boolean(client.selected) }));
@@ -432,8 +432,9 @@ resolveResumeTarget(options = {}, { throwOnMissing = true } = {}) {
     if (preferred.length > 1) return fail(`Multiple browser extension clients report active prompt ${preferredRequestId}; select one with /tab <clientId>.`);
   }
 
-  const active = this.hub.activeClient;
-  if (active?.activeRequest?.requestId) return { clientId: active.id, client: active, activeRequest: active.activeRequest, selected: true };
+  const activeId = this.hub.activeClient?.id;
+  const active = candidates.find(candidate => candidate.clientId === activeId);
+  if (active) return { ...active, selected: true };
 
   if (candidates.length === 1) return candidates[0];
   if (candidates.length > 1) {

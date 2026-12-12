@@ -48,6 +48,7 @@ export function reduceCommandEvent(state, event) {
         mode: 'effect',
         status: CommandStatus.ACCEPTED,
         physicalEffectId: effectId,
+        dispatchedContentEpoch: state.contentEpoch,
         createdAt: at,
         dispatchedAt: at,
         updatedAt: at,

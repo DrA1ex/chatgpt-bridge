@@ -105,7 +105,9 @@ export async function beginReloadCommandReconciliation(deps, state) {
   const runtime = await deps.backgroundState.read(state.tabId);
   const commands = (runtime.commandOrder || [])
     .map((id) => runtime.commands?.[id])
-    .filter((command) => ['registered', 'dispatched'].includes(command?.status) && isReloadManagedCommand(command));
+    .filter((command) => isReloadManagedCommand(command)
+      && (command.status === 'registered'
+        || (command.status === 'dispatched' && command.dispatchedContentEpoch !== state.contentEpoch)));
   state.reloadReconciliationCommandIds = new Set(commands.map((command) => command.commandId));
   if (state.reloadReconciliationCommandIds.size === 0) {
     state.reloadReconciliationCommandIds = null;

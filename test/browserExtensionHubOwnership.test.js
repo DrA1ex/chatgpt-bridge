@@ -404,3 +404,20 @@ test('diagnostics and unrelated command results cannot change lease ownership', 
   assert.equal(hub.activeClient.quarantined, false);
   assert.equal(hub.activeClient.activeRequest?.requestId, 'busy');
 });
+
+test('handshake publishes quarantine before selection and never carries turn keys across attempts', async t => {
+  const hub = new BrowserExtensionHub();
+  const activeRequest = { requestId: 'r', leaseId: 'l', ownerServerInstanceId: 'server', responseEpoch: 1 };
+  const connection = await connectExtensionClient(hub, {
+    quarantined: true, quarantineReason: 'unproven', activeRequest: { ...activeRequest, assistantTurnKey: 'old' },
+  });
+  t.after(() => connection.close());
+  assert.equal(hub.clients[0].quarantined, true);
+  assert.equal(hub.clients[0].quarantineReason, 'unproven');
+  connection.send({ type: 'tab.observation', observation: {
+    observerId: 'observer', revision: 1, activeRequest: { ...activeRequest, responseEpoch: 2 },
+  } });
+  await waitFor(() => hub.clients[0].activeRequest.responseEpoch === 2);
+  assert.equal(hub.clients[0].activeRequest.assistantTurnKey, '');
+  assert.equal(hub.clients[0].quarantined, true);
+});

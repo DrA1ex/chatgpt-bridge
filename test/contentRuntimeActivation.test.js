@@ -12,7 +12,8 @@ function eventChannel() {
   };
 }
 
-async function createTransportHarness() {
+async function createTransportHarness(replacement = null) {
+  let connections = 0;
   const portMessages = [];
   const connectionChanges = [];
   const handledServerMessages = [];
@@ -48,7 +49,7 @@ async function createTransportHarness() {
     chrome: {
       runtime: {
         id: 'extension-id',
-        connect() { return port; },
+        connect() { return connections++ && replacement ? replacement : port; },
         lastError: null,
       },
     },
@@ -139,4 +140,25 @@ test('content composition starts transport only and never starts DOM observers u
   const background = await fs.readFile(path.resolve('tools/chrome-bridge-extension/background.js'), 'utf8');
   assert.match(background, /chrome\.action\?\.onClicked/);
   assert.match(background, /extension\.ui\.open/);
+});
+
+test('late disconnects and replies from a replaced port cannot disrupt the current port', async () => {
+  const replacement = { onMessage: eventChannel(), onDisconnect: eventChannel(), postMessage(message) { this.last = message; } };
+  const h = await createTransportHarness(replacement);
+  h.runtime.connect();
+  const first = assert.rejects(h.runtime.extensionRequest('first'), /disconnected/);
+  h.runtime.connect();
+  await first;
+  replacement.onMessage.emit({ type: 'server.message', payload: { type: 'server.hello' } });
+  const result = h.runtime.extensionRequest('next');
+  const response = { type: 'extension.response', requestId: replacement.last.requestId };
+  h.onMessage.emit({ ...response, result: 'stale' });
+  h.onDisconnect.emit();
+  assert.equal(h.runtime.isBridgeConnected(), true);
+  replacement.onMessage.emit({ ...response, result: 'current' });
+  assert.equal(await result, 'current');
+  const pending = assert.rejects(h.runtime.extensionRequest('pending'), /disconnected/);
+  h.runtime.disconnectTransport();
+  await pending;
+  assert.equal(h.timers.filter(timer => !timer.cleared).length, 0);
 });

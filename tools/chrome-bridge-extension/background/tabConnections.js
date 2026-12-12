@@ -1,0 +1,174 @@
+import { createRuntimeEpoch } from './stateV6.js';
+import { isProtocol5Envelope } from './protocolV5.js';
+import { TabOperationPriority } from './tabOperationQueue.js';
+import { serverEnvelopeQueueOptions } from './operationPriorityPolicy.js';
+import { handleServerEnvelope } from './serverEnvelopeRouter.js';
+import { checkBridgeAuth } from './authPreflight.js';
+import { socketAlive } from './connectionWatchdog.js';
+import { tabScopedClientId } from '../shared/tabClientIdentity.js';
+
+function wsUrl(serverUrl, token) {
+  const base = String(serverUrl || 'http://127.0.0.1:8080').replace(/\/$/, '').replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
+  const url = new URL('/extension/ws', base);
+  if (token) url.searchParams.set('token', token);
+  url.searchParams.set('runtime', 'extension');
+  return url.toString();
+}
+
+// A document owns a port. A port can outlive several consecutive WebSockets.
+// Check the concrete socket again when queued work actually runs.
+export function createTabConnections({
+  connections, backgroundEpoch, backgroundState, tabOperations, safeBridgeServerUrl, readLaunchedTab,
+  restoreDownloadCapturesForPort, post, sendProtocolMessage, createEnvelopeDraft, flushCriticalOutbox,
+  scheduleReleaseDeadline,
+}) {
+  function closeConnection(port, reason = 'reconnect') {
+    const state = connections.get(port);
+    if (!state) return;
+    state.closed = true;
+    clearTimeout(state.reconnectTimer);
+    try { state.ws?.close?.(1000, reason); } catch {}
+    connections.delete(port);
+  }
+
+  function connectWebSocket(port, config) {
+    const tabId = port?.sender?.tab?.id ?? null;
+    for (const [previous, connection] of connections) {
+      if (previous === port || (Number.isInteger(tabId) && tabId === connection.tabId)) closeConnection(previous, 'replace');
+    }
+    const contentClientId = String(config.clientId || '');
+    const state = {
+      port,
+      serverUrl: safeBridgeServerUrl(config.serverUrl) || 'http://127.0.0.1:8080',
+      token: String(config.token || ''),
+      clientId: tabScopedClientId(contentClientId, tabId),
+      contentClientId,
+      reconnectTimer: null,
+      ws: null,
+      closed: false,
+      tabId,
+      contentEpoch: String(config.page?.contentEpoch || ''),
+      attached: false,
+      opening: false,
+      protocolReady: false, preHelloPayloads: [],
+      launchMetaPromise: readLaunchedTab(port?.sender?.tab?.id ?? null),
+    };
+    connections.set(port, state);
+    void backgroundState.transition(state.tabId, {
+      type: 'content.attached',
+      contentEpoch: state.contentEpoch,
+    }).then((outcome) => {
+      if (!outcome.accepted) throw new Error(`Unable to attach content runtime: ${outcome.reason}`);
+      if (state.closed) return;
+      state.attached = true;
+      restoreDownloadCapturesForPort(port, outcome.state);
+      return openConnection(state);
+    }).catch((err) => post(port, { type: 'extension.error', message: err.message || String(err) }));
+  }
+
+  async function openConnection(state) {
+    if (state.closed || !state.attached || state.opening || socketAlive(state)) return;
+    state.opening = true;
+    post(state.port, { type: 'extension.status', status: 'checking bridge token', detail: 'Validating BRIDGE_TOKEN before opening WebSocket' });
+    let auth;
+    try { auth = await checkBridgeAuth(state); }
+    finally { state.opening = false; }
+    if (state.closed) return;
+    if (!auth.ok) {
+      if (auth.authError) {
+        post(state.port, { type: 'extension.auth_error', status: 'auth failed', detail: auth.message, httpStatus: auth.status });
+        return;
+      }
+      post(state.port, { type: 'extension.status', status: auth.offline ? 'server unreachable' : 'bridge auth check failed', detail: `${auth.message}; reconnecting` });
+      scheduleReconnect(state);
+      return;
+    }
+    let ws;
+    try {
+      state.connectionEpoch = createRuntimeEpoch('connection');
+      state.protocolReady = false;
+      ws = new WebSocket(wsUrl(state.serverUrl, state.token));
+      state.ws = ws;
+    } catch (err) {
+      post(state.port, { type: 'extension.error', message: err.message || String(err) });
+      scheduleReconnect(state);
+      return;
+    }
+    const current = () => !state.closed && state.ws === ws;
+    ws.addEventListener('open', () => {
+      void tabOperations.run(state.tabId, async () => {
+        if (!current()) return;
+        const connected = await backgroundState.transition(state.tabId, {
+          type: 'transport.connected', connectionEpoch: state.connectionEpoch, contentEpoch: state.contentEpoch,
+        });
+        if (!connected.accepted) throw new Error(`Unable to persist transport connection: ${connected.reason}`);
+        const [launchMeta, runtime] = await Promise.all([state.launchMetaPromise, backgroundState.read(state.tabId)]);
+        if (!current()) return;
+        post(state.port, {
+          type: 'extension.connected',
+          serverUrl: state.serverUrl,
+          browserTabId: state.tabId,
+          launchToken: launchMeta?.launchToken || '',
+          requestedUrl: launchMeta?.requestedUrl || '',
+          backgroundEpoch,
+          contentEpoch: runtime.contentEpoch,
+          recovery: {
+            lease: runtime.lease,
+            effects: runtime.effectOrder.map((id) => runtime.effects[id]).filter(Boolean),
+            acknowledgedSequence: runtime.transport.ackCursor,
+          },
+          health: {
+            outbox: { size: runtime.outbox.length, ...runtime.metrics },
+            tabQueue: tabOperations.metrics(state.tabId),
+          },
+        });
+      }, { label: 'transport.open', priority: TabOperationPriority.OWNER_INVALIDATION, critical: true }).catch((error) => post(state.port, { type: 'extension.error', message: error.message || String(error) }));
+    });
+    ws.addEventListener('message', (event) => {
+      if (!current()) return;
+      let envelope = null;
+      try { envelope = JSON.parse(String(event.data)); } catch {}
+      if (!isProtocol5Envelope(envelope, { direction: 'server_to_extension', requireClientId: true })) {
+        try { ws.close(1002, 'protocol 5 envelope required'); } catch {}
+        post(state.port, { type: 'extension.error', message: 'Bridge sent an invalid protocol 5 envelope' });
+        return;
+      }
+      void tabOperations.run(state.tabId, () => current() && handleServerEnvelope({
+        state,
+        envelope,
+        backgroundState,
+        sendProtocolMessage,
+        createEnvelopeDraft,
+        flushCriticalOutbox,
+        scheduleReleaseDeadline,
+        post,
+      }), serverEnvelopeQueueOptions(envelope)).catch((error) => {
+        post(state.port, { type: 'extension.error', message: error.message || String(error) });
+      });
+    });
+    ws.addEventListener('close', (event) => {
+      if (!current()) return;
+      state.ws = null;
+      state.protocolReady = false;
+      void tabOperations.run(state.tabId, () => !state.closed && !state.ws && backgroundState.transition(state.tabId, {
+        type: 'transport.disconnected', contentEpoch: state.contentEpoch,
+      }), { label: 'transport.close', priority: TabOperationPriority.OWNER_INVALIDATION, critical: true }).catch(() => {});
+      post(state.port, { type: 'extension.status', status: 'extension disconnected', detail: `WebSocket closed${event?.code ? ` (${event.code})` : ''}; reconnecting` });
+      scheduleReconnect(state);
+    });
+    ws.addEventListener('error', () => {
+      if (!current()) return;
+      post(state.port, { type: 'extension.status', status: 'extension websocket error', detail: 'WebSocket failed after token preflight; reconnecting' });
+    });
+  }
+
+  function scheduleReconnect(state) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = setTimeout(() => {
+      state.reconnectTimer = null;
+      void openConnection(state);
+    }, 1500);
+  }
+
+  return { connectWebSocket, closeConnection, openConnection };
+}

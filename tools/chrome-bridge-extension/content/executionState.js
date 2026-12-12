@@ -142,6 +142,7 @@
 
     function dispatch(event) {
       const outcome = reduce(state, event);
+      if (outcome.accepted && ['request.claimed', 'request.recovered', 'request.released'].includes(event.type)) handle = null;
       state = outcome.state;
       return outcome;
     }
@@ -164,10 +165,16 @@
     function ensureHandle() {
       if (handle || !state.request) return handle;
       const view = {};
+      // An async continuation may outlive release, even if a later request
+      // reuses the same ID. Never redirect an old handle to the new executor.
+      const current = () => handle === view ? state.request : null;
       Object.defineProperties(view, {
         [HANDLE]: { enumerable: false, get: () => true },
-        update: { enumerable: false, value: updateProjection },
-        snapshot: { enumerable: false, value: () => state.request },
+        update: { enumerable: false, value: (type, patch) => {
+          if (!current()) throw Object.assign(new Error('Request executor is no longer active'), { code: 'REQUEST_EXECUTOR_STALE' });
+          return updateProjection(type, patch);
+        } },
+        snapshot: { enumerable: false, value: current },
       });
       const properties = new Set([
         ...Object.keys(state.request || {}),
@@ -178,7 +185,7 @@
         Object.defineProperty(view, property, {
           enumerable: true,
           configurable: false,
-          get: () => state.request?.[property],
+          get: () => current()?.[property],
         });
       }
       handle = Object.freeze(view);
@@ -186,22 +193,25 @@
     }
 
     function setCurrent(request, lease = null) {
-      if (!request) {
-        handle = null;
-        return dispatch({ type: 'request.released' });
-      }
-      if (request[HANDLE]) return { accepted: true, state };
-      const outcome = dispatch({ type: 'request.claimed', request, lease });
-      if (outcome.accepted) handle = null;
-      return outcome;
+      if (!request) return dispatch({ type: 'request.released' });
+      if (request[HANDLE]) return request === handle
+        ? { accepted: true, state }
+        : { accepted: false, reason: 'stale_handle', state };
+      return dispatch({ type: 'request.claimed', request, lease });
     }
 
     function recover(recovery = {}) {
       if (!recovery.lease) return { accepted: false, reason: 'lease_missing', state };
+      const { lease } = recovery;
+      const active = state.request;
+      if (active && active.requestId === lease.requestId && active.leaseId === lease.leaseId
+        && active.ownerServerInstanceId === lease.ownerServerInstanceId
+        && active.responseEpoch === (lease.responseEpoch ?? active.responseEpoch)) {
+        return { accepted: true, state };
+      }
       let request;
       try { request = recoverRequest(state.request ? cloneProjection(state.request) : null, recovery); }
       catch (error) { return { accepted: false, reason: 'recovery_projection_invalid', error, state }; }
-      handle = null;
       return dispatch({ type: 'request.recovered', lease: recovery.lease, request });
     }
 

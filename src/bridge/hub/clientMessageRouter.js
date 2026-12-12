@@ -89,7 +89,10 @@ export class HubClientMessageRouter {
     }
     client.ready = true;
     client.contentClientId = String(payload.contentClientId || payload.clientId || client.contentClientId || '');
-    if (typeof client.quarantined !== 'boolean') client.quarantined = false;
+    if (typeof payload.quarantined === 'boolean') {
+      client.quarantined = payload.quarantined;
+      client.quarantineReason = client.quarantined ? String(payload.quarantineReason || 'release outcome is unresolved') : '';
+    }
     client.url = String(payload.url || '');
     const launchMetadata = browserLaunchMetadataFromUrl(client.url);
     client.title = String(payload.title || '');

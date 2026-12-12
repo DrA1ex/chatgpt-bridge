@@ -1,4 +1,4 @@
-import { isCriticalMessageType, makeEnvelope, messageDefinition } from './protocolV5.js';
+import { MessageType, isCriticalMessageType, makeEnvelope, messageDefinition } from './protocolV5.js';
 
 export function createProtocolOutbox({ backgroundEpoch, backgroundState, post, summarize }) {
   const activeFlushes = new Map();
@@ -33,6 +33,7 @@ export function createProtocolOutbox({ backgroundEpoch, backgroundState, post, s
   }
 
   async function sendProtocolMessage(state, messageType, body, options = {}) {
+    const socket = state.ws;
     const envelope = await materialize(state, messageType, body, options);
     const critical = options.critical === true || isCriticalMessageType(messageType);
     if (critical && options.persisted !== true) {
@@ -41,15 +42,19 @@ export function createProtocolOutbox({ backgroundEpoch, backgroundState, post, s
       });
       if (!stored.accepted) throw new Error(`Unable to persist critical extension message: ${stored.reason}`);
     }
-    if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(envelope));
+    if (!state.closed && socket === state.ws && socket?.readyState === WebSocket.OPEN
+      && (state.protocolReady !== false || messageType === MessageType.TRANSPORT_HELLO)) socket.send(JSON.stringify(envelope));
     else post(state.port, { type: 'extension.status', status: 'extension queueing', detail: JSON.stringify(summarize(body)) });
     return envelope;
   }
 
   async function replayCriticalOutbox(state) {
+    const socket = state.ws;
+    const ready = () => !state.closed && state.protocolReady !== false && state.ws === socket && socket?.readyState === WebSocket.OPEN;
+    if (!ready()) return;
     const runtime = await backgroundState.read(state.tabId);
     for (const persisted of runtime.outbox) {
-      if (state.ws?.readyState !== WebSocket.OPEN) return;
+      if (!ready()) return;
       const sequenceOutcome = await backgroundState.transition(state.tabId, {
         type: 'transport.outbound.next', contentEpoch: state.contentEpoch || runtime.contentEpoch || '',
       });
@@ -73,7 +78,8 @@ export function createProtocolOutbox({ backgroundEpoch, backgroundState, post, s
         if (resequenced.reason === 'outbox_message_missing') continue;
         throw new Error(`Unable to persist replay sequence: ${resequenced.reason}`);
       }
-      state.ws.send(JSON.stringify(envelope));
+      if (!ready()) return;
+      socket.send(JSON.stringify(envelope));
     }
   }
 

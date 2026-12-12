@@ -143,3 +143,12 @@ test('resumeActiveRequest follows an already tracked request instead of creating
   assert.ok(followerEvents.includes('request.done'));
   assert.deepEqual(followerSnapshots, ['partial answer', 'final answer']);
 });
+
+test('resume cannot route through a selected quarantined tab', async t => {
+  const hub = new ResumeHub({ activeRequest: { requestId: 'stale' } });
+  hub.activeClient.quarantined = true;
+  const bridge = new BrowserBridge(hub);
+  t.after(() => bridge.close());
+  await assert.rejects(bridge.resumeActiveRequest(), /No active ChatGPT prompt/);
+  assert.equal(hub.sent.length, 0);
+});

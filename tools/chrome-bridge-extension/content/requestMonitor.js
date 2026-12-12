@@ -83,12 +83,12 @@
     }
 
     function scheduleCollect(request, reason = 'request.changed', delayMs = 0) {
-      if (!request || getActiveRequest()?.requestId !== request.requestId) return;
+      if (!request || getActiveRequest() !== request) return;
       scheduleTabObservation(reason, delayMs);
     }
 
     function collectAndEmit(request, reason = 'request.changed') {
-      if (!request || getActiveRequest()?.requestId !== request.requestId) return;
+      if (!request || getActiveRequest() !== request) return;
       if (request.turnCaptureArmed) refreshRequestTurnAnchors(request);
       scheduleTabObservation(reason, 0);
     }
@@ -100,11 +100,12 @@
     }
 
     function releaseRequest(request, reason = 'server_release') {
-      if (!request || getActiveRequest()?.requestId !== request.requestId) return false;
+      if (!request || getActiveRequest() !== request) return false;
+      const requestId = request.requestId;
       setActiveRequest(null);
       schedulePageStatus('page.changed', 0);
       scheduleTabObservation('request.released', 0);
-      diagnostic('request.released', { requestId: request.requestId, reason, owner: 'server_canonical_release' });
+      diagnostic('request.released', { requestId, reason, owner: 'server_canonical_release' });
       return true;
     }
 

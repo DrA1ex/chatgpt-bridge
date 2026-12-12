@@ -126,8 +126,7 @@ async function settleResultCommand(deps, state, payload) {
 
 async function sendEphemeralPayload(deps, state, payload) {
   const type = String(payload.type || '');
-  if (type === 'hello') await deps.sendProtocolMessage(state, MessageType.TRANSPORT_HELLO, withoutType(payload));
-  else if (type === 'pong') await deps.sendProtocolMessage(state, MessageType.TRANSPORT_PONG, withoutType(payload));
+  if (type === 'pong') await deps.sendProtocolMessage(state, MessageType.TRANSPORT_PONG, withoutType(payload));
   else if (type === 'tab.observation') await deps.sendProtocolMessage(state, MessageType.TAB_OBSERVATION, withoutType(payload));
   else if (DIAGNOSTIC_TYPES.has(type)) {
     await deps.sendProtocolMessage(state, MessageType.TRANSPORT_DIAGNOSTIC, { ...withoutType(payload), diagnosticType: type });
@@ -241,39 +240,45 @@ export async function handleEffectReconciliationSettlement(deps, state, message)
 }
 
 export async function handlePayload(deps, _port, state, payload) {
-  if (payload.type !== 'hello' && !state.protocolReady) {
-    state.preHelloPayloads = [...(state.preHelloPayloads || []), payload].slice(-100);
+  if (payload.type === 'hello') {
+    const socket = state.ws;
+    const { lease } = await deps.backgroundState.read(state.tabId);
+    // Even recovery results must follow the handshake on a fresh socket.
+    await deps.sendProtocolMessage(state, MessageType.TRANSPORT_HELLO, {
+      ...withoutType(payload),
+      quarantined: lease?.status === 'quarantined',
+      quarantineReason: lease?.quarantineReason || '',
+    });
+    if (state.closed || !socket || state.ws !== socket) return;
+    state.protocolReady = true;
+    await beginReloadCommandReconciliation(deps, state);
+    if (state.reloadReconciliationCommandIds) await reconcileReloadedCommands(deps, state, payload);
+    await recoverAfterContentReload(deps, state);
+    const queued = state.preHelloPayloads || [];
+    state.preHelloPayloads = [];
+    for (const queuedPayload of queued) await handlePayload(deps, _port, state, queuedPayload);
     return;
   }
 
-  if (payload.type === 'hello') await beginReloadCommandReconciliation(deps, state);
-  if (state.reloadReconciliationCommandIds instanceof Set) {
-    await reconcileReloadedCommands(deps, state, payload);
-  }
-
-  const ephemeral = await sendEphemeralPayload(deps, state, payload);
-  if (!ephemeral) await settleResultCommand(deps, state, payload);
-
-  if (payload.type === 'hello') {
-    await deps.replayCriticalOutbox(state);
-    state.protocolReady = true;
-    const queued = state.preHelloPayloads || [];
-    state.preHelloPayloads = [];
-    for (const queuedPayload of queued) {
-      if (state.reloadReconciliationCommandIds instanceof Set) {
-        await reconcileReloadedCommands(deps, state, queuedPayload);
-      }
-      const queuedEphemeral = await sendEphemeralPayload(deps, state, queuedPayload);
-      if (!queuedEphemeral) await settleResultCommand(deps, state, queuedPayload);
+  // A result received during reconnect must be durable immediately. Only
+  // disposable telemetry can wait in the bounded pre-handshake buffer.
+  if (!state.protocolReady && isEphemeralPayload(payload)) {
+    // Page status will be sampled again after hello. Replaying a pre-disconnect
+    // sample could put a released request back in the hub's active slot.
+    if (payload.type === 'command.progress' || COMMAND_PROGRESS_TYPES.has(payload.type)) {
+      state.preHelloPayloads = [...(state.preHelloPayloads || []), payload].slice(-100);
     }
-    await recoverAfterContentReload(deps, state);
+    return;
   }
+  if (state.reloadReconciliationCommandIds) await reconcileReloadedCommands(deps, state, payload);
+  if (!await sendEphemeralPayload(deps, state, payload)) await settleResultCommand(deps, state, payload);
 }
 
 async function recoverAfterContentReload(deps, state) {
   let runtime = await deps.backgroundState.read(state.tabId);
   for (const effect of runtime.effectOrder.map((id) => runtime.effects[id]).filter(Boolean)) {
     if (effect.status !== 'dispatched') continue;
+    if (runtime.commands?.[effect.commandId]?.dispatchedContentEpoch === state.contentEpoch) continue;
     const body = effectOutcomeBody(effect, 'uncertain', { error: { code: 'CONTENT_RELOADED_DURING_EFFECT', message: 'Content runtime reloaded before the browser effect result was confirmed' } });
     const terminalEnvelope = deps.createEnvelopeDraft(state, MessageType.EFFECT_UNCERTAIN, body, { effectId: effect.effectId, commandId: effect.commandId || null, lease: requestIdentity(effect) });
     const uncertain = await deps.backgroundState.transition(state.tabId, {
@@ -286,7 +291,7 @@ async function recoverAfterContentReload(deps, state) {
   }
   runtime = await deps.backgroundState.read(state.tabId);
   for (const command of (runtime.commandOrder || []).map((id) => runtime.commands?.[id]).filter(Boolean)) {
-    if (command.status !== 'dispatched') continue;
+    if (command.status !== 'dispatched' || command.dispatchedContentEpoch === state.contentEpoch) continue;
     if (isReloadManagedCommand(command)) continue;
     if (command.mode !== 'result' && command.mode !== 'release') continue;
     const release = command.mode === 'release';
@@ -346,13 +351,18 @@ async function handleEffect(deps, state, message) {
 export function installBackgroundPortRouter(deps) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== 'chatgpt-bridge-tab') return;
+    let disconnected = false;
+    let attached = false;
     port.onMessage.addListener((message) => {
       if (!message || typeof message !== 'object') return;
       const tabId = port?.sender?.tab?.id ?? null;
       const executeMessage = async () => {
+        if (disconnected || (attached && !deps.connections.has(port))) return;
         if (message.type === 'bridge.connect') {
           const adopted = await deps.adoptPageLaunchMetadata(port, message.page || {});
           const launch = adopted || await deps.readLaunchedTab(port?.sender?.tab?.id ?? null);
+          if (disconnected) return;
+          attached = true;
           deps.connectWebSocket(port, { ...message, serverUrl: deps.safeBridgeServerUrl(launch?.serverUrl || message.serverUrl) || message.serverUrl });
           return;
         }
@@ -413,7 +423,7 @@ export function installBackgroundPortRouter(deps) {
       });
     });
     port.onDisconnect.addListener(() => {
-      const state = deps.connections.get(port); if (state) state.closed = true;
+      disconnected = true;
       for (const capture of deps.downloadCaptures.values()) if (!capture.done && deps.portMatches(capture.port, port)) capture.port = null;
       deps.closeConnection(port, 'content-disconnected');
     });

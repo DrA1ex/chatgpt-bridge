@@ -378,3 +378,56 @@ test('late missing resume response cannot fail a request with newer exact observ
     assert.equal((await pending).answer, 'Actual answer');
   } finally { await bridge.close(); }
 });
+
+test('reconnecting the same document before submission preserves its running effect', async () => {
+  const hub = new ReloadHub();
+  hub.activeClient.contentEpoch = 'original';
+  const bridge = new BrowserBridge(hub);
+  try {
+    const pending = bridge.sendRequest({ message: 'one submission' });
+    await nextTick();
+    const { requestId } = hub.sent[0].payload;
+    hub.emit('client.message', { clientId: 'client-1', payload: {
+      type: 'request.effect.started', requestId, effectId: 'submit', effectType: 'prompt.submit',
+    } });
+    hub.emit('client.closed', hub.activeClient);
+    hub.emit('client.ready', { ...hub.activeClient, activeRequest: { requestId } });
+    await nextTick();
+    const state = bridge.requestStateDiagnostics(requestId).state;
+    assert.equal(state.source.connection, 'connected');
+    assert.notEqual(state.blocker, 'recovery');
+    assert.equal(hub.sent.some(entry => entry.payload.type === 'request.effect.reconcile'), false);
+    hub.emit('client.message', { clientId: 'client-1', payload: {
+      type: 'request.effect.succeeded', requestId, effectId: 'submit', effectType: 'prompt.submit',
+      result: { submitted: true, submittedUserTurnKey: 'submitted' },
+    } });
+    emitTabObservation(hub, { requestId, userTurnKey: 'submitted', answer: 'done' });
+    assert.equal((await pending).answer, 'done');
+  } finally { await bridge.close(); }
+});
+
+test('each replacement document receives its own projection and stale missing evidence is ignored', async () => {
+  const hub = new ReloadHub();
+  hub.activeClient.contentEpoch = 'first';
+  const bridge = new BrowserBridge(hub);
+  try {
+    const pending = bridge.sendRequest({ message: 'keep going' });
+    await nextTick();
+    const { requestId } = hub.sent[0].payload;
+    emitPromptSubmitted(hub, { requestId, submittedUserTurnKey: 'submitted' });
+    for (const contentEpoch of ['second', 'third', 'third']) {
+      hub.activeClient.contentEpoch = contentEpoch;
+      hub.emit('client.ready', { ...hub.activeClient, activeRequest: { requestId } });
+      await nextTick();
+    }
+    const resumes = hub.sent.filter(entry => entry.payload.type === 'request.resume');
+    assert.equal(resumes.length, 2);
+    for (const [index, boundaryStatus] of ['missing', 'matched'].entries()) {
+      hub.emit('client.message', { clientId: 'client-1',
+        payload: commandResult(resumes[index].payload.commandId, 'request.resumed', { boundaryStatus }) });
+      await nextTick();
+    }
+    emitTabObservation(hub, { requestId, userTurnKey: 'submitted', answer: 'final' });
+    assert.equal((await pending).answer, 'final');
+  } finally { await bridge.close(); }
+});

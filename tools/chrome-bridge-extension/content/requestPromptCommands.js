@@ -363,7 +363,7 @@
         });
         diagnostic('passive.prompt.submit.failed', { commandId, submissionStarted, submissionReported, code: String(err?.code || ''), detail });
       } finally {
-        if (request && getActiveRequest()?.requestId === request.requestId) {
+        if (request && getActiveRequest() === request) {
           setActiveRequest(null);
           schedulePageStatus('page.changed', 0);
           scheduleTabObservation('passive.prompt.executor_released', 0);

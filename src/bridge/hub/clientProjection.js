@@ -3,19 +3,24 @@ import { isChatGptLibraryUrl } from '../../browserLaunch.js';
 export function activeRequestFromPayload(payload = {}, existing = null) {
   const requestId = String(payload.requestId || existing?.requestId || '').trim();
   if (!requestId) return existing || null;
+  if (existing && (existing.requestId !== requestId
+    || (payload.leaseId && payload.leaseId !== existing.leaseId)
+    || (payload.ownerServerInstanceId && payload.ownerServerInstanceId !== existing.ownerServerInstanceId))) existing = null;
+  const responseEpoch = Math.max(0, Number(payload.responseEpoch ?? existing?.responseEpoch) || 0);
+  const previous = existing?.responseEpoch === responseEpoch ? existing : null;
   return Object.freeze({
     requestId,
     leaseId: String(payload.leaseId || existing?.leaseId || ''),
     ownerServerInstanceId: String(payload.ownerServerInstanceId || existing?.ownerServerInstanceId || ''),
-    responseEpoch: Math.max(0, Number(payload.responseEpoch ?? existing?.responseEpoch) || 0),
-    submittedUserTurnKey: String(payload.submittedUserTurnKey || existing?.submittedUserTurnKey || ''),
+    responseEpoch,
+    submittedUserTurnKey: String(payload.submittedUserTurnKey || previous?.submittedUserTurnKey || ''),
     submittedUserTurnIndex: Number.isInteger(payload.submittedUserTurnIndex)
       ? payload.submittedUserTurnIndex
-      : Number(existing?.submittedUserTurnIndex ?? -1),
-    assistantTurnKey: String(payload.assistantTurnKey || existing?.assistantTurnKey || ''),
+      : Number(previous?.submittedUserTurnIndex ?? -1),
+    assistantTurnKey: String(payload.assistantTurnKey || previous?.assistantTurnKey || ''),
     assistantTurnIndex: Number.isInteger(payload.assistantTurnIndex)
       ? payload.assistantTurnIndex
-      : Number(existing?.assistantTurnIndex ?? -1),
+      : Number(previous?.assistantTurnIndex ?? -1),
     updatedAt: Date.now(),
   });
 }

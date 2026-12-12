@@ -43,13 +43,16 @@ export class RequestReattachmentCoordinator {
     return this.lifecycle.getState(state.requestId)?.submission === 'submitted';
   }
 
-  rehydrateClientProjection(state, client) {
+  rehydrateClientProjection(state, client, activeRequest) {
     if (!this.sendCommand || isRequestRuntimeFinished(state) || !this.promptSubmitted(state)) return;
     const projection = this.canonicalProjectionForState(state);
     if (!projection.submittedUserTurnKey) return;
+    if (activeRequest.submittedUserTurnKey === projection.submittedUserTurnKey
+      && activeRequest.responseEpoch === projection.responseEpoch) return;
     const observerId = String(client.tabObservation?.observerId || 'ready');
-    const key = `${observerId}:${projection.responseEpoch}:${projection.submittedUserTurnKey}`;
-    if (state.lastProjectionHydrationKey === key || state.projectionHydrationInFlight) return;
+    const documentId = client.contentEpoch || observerId;
+    const key = JSON.stringify([documentId, projection.responseEpoch, projection.submittedUserTurnKey]);
+    if (state.lastProjectionHydrationKey === key || state.projectionHydrationInFlight === key) return;
     const previousObservation = this.lifecycle.getState(state.requestId)?.lastObservation;
     state.projectionHydrationInFlight = key;
     void this.sendCommand('request.resume', {
@@ -61,7 +64,7 @@ export class RequestReattachmentCoordinator {
       request: this.lifecycle.requestIdentity(state),
     }).then((response = {}) => {
       const current = this.lifecycle.getState(state.requestId);
-      if (isRequestRuntimeFinished(state) || current?.terminal
+      if (state.projectionHydrationInFlight !== key || isRequestRuntimeFinished(state) || current?.terminal
         || Number(current?.response?.epoch || 0) !== projection.responseEpoch
         || (current?.response?.userTurnKey && current.response.userTurnKey !== projection.submittedUserTurnKey)) return;
       const boundaryStatus = String(response.boundaryStatus || 'matched');
@@ -120,7 +123,7 @@ export class RequestReattachmentCoordinator {
     if (heartbeatEvent) this.lifecycle.ingestRequestTransition(state, heartbeatEvent);
     if (client.tabObservation?.generation?.state === 'active') state.generationActivityAt = now;
     if (now - (state.lastReattachAt || 0) < 1_000) {
-      this.rehydrateClientProjection(state, client);
+      this.rehydrateClientProjection(state, client, activeRequest);
       return true;
     }
 
@@ -136,15 +139,12 @@ export class RequestReattachmentCoordinator {
       responseEpoch: Number(this.lifecycle.getState(state.requestId)?.response?.epoch || 0),
     }));
     state.callbacks.onStatus?.('reattached', { requestId: state.requestId, clientId, activeRequest });
-    this.rehydrateClientProjection(state, client);
+    this.rehydrateClientProjection(state, client, activeRequest);
     return true;
   }
 
   #recoverUnsubmittedReload(state, clientId, activeRequest = null) {
     if (!state.promptPayload) return false;
-    const now = Date.now();
-    if (now - (state.lastUnsubmittedReloadRecoveryAt || 0) < 1_000) return false;
-    state.lastUnsubmittedReloadRecoveryAt = now;
     const canonical = this.lifecycle.getState(state.requestId);
     const effectId = String(canonical?.effect?.browser?.activeId || `${state.requestId}:prompt.submit:unconfirmed`);
     const effectType = String(canonical?.effect?.browser?.activeType || 'prompt.submit');
@@ -168,50 +168,42 @@ export class RequestReattachmentCoordinator {
   }
 
   handleClientReady(client = {}) {
-    if (client.compatible === false || client.compatibility?.compatible === false) return;
-    const clientId = String(client.id || '');
-    if (!clientId) return;
-    for (const state of this.pending.values()) {
-      if (isRequestRuntimeFinished(state) || state.clientId !== clientId) continue;
-      if (client.contentEpoch) state.sourceContentEpoch = String(client.contentEpoch);
-      const activeRequest = client.tabObservation?.activeRequest || client.activeRequest || null;
-      if (this.promptSubmitted(state)) {
-        state.awaitingReattachAfterReload = activeRequest?.requestId !== state.requestId;
-        this.#reattachSubmittedState(state, clientId, client, activeRequest);
-        continue;
-      }
-
-      // Reload before a proved prompt submission is an uncertain write boundary.
-      // Never resend the prompt from readiness handling: reconciliation must
-      // prove whether the original effect happened or fail recoverably.
-      this.#recoverUnsubmittedReload(state, clientId, activeRequest);
-    }
+    this.#observeDocument(client, true);
   }
 
   handleClientChanged(client = {}) {
-    if (client.compatible === false || client.compatibility?.compatible === false) return;
-    const clientId = String(client.id || '');
-    if (!clientId) return;
+    this.#observeDocument(client, false);
+  }
+
+  #observeDocument(client, handshake) {
+    if (!client.id || client.quarantined || client.compatible === false || client.compatibility?.compatible === false) return;
+    const clientId = String(client.id);
+    const contentEpoch = String(client.contentEpoch || '');
+    const activeRequest = Object.hasOwn(client, 'activeRequest') ? client.activeRequest : client.tabObservation?.activeRequest;
     for (const state of this.pending.values()) {
       if (isRequestRuntimeFinished(state) || state.clientId !== clientId) continue;
-      // page.changed is also emitted by ordinary SPA navigation and focus changes.
-      // Only a new content runtime can invalidate an in-flight browser write.
-      const contentEpoch = String(client.contentEpoch || '');
-      if (contentEpoch && state.sourceContentEpoch === contentEpoch && !state.awaitingReattachAfterReload) continue;
-      if (contentEpoch) state.sourceContentEpoch = contentEpoch;
-      const activeRequest = client.tabObservation?.activeRequest || client.activeRequest || null;
-      if (this.promptSubmitted(state)) {
-        state.awaitingReattachAfterReload = activeRequest?.requestId !== state.requestId;
-        this.#reattachSubmittedState(state, clientId, client, activeRequest);
-        continue;
+      const sameDocument = contentEpoch && state.sourceContentEpoch === contentEpoch;
+      if (sameDocument && !handshake && !state.awaitingReattachAfterReload) continue;
+      if (contentEpoch && !sameDocument) {
+        state.sourceContentEpoch = contentEpoch;
+        state.projectionHydrationInFlight = '';
       }
-      this.#recoverUnsubmittedReload(state, clientId, activeRequest);
+      if (this.promptSubmitted(state)) {
+        state.awaitingReattachAfterReload = !this.#reattachSubmittedState(state, clientId, client, activeRequest);
+      } else if (sameDocument) {
+        // A transport interruption alone does not invalidate a running browser effect.
+        if (activeRequest?.requestId !== state.requestId) continue;
+        const heartbeat = hubActivityToCanonicalEvent(state.requestId, clientId, client, {}, Date.now());
+        if (heartbeat) this.lifecycle.ingestRequestTransition(state, heartbeat);
+      } else {
+        this.#recoverUnsubmittedReload(state, clientId, activeRequest);
+      }
     }
   }
 
   handleClientActivity(clientIdValue = '', client = {}, payload = {}) {
     const clientId = String(clientIdValue || client?.id || '');
-    if (!clientId || client?.compatible === false || client?.compatibility?.compatible === false) return;
+    if (!clientId || client?.quarantined || client?.compatible === false || client?.compatibility?.compatible === false) return;
     const observation = payload?.observation && typeof payload.observation === 'object'
       ? payload.observation
       : payload?.tabObservation && typeof payload.tabObservation === 'object'

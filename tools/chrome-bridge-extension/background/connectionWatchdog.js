@@ -1,6 +1,7 @@
 export const CONNECTION_WATCHDOG_ALARM = 'bridge.connection.watchdog';
 
-function socketAlive(state = {}) {
+export function socketAlive(state = {}) {
+  if (!state.ws) return false;
   const readyState = state.ws?.readyState;
   return readyState === WebSocket.CONNECTING || readyState === WebSocket.OPEN;
 }
@@ -11,7 +12,7 @@ export function createConnectionWatchdog({ alarms, connections, openConnection, 
   async function run() {
     const retries = [];
     for (const state of connections.values()) {
-      if (!state || state.closed || socketAlive(state)) continue;
+      if (!state || state.closed || state.opening || state.attached === false || socketAlive(state)) continue;
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
       retries.push(Promise.resolve(openConnection(state)));

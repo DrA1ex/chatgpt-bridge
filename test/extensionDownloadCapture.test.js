@@ -42,6 +42,7 @@ async function loadBackground() {
     'tools/chrome-bridge-extension/background/standaloneCommandRecovery.js',
     'tools/chrome-bridge-extension/background/tabActivity.js',
     'tools/chrome-bridge-extension/background/portRouter.js',
+    'tools/chrome-bridge-extension/background/tabConnections.js',
     'tools/chrome-bridge-extension/background.js',
   ];
   const source = (await Promise.all(modulePaths.map((file) => fs.readFile(path.resolve(file), 'utf8')))).join('\n')

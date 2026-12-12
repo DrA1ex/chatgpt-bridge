@@ -191,6 +191,7 @@ test('normal observations cannot reconcile a newly dispatched passive write; onl
     runtime = await h.backgroundState.read(h.state.tabId);
     assert.equal(runtime.commands['passive-command'].status, 'dispatched');
 
+    await attachReloadedContent(h);
     await handlePayload(h, null, h.state, { type: 'hello', url: 'https://chatgpt.com/c/conversation-p0' });
     runtime = await h.backgroundState.read(h.state.tabId);
     assert.equal(runtime.commands['passive-command'].status, 'dispatched');
@@ -279,6 +280,7 @@ test('a completed persisted download capture proves artifact.fetch success after
     });
     assert.equal(completed.accepted, true, completed.reason);
 
+    await attachReloadedContent(h);
     await handlePayload(h, null, h.state, { type: 'hello', url: 'https://chatgpt.com/c/conversation-p0' });
     const runtime = await h.backgroundState.read(h.state.tabId);
     assert.equal(runtime.commands['artifact-command'].status, 'succeeded');

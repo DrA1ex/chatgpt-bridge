@@ -7,8 +7,8 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 Candidate source versions for this checkout (not a deployment claim):
 
 - bridge package: `6.6.2`;
-- extension package: `2.9.37`;
-- content runtime: `4.9.37`;
+- extension package: `2.9.38`;
+- content runtime: `4.9.38`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
@@ -17,7 +17,7 @@ These candidate versions describe source files in this checkout; they do not ass
 
 Authenticated live-browser verification remains a release activity. A new ChatGPT DOM variant may require parser or executor adapter changes, but it must remain a local typed effect outcome and must not create another protocol classifier, lifecycle, terminal publisher, or release path.
 
-Chrome tab identity is a background-owned transport fact. A content-generated base client ID may be cloned through `sessionStorage`, so it is never authoritative for hub ownership. The background derives the Protocol 5 source client ID from the base ID plus the real Chrome `tabId`; the hub routes by that envelope source and exposes the base value only as diagnostics. Reloading one tab retains its scoped identity, while another tab with cloned page storage remains a separate client.
+Chrome tab identity is a background-owned transport fact. A content-generated base client ID may be cloned through `sessionStorage`, so it is never authoritative for hub ownership. The background derives the Protocol 5 source client ID from the real Chrome `tabId` when available; the hub routes by that envelope source and exposes the base value only as diagnostics. Reloading one tab retains its scoped identity, while another tab with cloned page storage remains a separate client.
 
 The tab input shield is a content UI projection of the background's committed lease or dispatched interactive command. Its extension-port events and bounded status checks stay local to the extension. The shield dims the viewport and filters trusted input while leaving the ChatGPT DOM available to executor actions. The corner control expands on hover or focus to offer manual input for the current operation and document. While manual input is enabled, the corner control can restore the shield. Release, quarantine, and loss of activity evidence remove the overlay without altering browser ownership or request state.
 
@@ -275,6 +275,8 @@ Safe read-only effects may be repeated with the same idempotency key. A write ma
 Direct DOM writes are confined to explicit executor adapter modules. Composition roots, observers, parsers, routers, and lifecycle coordinators may not click, submit, navigate, attach, or start downloads directly.
 
 ## Reload and recovery
+
+A WebSocket reconnect within the same document preserves its live executor, response epoch and dispatched work. The background sends its handshake before flushing stored outcomes. A replaced socket cannot close or deliver work to its successor. Request restoration is keyed by the document epoch, response epoch and submitted user identity, so a delayed result from an earlier document cannot undo a later recovery. Quarantine survives attachment and is reported in the handshake.
 
 On content reload:
 

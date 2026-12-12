@@ -44,6 +44,7 @@ async function loadBackground({ fetchImpl, tabHooks = {}, localInitial = {}, dow
     'tools/chrome-bridge-extension/background/standaloneCommandRecovery.js',
     'tools/chrome-bridge-extension/background/tabActivity.js',
     'tools/chrome-bridge-extension/background/portRouter.js',
+    'tools/chrome-bridge-extension/background/tabConnections.js',
     'tools/chrome-bridge-extension/background.js',
   ];
   const sources = await Promise.all(modulePaths.map((file) => fs.readFile(path.resolve(file), 'utf8')));
@@ -814,4 +815,60 @@ test('tab input activity follows durable lease and UI command transitions only f
   const reloadedActivity = reloaded.messages.find((message) => message.requestId === 'after-reload')?.result.activity;
   assert.equal(reloadedActivity?.phase, 'quarantined');
   assert.equal(reloadedActivity?.key, undefined, 'reattachment alone never restores stale input protection');
+});
+
+test('a replaced document cannot reconnect, close the current socket or start tab operations', async () => {
+  const { context, FakeWebSocket, timeouts, tabCalls } = await loadBackground({ fetchImpl: async () => ({ ok: true }) });
+  async function connect(contentEpoch) {
+    const port = makePort(501);
+    context.chrome.runtime.onConnect.emit(port);
+    port.onMessage.emit({ type: 'bridge.connect', token: 'test-token', page: { contentEpoch } });
+    await flushBackgroundQueue();
+    const socket = FakeWebSocket.instances.at(-1);
+    socket.readyState = FakeWebSocket.OPEN;
+    socket.emit('open');
+    await flushBackgroundQueue();
+    return { port, socket };
+  }
+  const first = await connect('old');
+  const second = await connect('current');
+  assert.equal(first.socket.closed, true);
+  first.socket.emit('close');
+  first.port.onMessage.emit({ type: 'bridge.tab.open', requestId: 'stale' });
+  await flushBackgroundQueue();
+  assert.equal(tabCalls.some(call => call.type === 'tabs.create'), false);
+  assert.equal(timeouts.some(timer => !timer.cleared && timer.delay === 1500), false);
+  assert.equal(vm.runInContext('connections.size', context), 1);
+  assert.equal(second.socket.closed, undefined);
+  assert.equal((await vm.runInContext('backgroundState.read(501)', context)).transport.connected, true);
+});
+
+test('disconnect before queued connect leaves no orphan socket', async () => {
+  const { context, FakeWebSocket } = await loadBackground({ fetchImpl: async () => ({ ok: true }) });
+  const port = makePort();
+  context.chrome.runtime.onConnect.emit(port);
+  port.onMessage.emit({ type: 'bridge.connect', token: 'test-token', page: { contentEpoch: 'gone' } });
+  port.onDisconnect.emit();
+  await flushBackgroundQueue();
+  assert.equal(FakeWebSocket.instances.length, 0);
+  assert.equal(vm.runInContext('connections.size', context), 0);
+});
+
+test('watchdog cannot overlap an in-flight authentication or reopen a live socket', async () => {
+  let finish;
+  let checks = 0;
+  const { context, FakeWebSocket } = await loadBackground({ fetchImpl: () => {
+    checks++;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const port = makePort();
+  context.chrome.runtime.onConnect.emit(port);
+  port.onMessage.emit({ type: 'bridge.connect', token: 'test-token', page: { contentEpoch: 'current' } });
+  await flushBackgroundQueue();
+  const retry = vm.runInContext('connectionWatchdog.run()', context);
+  finish({ ok: true });
+  assert.equal(checks, 1);
+  assert.equal(await retry, 0);
+  await flushBackgroundQueue();
+  assert.equal(FakeWebSocket.instances.length, 1);
 });

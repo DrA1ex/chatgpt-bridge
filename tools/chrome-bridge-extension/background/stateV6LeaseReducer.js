@@ -17,9 +17,13 @@ export function reduceLeaseEvent(state, event) {
     case 'content.attached': {
       const contentEpoch = String(event.contentEpoch || '');
       if (!contentEpoch) return rejected(state, event, 'content_epoch_missing');
-      const lease = state.lease && state.lease.status !== LeaseStatus.IDLE
-        ? { ...state.lease, status: state.lease.status === LeaseStatus.RELEASING ? LeaseStatus.RELEASING : LeaseStatus.RECONCILING, contentEpoch, updatedAt: now(event) }
-        : state.lease;
+      if (!state.lease || state.contentEpoch === contentEpoch) return committed(state, event, { contentEpoch });
+      const { status } = state.lease;
+      const interrupted = status === LeaseStatus.CLAIMED || status === LeaseStatus.EXECUTING;
+      const lease = {
+        ...state.lease, contentEpoch, updatedAt: now(event),
+        status: interrupted ? LeaseStatus.RECONCILING : status,
+      };
       return committed(state, event, { contentEpoch, lease });
     }
     case 'lease.claim': {

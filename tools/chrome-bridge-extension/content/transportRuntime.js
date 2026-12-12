@@ -92,6 +92,7 @@
         setPanelStatus('extension unavailable', 'Install/load the ChatGPT Bridge extension');
         return;
       }
+      if (extensionPort) disconnectTransport();
       try {
         extensionPort = chrome.runtime.connect({ name: 'chatgpt-bridge-tab' });
       } catch (err) {
@@ -101,15 +102,13 @@
         scheduleReconnect();
         return;
       }
-      extensionPort.onMessage.addListener(handleExtensionMessage);
-      extensionPort.onDisconnect.addListener(() => {
-        extensionPort = null;
-        setBridgeConnected(false, 'extension_disconnected');
-        for (const [requestId, pending] of extensionRequests.entries()) {
-          clearTimeout(pending.timer);
-          pending.reject(new Error('Extension background disconnected'));
-          extensionRequests.delete(requestId);
-        }
+      const port = extensionPort;
+      port.onMessage.addListener(message => {
+        if (port === extensionPort) handleExtensionMessage(message);
+      });
+      port.onDisconnect.addListener(() => {
+        if (port !== extensionPort) return;
+        detachPort('extension_disconnected');
         setPanelStatus('extension disconnected', chrome.runtime.lastError?.message || 'Background service worker disconnected');
         scheduleReconnect();
       });
@@ -352,12 +351,22 @@
     function scheduleReconnect() {
       if (!reconnectTimer) reconnectTimer = setTimeout(connect, CONFIG.reconnectMs);
     }
+    function detachPort(reason) {
+      extensionPort = null;
+      setBridgeConnected(false, reason);
+      for (const pending of extensionRequests.values()) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error('Extension background disconnected'));
+      }
+      extensionRequests.clear();
+    }
+
     function disconnectTransport() {
-      setBridgeConnected(false, 'transport_disconnected');
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
-      try { extensionPort?.disconnect?.(); } catch {}
-      extensionPort = null;
+      const port = extensionPort;
+      detachPort('transport_disconnected');
+      try { port?.disconnect?.(); } catch {}
     }
 
     return Object.freeze({

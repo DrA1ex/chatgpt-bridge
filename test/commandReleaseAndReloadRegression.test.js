@@ -1023,3 +1023,74 @@ test('quarantined tabs cannot act as new-tab openers', async t => {
   assert.equal(h.sent.at(-1)?.body.code, 'BROWSER_TAB_QUARANTINED');
   assert.equal(h.posted.length, 0);
 });
+
+test('socket reconnect preserves a live effect, replacing the document reports uncertainty once', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  const request = { requestId: 'in-flight', leaseId: 'lease', ownerServerInstanceId: 'server-regression', responseEpoch: 0 };
+  await handleServerEnvelope({ ...h, envelope: serverEnvelope({
+    sequence: 1, commandId: 'prompt', type: 'prompt.send', request, payload: promptPayload(request),
+  }) });
+  const hello = { type: 'hello', url: 'https://chatgpt.com/' };
+  await handlePayload(h, null, h.state, hello);
+  const current = await h.backgroundState.read(h.state.tabId);
+  const effectId = current.effectOrder[0];
+  assert.equal(current.effects[effectId].status, 'dispatched');
+  h.state.contentEpoch = 'replacement';
+  await initializeHarness(h);
+  h.sent.length = 0;
+  await handlePayload(h, null, h.state, hello);
+  await handlePayload(h, null, h.state, hello);
+  const after = await h.backgroundState.read(h.state.tabId);
+  assert.equal(h.sent[0].messageType, 'transport.hello');
+  assert.equal(after.effects[effectId].status, 'uncertain');
+  assert.equal(after.outbox.filter(item => item.messageType === 'effect.uncertain').length, 1);
+  assert.equal(h.posted.filter(item => item.payload?.type === 'prompt.send').length, 1);
+});
+
+test('offline command results survive a telemetry flood and are sent only after hello', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  await handleServerEnvelope({ ...h, envelope: serverEnvelope({ sequence: 1, commandId: 'create', type: 'sessions.new' }) });
+  h.sent.length = 0;
+  h.state.protocolReady = false;
+  await handlePayload(h, null, h.state, { type: 'session.created', commandId: 'create' });
+  for (let i = 0; i < 105; i++) await handlePayload(h, null, h.state, { type: 'pong' });
+  assert.equal((await h.backgroundState.read(h.state.tabId)).commands.create.status, 'succeeded');
+  assert.equal(h.sent.length, 0);
+  await handlePayload(h, null, h.state, { type: 'hello', url: 'https://chatgpt.com/' });
+  assert.equal(h.sent[0].messageType, 'transport.hello');
+  assert.ok(h.sent.some(item => item.messageType === 'command.result' && item.commandId === 'create'));
+});
+
+test('a websocket hello does not reconcile a live standalone write or quarantine live release', async t => {
+  for (const type of ['sessions.new', 'request.release']) {
+    const h = backgroundHarness();
+    try {
+      await initializeHarness(h);
+      const request = type === 'request.release'
+        ? { requestId: 'r', leaseId: 'l', ownerServerInstanceId: 'server-regression', responseEpoch: 0 } : null;
+      if (request) await h.backgroundState.transition(h.state.tabId, { type: 'lease.claim', ...request });
+      await handleServerEnvelope({ ...h, envelope: serverEnvelope({ sequence: 1, commandId: 'running', type, request }) });
+      await handlePayload(h, null, h.state, { type: 'hello' });
+      const runtime = await h.backgroundState.read(h.state.tabId);
+      assert.equal(runtime.commands.running.status, 'dispatched');
+      if (request) assert.equal(runtime.lease.status, 'releasing');
+    } finally { h.restore(); }
+  }
+});
+
+test('quarantine survives a document change and is published in the first handshake', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  await quarantineLease(h, { requestId: 'stale', leaseId: 'lease', ownerServerInstanceId: 'server-regression', responseEpoch: 2 });
+  h.state.contentEpoch = 'replacement';
+  await initializeHarness(h);
+  await handlePayload(h, null, h.state, { type: 'hello' });
+  assert.equal((await h.backgroundState.read(h.state.tabId)).lease.status, 'quarantined');
+  assert.equal(h.sent[0].body.quarantined, true);
+  assert.equal(h.sent[0].body.quarantineReason, 'release outcome is unresolved');
+});
