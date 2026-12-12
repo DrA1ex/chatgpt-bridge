@@ -135,6 +135,8 @@ export function createAgentMessageWriter({ metadataStore, threadId, turnId, reco
 }
 
 export async function publishResponseReferences({ bridge, metadataStore, record, turn, itemId, response }) {
+  if (!itemId || !response.messageId || !response.session?.id || !response.sourceClientId
+    || !(response.parserAudit?.hasCitationControls || response.parserAudit?.hasLayoutDownloadControls)) return;
   const history = await bridge.readConversationHistory(response.session.id, {
     sourceClientId: response.sourceClientId,
     sourceMessageId: response.messageId,
