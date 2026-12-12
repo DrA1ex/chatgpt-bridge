@@ -42,6 +42,7 @@ async function loadBackground({ fetchImpl, tabHooks = {}, localInitial = {}, dow
     'tools/chrome-bridge-extension/background/connectionWatchdog.js',
     'tools/chrome-bridge-extension/background/tabController.js',
     'tools/chrome-bridge-extension/background/standaloneCommandRecovery.js',
+    'tools/chrome-bridge-extension/background/tabActivity.js',
     'tools/chrome-bridge-extension/background/portRouter.js',
     'tools/chrome-bridge-extension/background.js',
   ];
@@ -739,4 +740,78 @@ test('extension background scopes cloned content client ids to the actual Chrome
   assert.equal(secondHello.body.clientId, 'ext-cloned-session');
   assert.equal(firstHello.source.clientId, 'extension:tab:401');
   assert.equal(secondHello.source.clientId, 'extension:tab:402');
+});
+
+test('tab input activity follows durable lease and UI command transitions only for the owning document', async () => {
+  const { context, FakeWebSocket } = await loadBackground({
+    async fetchImpl() { return { ok: true, status: 200, async text() { return '{"ok":true}'; } }; },
+  });
+  const busy = makePort(501);
+  const idle = makePort(502);
+  for (const port of [busy, idle]) {
+    context.chrome.runtime.onConnect.emit(port);
+    port.onMessage.emit({
+      type: 'bridge.connect', token: 'test-token', clientId: 'content', page: { contentEpoch: `document-${port.sender.tab.id}` },
+    });
+  }
+  await flushBackgroundQueue();
+  for (const socket of FakeWebSocket.instances) {
+    socket.readyState = FakeWebSocket.OPEN;
+    socket.emit('open');
+  }
+  await flushBackgroundQueue();
+
+  const state = vm.runInContext('backgroundState', context);
+  const envelope = vm.runInContext('(port, type, body) => createEnvelopeDraft(connections.get(port), type, body, { commandId: body.commandId })', context);
+  async function commit(type, data) {
+    const outcome = await state.transition(501, { type, contentEpoch: 'document-501', ...data });
+    assert.equal(outcome.accepted, true, outcome.reason);
+  }
+  const updates = () => busy.messages.filter((message) => message.type === 'extension.tab_activity');
+  const lease = { requestId: 'test-request', leaseId: 'one', ownerServerInstanceId: 'server', responseEpoch: 0 };
+  await commit('lease.claim', lease);
+  await commit('lease.executing', lease);
+  assert.deepEqual(updates().map((message) => message.activity.phase), ['claimed', 'executing']);
+
+  for (const port of [busy, idle]) port.onMessage.emit({ type: 'bridge.tab.activity', requestId: 'check', tabId: 501 });
+  await flushBackgroundQueue();
+  assert.equal(busy.messages.find((message) => message.requestId === 'check')?.result.activity.key, 'lease:one');
+  assert.equal(idle.messages.find((message) => message.requestId === 'check')?.result.activity, null);
+  assert.equal(idle.messages.some((message) => message.type === 'extension.tab_activity'), false);
+
+  await commit('lease.releasing', lease);
+  await commit('lease.release', lease);
+  assert.equal(updates().at(-1).activity, null);
+
+  for (const [commandType, operation] of [['sessions.list', 'read'], ['sessions.select', 'write']]) {
+    const command = { commandId: commandType, scope: 'standalone', commandType, operation, mode: 'result' };
+    const before = updates().length;
+    await commit('command.registered', command);
+    assert.equal(updates().length, before, 'registration alone does not take input');
+    const accepted = { commandId: command.commandId, commandType, commandMode: 'result', commandScope: 'standalone' };
+    await commit('command.dispatched', { ...command, acceptedEnvelope: envelope(busy, 'command.accepted', accepted) });
+    if (operation === 'write') assert.equal(updates().at(-1).activity.key, 'command:sessions.select');
+    else assert.equal(updates().length, before);
+    const rejected = { commandId: command.commandId, code: 'TEST_REJECTION', message: 'Test command failed' };
+    await commit('command.rejected', { ...command, terminalEnvelope: envelope(busy, 'command.rejected', rejected) });
+    assert.equal(updates().at(-1).activity, null);
+  }
+
+  await commit('lease.claim', lease);
+  await commit('lease.releasing', lease);
+  await commit('lease.quarantine', lease);
+  assert.equal(updates().at(-1).activity.phase, 'quarantined');
+  const reloaded = makePort(501);
+  context.chrome.runtime.onConnect.emit(reloaded);
+  reloaded.onMessage.emit({ type: 'bridge.connect', token: 'test-token', clientId: 'content', page: { contentEpoch: 'reloaded' } });
+  await flushBackgroundQueue();
+  const replacementSocket = FakeWebSocket.instances.at(-1);
+  replacementSocket.readyState = FakeWebSocket.OPEN;
+  replacementSocket.emit('open');
+  await flushBackgroundQueue();
+  reloaded.onMessage.emit({ type: 'bridge.tab.activity', requestId: 'after-reload' });
+  await flushBackgroundQueue();
+  const reloadedActivity = reloaded.messages.find((message) => message.requestId === 'after-reload')?.result.activity;
+  assert.equal(reloadedActivity?.phase, 'quarantined');
+  assert.equal(reloadedActivity?.key, undefined, 'reattachment alone never restores stale input protection');
 });

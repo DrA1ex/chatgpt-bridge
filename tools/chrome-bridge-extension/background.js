@@ -25,12 +25,15 @@ import { createTabController } from './background/tabController.js';
 import { checkBridgeAuth } from './background/authPreflight.js';
 import { createConnectionWatchdog } from './background/connectionWatchdog.js';
 import { installConversationFetchBudget } from './background/conversationFetchBudget.js';
+import { publishTabActivity } from './background/tabActivity.js';
 import { tabScopedClientId } from './shared/tabClientIdentity.js';
 const connections = new Map();
 const backgroundEpoch = createRuntimeEpoch('background');
 const backgroundManifestVersion = String(chrome.runtime?.getManifest?.()?.version || 'unknown');
 console.info('[chatgpt-bridge] Background service worker started', `version=${backgroundManifestVersion}`, `epoch=${backgroundEpoch}`);
-const backgroundState = new BackgroundStateStore(chrome.storage?.session, backgroundEpoch);
+const backgroundState = new BackgroundStateStore(chrome.storage?.session, backgroundEpoch, {
+  onCommitted: (current, previous, event) => publishTabActivity(connections, post, current, previous, event),
+});
 void backgroundState.cleanupIdleState().catch((error) => console.warn('[chatgpt-bridge] background idle-state cleanup failed', error));
 const tabOperations = new TabOperationQueue({ maxPending: 250, reservedCritical: 16 });
 const maintenanceOperations = createMaintenanceOperationStore(chrome.storage?.local);

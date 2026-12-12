@@ -40,6 +40,7 @@ async function loadBackground() {
     'tools/chrome-bridge-extension/background/connectionWatchdog.js',
     'tools/chrome-bridge-extension/background/tabController.js',
     'tools/chrome-bridge-extension/background/standaloneCommandRecovery.js',
+    'tools/chrome-bridge-extension/background/tabActivity.js',
     'tools/chrome-bridge-extension/background/portRouter.js',
     'tools/chrome-bridge-extension/background.js',
   ];

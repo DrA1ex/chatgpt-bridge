@@ -1,12 +1,13 @@
 import { MessageType } from './protocolV5.js';
 import { contentMessageQueueOptions } from './operationPriorityPolicy.js';
+import { readTabActivity } from './tabActivity.js';
 import {
   beginReloadCommandReconciliation,
   isReloadManagedCommand,
   reconcileReloadedCommands,
 } from './standaloneCommandRecovery.js';
 
-const NON_BLOCKING_CONTENT_OPERATIONS = new Set(['bridge.download.capture.wait', 'bridge.download.capture.wait_bound']);
+const NON_BLOCKING_CONTENT_OPERATIONS = new Set(['bridge.download.capture.wait', 'bridge.download.capture.wait_bound', 'bridge.tab.activity']);
 const DIAGNOSTIC_TYPES = new Set(['diagnostic', 'page.status', 'page.changed', 'status', 'chat.event']);
 const COMMAND_PROGRESS_TYPES = new Set(['artifact.data.started', 'artifact.data.chunk']);
 
@@ -356,6 +357,10 @@ export function installBackgroundPortRouter(deps) {
           return;
         }
         try {
+          if (message.type === 'bridge.tab.activity') {
+            reply(deps.post, port, message.requestId, { activity: await readTabActivity(deps, port) });
+            return;
+          }
           if (message.type === 'bridge.payload') {
             const state = deps.connections.get(port);
             if (!state) throw new Error('Extension transport is not connected');

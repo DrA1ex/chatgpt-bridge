@@ -49,11 +49,13 @@ export class BackgroundStateStore {
   #queues = new Map();
   #backgroundEpoch;
   #targetBytes;
+  #onCommitted;
 
   constructor(storage, backgroundEpoch, options = {}) {
     this.#storage = storage;
     this.#backgroundEpoch = String(backgroundEpoch || '');
     this.#targetBytes = Math.max(256_000, Number(options.targetBytes) || BackgroundStateCompaction.DEFAULT_TARGET_BYTES);
+    this.#onCommitted = options.onCommitted;
   }
 
   get backgroundEpoch() { return this.#backgroundEpoch; }
@@ -152,6 +154,9 @@ export class BackgroundStateStore {
         }
       }
       this.#states.set(tabId, persisted.state);
+      try { this.#onCommitted?.(persisted.state, current, event); } catch (error) {
+        console.warn('[chatgpt-bridge] persisted state observer failed', error);
+      }
       return {
         ...outcome,
         state: persisted.state,

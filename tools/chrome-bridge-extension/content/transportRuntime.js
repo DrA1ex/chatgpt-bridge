@@ -8,6 +8,7 @@
     PAGE_ARTIFACT_MAIN_SOURCE = 'chatgpt-browser-bridge-artifact-main-v1',
     RECONNECT_RUNTIME,
     RUNTIME_CONFIG,
+    TAB_ACTIVITY,
     applyCompatibilityStatus,
     executionStore,
     getClientId,
@@ -34,12 +35,16 @@
     let artifactActionQueue = Promise.resolve();
     let reconnectTimer = null;
     let bridgeConnected = false;
+    const tabActivity = TAB_ACTIVITY?.createTabActivity({
+      readActivity: () => extensionRequest('bridge.tab.activity', {}, 5_000),
+    });
 
     function setBridgeConnected(value, reason = '') {
       const next = Boolean(value);
       if (bridgeConnected === next) return;
       bridgeConnected = next;
       if (!next) cancelAllPageArtifactCaptures(reason || 'bridge_disconnected');
+      tabActivity?.setConnected(next);
       try { onBridgeConnectionChange(next, reason); } catch (error) {
         recordLocalLog('runtime.connection_callback_failed', { message: error?.message || String(error), reason });
       }
@@ -119,6 +124,10 @@
 
     function handleExtensionMessage(message) {
       if (!message || typeof message !== 'object') return;
+      if (message.type === 'extension.tab_activity') {
+        tabActivity?.observe(message.activity);
+        return;
+      }
       if (message.type === 'extension.response') {
         const pending = extensionRequests.get(message.requestId);
         if (pending) {
