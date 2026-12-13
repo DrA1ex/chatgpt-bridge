@@ -60,7 +60,26 @@ export class BackgroundStateStore {
 
   get backgroundEpoch() { return this.#backgroundEpoch; }
 
-  async read(tabId) {
+  // A slow initial read or a tab removal must not race a newer state commit.
+  #enqueue(tabId, operation) {
+    const previous = this.#queues.get(tabId) || Promise.resolve();
+    const next = previous.then(operation);
+    this.#track([tabId], next);
+    return next;
+  }
+
+  #track(tabIds, operation) {
+    const settled = operation.catch(() => {}).finally(() => {
+      for (const id of tabIds) if (this.#queues.get(id) === settled) this.#queues.delete(id);
+    });
+    for (const id of tabIds) this.#queues.set(id, settled);
+  }
+
+  read(tabId) {
+    return this.#enqueue(tabId, () => this.#load(tabId));
+  }
+
+  async #load(tabId) {
     if (this.#states.has(tabId)) return this.#states.get(tabId);
     if (typeof this.#storage?.get !== 'function') {
       const error = new Error(`Background state storage is unavailable for tab ${tabId}`);
@@ -99,9 +118,8 @@ export class BackgroundStateStore {
   }
 
   transition(tabId, event) {
-    const previous = this.#queues.get(tabId) || Promise.resolve();
-    const next = previous.then(async () => {
-      const current = await this.read(tabId);
+    return this.#enqueue(tabId, async () => {
+      const current = await this.#load(tabId);
       const outcome = reduceTabRuntimeState(current, { ...event, tabId, backgroundEpoch: this.#backgroundEpoch });
       if (typeof this.#storage?.set !== 'function') {
         const error = new Error(`Background state persistence is unavailable for tab ${tabId}`);
@@ -169,8 +187,6 @@ export class BackgroundStateStore {
         },
       };
     });
-    this.#queues.set(tabId, next.catch(() => {}));
-    return next;
   }
 
   #persistenceError(tabId, event, persisted, cause, details = {}) {
@@ -200,14 +216,20 @@ export class BackgroundStateStore {
     const removable = entries
       .filter(([key, state]) => {
         const tabId = tabIdFromStorageKey(key);
-        if (tabId != null && tabId === currentTabId) return false;
-        return !hasRecoveryCriticalState(state);
+        // The global snapshot can predate a concurrent claim on another tab.
+        if (tabId == null || tabId === currentTabId || this.#queues.has(tabId)) return false;
+        return !hasRecoveryCriticalState(state) && !hasRecoveryCriticalState(this.#states.get(tabId));
       })
       .sort((left, right) => (Number(left[1]?.updatedAt) || 0) - (Number(right[1]?.updatedAt) || 0));
     const keys = removable.map(([key]) => key);
-    if (keys.length) await this.#storage.remove(keys);
+    if (keys.length) {
+      const removal = Promise.resolve(this.#storage.remove(keys));
+      this.#track(keys.map(tabIdFromStorageKey), removal);
+      await removal;
+    }
     return {
       removed: keys,
+      retainedCritical: entries.length - keys.length,
       removedBytes: storageStateBytes(removable),
       examinedBytes: storageStateBytes(entries),
       reason: keys.length ? 'idle_states_removed' : 'none',
@@ -215,25 +237,15 @@ export class BackgroundStateStore {
   }
 
 
-  async cleanupIdleState() {
-    if (typeof this.#storage?.get !== 'function' || typeof this.#storage?.remove !== 'function') {
-      return { removed: [], reason: 'storage_unavailable' };
-    }
-    const all = await this.#storage.get(null);
-    const entries = stateEntriesFromStorage(all);
-    const removable = entries.filter(([, state]) => !hasRecoveryCriticalState(state));
-    const keys = removable.map(([key]) => key);
-    if (keys.length) await this.#storage.remove(keys);
-    return {
-      removed: keys,
-      removedBytes: storageStateBytes(removable),
-      retainedCritical: entries.length - removable.length,
-      reason: keys.length ? 'idle_states_removed' : 'none',
-    };
+  cleanupIdleState() {
+    return this.#reclaimIdleStoredStates();
   }
 
+  remove(tabId) {
+    return this.#enqueue(tabId, () => this.#removeStoredTab(tabId));
+  }
 
-  async remove(tabId) {
+  async #removeStoredTab(tabId) {
     if (typeof this.#storage?.remove !== 'function') {
       const error = new Error(`Background state removal is unavailable for tab ${tabId}`);
       error.code = 'BACKGROUND_STATE_REMOVE_UNAVAILABLE';
@@ -250,7 +262,6 @@ export class BackgroundStateStore {
       throw error;
     }
     this.#states.delete(tabId);
-    this.#queues.delete(tabId);
   }
 }
 

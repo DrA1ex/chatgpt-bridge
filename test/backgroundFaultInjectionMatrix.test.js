@@ -229,3 +229,63 @@ test('negative ACK retains critical outbox data while a later positive ACK remov
   assert.equal(duplicate.reason, 'outbox_message_missing');
   assert.equal(duplicate.state.transport.ackCursor, 7);
 });
+
+test('concurrent cold reads and attachment cannot overwrite the committed document', async () => {
+  const storage = memoryStorage();
+  const get = storage.get;
+  let resume;
+  let reads = 0;
+  storage.get = async key => {
+    const snapshot = await get(key);
+    if (++reads === 1) await new Promise(resolve => { resume = resolve; });
+    return snapshot;
+  };
+  const store = new BackgroundStateStore(storage, 'background');
+  const first = store.read(41);
+  await new Promise(resolve => setImmediate(resolve));
+  const attaching = store.transition(41, { type: 'content.attached', contentEpoch: 'new-document' });
+  await new Promise(resolve => setImmediate(resolve));
+  resume();
+  await Promise.all([first, attaching]);
+  assert.equal((await store.read(41)).contentEpoch, 'new-document');
+  assert.equal(reads, 1);
+});
+
+test('closing a tab during persistence cannot resurrect its stored state', async () => {
+  const storage = memoryStorage();
+  const set = storage.set;
+  let resume;
+  storage.set = async patch => {
+    await new Promise(resolve => { resume = resolve; });
+    await set(patch);
+  };
+  const store = new BackgroundStateStore(storage, 'background');
+  const writing = store.transition(41, { type: 'content.attached', contentEpoch: 'gone' });
+  await new Promise(resolve => setImmediate(resolve));
+  const closing = store.remove(41);
+  await new Promise(resolve => setImmediate(resolve));
+  resume();
+  await Promise.all([writing, closing]);
+  assert.deepEqual(storage.values, {});
+  assert.equal((await store.read(41)).contentEpoch, '');
+});
+
+test('an idle cleanup scan cannot delete a lease acquired after the scan started', async () => {
+  const storage = memoryStorage();
+  const store = new BackgroundStateStore(storage, 'background');
+  await store.transition(41, { type: 'content.attached', contentEpoch: lease.contentEpoch });
+  const get = storage.get;
+  let resume;
+  storage.get = async key => {
+    const snapshot = await get(key);
+    if (key === null) await new Promise(resolve => { resume = resolve; });
+    return snapshot;
+  };
+  const cleaning = store.cleanupIdleState();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await store.transition(41, { type: 'lease.claim', ...lease })).accepted, true);
+  resume();
+  assert.deepEqual((await cleaning).removed, []);
+  const restored = new BackgroundStateStore(storage, 'next-worker');
+  assert.equal((await restored.read(41)).lease.requestId, lease.requestId);
+});
