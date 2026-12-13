@@ -213,7 +213,7 @@ test('ZIP attachments use the active composer file input alongside hidden camera
   assert.deepEqual(visibleNames, filenames);
 });
 
-for (const outcome of ['ready', 'progress', 'late receipt', 'at deadline', 'optimistic receipt', 'progress remount', 'timeout', 'error']) {
+for (const outcome of ['ready', 'progress', 'late receipt', 'at deadline', 'early timer', 'optimistic receipt', 'progress remount', 'timeout', 'error']) {
   test(`composer attachment observer settles with ${outcome} before allowing the prompt`, async () => {
     const optimistic = outcome === 'optimistic receipt';
     let state = optimistic ? uploadFixture.optimisticReceipt : uploadFixture.uploading;
@@ -241,7 +241,7 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'at deadline', 'opti
     const sandbox = vm.createContext({ File, Blob, Event: class { constructor(type) { this.type = type; } },
       document: { body }, Date: { now: () => now },
       setTimeout(callback, timeout) {
-        if (timeout === 1_500 || timeout === 400) {
+        if (timeout === 1_500 || timeout === 400 || timeout === 1) {
           confirmReady = callback;
           return 'confirm-ready';
         }
@@ -294,7 +294,7 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'at deadline', 'opti
       notify();
       assert.equal(timerCount, before + 1, 'a percentage regression cannot renew the idle budget');
     }
-    if (outcome === 'late receipt' || outcome === 'at deadline') {
+    if (['late receipt', 'at deadline', 'early timer'].includes(outcome)) {
       expire();
       assert.equal(disconnected, false);
       assert.equal(uploadChanges, 1);
@@ -309,15 +309,23 @@ for (const outcome of ['ready', 'progress', 'late receipt', 'at deadline', 'opti
       assert.equal(confirmReady, null);
       assert.equal(events.at(-1)[1].percent, state.percent);
     }
-    if (['ready', 'progress', 'late receipt', 'at deadline', 'optimistic receipt', 'progress remount'].includes(outcome)) {
+    if (['ready', 'progress', 'late receipt', 'at deadline', 'early timer', 'optimistic receipt', 'progress remount'].includes(outcome)) {
       state = uploadFixture.settled;
-      if (outcome === 'at deadline') {
+      if (outcome === 'at deadline' || outcome === 'early timer') {
         const finalRead = expire;
         expire = null;
         finalRead();
       } else notify();
       assert.equal(disconnected, false);
-      now += 400;
+      if (outcome === 'early timer') {
+        now += 399;
+        const early = confirmReady;
+        confirmReady = null;
+        early();
+        assert.equal(disconnected, false, 'early timer must wait for the remaining millisecond');
+        assert.equal(typeof confirmReady, 'function');
+        now += 1;
+      } else now += 400;
       confirmReady();
       await pending;
       assert.equal(events.at(-1)[0], 'files.attach.done');

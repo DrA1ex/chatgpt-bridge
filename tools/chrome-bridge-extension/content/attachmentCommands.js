@@ -196,7 +196,8 @@ function findAttachButton() {
 }
 
 function waitForAttachmentChips(files, request, timeoutMs, effectId) {
-  const started = Date.now();
+  const clock = () => globalThis.performance?.now?.() ?? Date.now();
+  const started = clock();
   const names = files.map((file) => file.name);
   return new Promise((resolve, reject) => {
     let lastProgress = '';
@@ -238,12 +239,12 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
           readyTimer = null;
         }
         // A filename can precede progress, and the spinner can disappear between files.
-        const now = Date.now();
+        const now = clock();
         const settleMs = sawUploadBusy ? 400 : 1_500;
         if (ready) readySince ??= now;
         if (ready && now - readySince >= settleMs) {
           uploadBaselines.get(request).confirmedCards = fileCardLabels.length > 0;
-          diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: Date.now() - started });
+          diagnostic('file.upload.complete', { requestId: request.requestId, names, fileCardLabels, elapsedMs: now - started });
           resolve();
         } else {
           if (timedOut && rechecking && (!ready || confirmingAtDeadline)) {
@@ -260,7 +261,16 @@ function waitForAttachmentChips(files, request, timeoutMs, effectId) {
               confirmingAtDeadline = true;
               if (readyTimer != null) clearTimeout(readyTimer);
               readyTimer = null;
-              timer = setTimeout(() => inspect(true), remaining);
+              const deadline = readySince + settleMs;
+              function confirmAtDeadline() {
+                // Timer precision can be coarser than the readiness clock.
+                // Keep the original deadline even if the UI remounts.
+                const left = deadline - clock();
+                if (settled) return;
+                if (left > 0) timer = setTimeout(confirmAtDeadline, Math.ceil(left));
+                else inspect(true);
+              }
+              timer = setTimeout(confirmAtDeadline, Math.ceil(remaining));
             } else if (readyTimer == null && !confirmingAtDeadline) {
               readyTimer = setTimeout(() => {
                 readyTimer = null;
