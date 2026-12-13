@@ -133,3 +133,25 @@ test('explicit response recovery may scan history without putting recovery work 
   const source = await fs.readFile(path.resolve('tools/chrome-bridge-extension/content/responseRecovery.js'), 'utf8');
   assert.match(source, /readRecentAssistantSnapshots\(index\)\[index - 1\] \|\| readLatestAssistantSnapshot\(index\)/);
 });
+
+test('page presence sends fresh metadata without resending the cached turn', async () => {
+  const sent = [];
+  const observation = { revision: 1, url: 'https://chatgpt.com/c/old', output: { answer: 'old turn' } };
+  const page = await loadClassicScript('tools/chrome-bridge-extension/content/pageStatusRuntime.js', {
+    document: { title: 'Current', readyState: 'complete' }, location: { href: 'https://chatgpt.com/c/current' },
+    MutationObserver: class {},
+  });
+  const runtime = page.ChatGptPageStatusRuntime.createPageStatusRuntime({
+    CONFIG: {}, TAB_OBSERVATION_CORE: {},
+    TAB_OBSERVER_FACTORY: { createTabObserver: ({ emit }) => ({ start: () => emit(observation) }) },
+    getCurrentSession: () => ({ id: 'current' }), getActiveRequest: () => null,
+    chatPageReadiness: () => ({ ready: true }), send: payload => sent.push(payload),
+  });
+  runtime.startTabObserver();
+  runtime.sendPageStatus('page.changed');
+  assert.equal(sent[0].observation, observation);
+  assert.equal(runtime.getLastTabObservation(), observation);
+  assert.equal(sent[1].pageReady, true);
+  assert.equal(sent[1].url, 'https://chatgpt.com/c/current');
+  assert.equal(sent[1].tabObservation, undefined);
+});

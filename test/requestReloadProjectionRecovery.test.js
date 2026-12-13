@@ -431,3 +431,30 @@ test('each replacement document receives its own projection and stale missing ev
     assert.equal((await pending).answer, 'final');
   } finally { await bridge.close(); }
 });
+
+test('returning to a document cannot revive an earlier resume attempt for the same turn', async () => {
+  const hub = new ReloadHub();
+  hub.activeClient.contentEpoch = 'initial';
+  const bridge = new BrowserBridge(hub);
+  try {
+    const pending = bridge.sendRequest({ message: 'one submission' });
+    void pending.catch(() => {});
+    await nextTick();
+    const { requestId } = hub.sent[0].payload;
+    emitPromptSubmitted(hub, { requestId, submittedUserTurnKey: 'submitted' });
+    for (const contentEpoch of ['a', 'b', 'a']) {
+      hub.activeClient.contentEpoch = contentEpoch;
+      hub.emit('client.ready', { ...hub.activeClient, activeRequest: { requestId } });
+      await nextTick();
+    }
+    const resumes = hub.sent.filter(entry => entry.payload.type === 'request.resume');
+    assert.equal(resumes.length, 3);
+    for (const [index, boundaryStatus] of ['missing', 'missing', 'matched'].entries()) {
+      hub.emit('client.message', { clientId: 'client-1',
+        payload: commandResult(resumes[index].payload.commandId, 'request.resumed', { boundaryStatus }) });
+      await nextTick();
+    }
+    emitTabObservation(hub, { requestId, userTurnKey: 'submitted', answer: 'final' });
+    assert.equal((await pending).answer, 'final');
+  } finally { await bridge.close(); }
+});

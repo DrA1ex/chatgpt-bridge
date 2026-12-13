@@ -1,5 +1,5 @@
 import { makeEvent } from '../requestState.js';
-import { hubActivityToCanonicalEvent } from '../adapters/hubObservationAdapter.js';
+import { activityRequest, hubActivityToCanonicalEvent } from '../adapters/hubObservationAdapter.js';
 import { tabObservationToCanonicalEvent } from '../adapters/tabObservationAdapter.js';
 import { RequestEventType } from '../state/requestEvents.js';
 import { RequestResultAccumulator } from './requestResultAccumulator.js';
@@ -467,7 +467,7 @@ handleClientActivity(clientId, client = null, payload = {}, envelope = null) {
       this.lifecycle.ingestRequestTransition(state, tabObservationEvent);
     }
 
-    const activeRequest = observation?.activeRequest || client?.activeRequest || payload?.activeRequest || null;
+    const activeRequest = activityRequest(client, payload, observation);
     if (activeRequest?.requestId === state.requestId) {
       state.lastHeartbeatAt = Date.now();
       const heartbeatEvent = hubActivityToCanonicalEvent(state.requestId, clientId, client, payload, state.lastHeartbeatAt);

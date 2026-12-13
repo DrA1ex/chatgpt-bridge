@@ -421,3 +421,22 @@ test('handshake publishes quarantine before selection and never carries turn key
   assert.equal(hub.clients[0].activeRequest.assistantTurnKey, '');
   assert.equal(hub.clients[0].quarantined, true);
 });
+
+test('page presence from older clients cannot replay an observation after navigation', async t => {
+  const hub = new BrowserExtensionHub();
+  const connection = await connectExtensionClient(hub, { clientId: 'page-presence' });
+  t.after(() => connection.close());
+  const received = [];
+  hub.setCanonicalMessageHandler(({ data }) => received.push(data.payload));
+  const observation = { observerId: 'o', revision: 3, url: 'https://chatgpt.com/c/first', activeRequest: null };
+  connection.send({ type: 'tab.observation', observation });
+  const url = 'https://chatgpt.com/c/next';
+  connection.send({ type: 'diagnostic', diagnosticType: 'page.changed', url, tabObservation: observation });
+  connection.send({ type: 'diagnostic', diagnosticType: 'page.status', url, pageReady: true,
+    tabObservation: { ...observation, revision: 2 } });
+  await waitFor(() => received.length === 3);
+  assert.deepEqual(received.map(item => item.type), ['tab.observation', 'page.changed', 'page.status']);
+  assert.deepEqual(received.map(item => (item.observation || item.tabObservation)?.revision), [3, undefined, undefined]);
+  assert.equal(hub.clients[0].url, url);
+  assert.equal(hub.clients[0].pageReady, true);
+});

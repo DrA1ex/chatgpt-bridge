@@ -33,6 +33,13 @@ function sameOwner(owner, source) {
 }
 
 
+// Older clients attach their last snapshot to presence messages, even after
+// navigation. Only tab.observation carries live turn evidence.
+function pagePresencePayload(body, type) {
+  const { observation, tabObservation, ...presence } = body;
+  return { ...presence, type };
+}
+
 function internalPayloadForEnvelope(envelope, body = {}) {
   const type = envelope.messageType;
   if (type === ExtensionMessageType.TRANSPORT_HELLO) {
@@ -44,11 +51,12 @@ function internalPayloadForEnvelope(envelope, body = {}) {
       clientId: String(envelope?.source?.clientId || contentClientId),
     };
   }
-  if (type === ExtensionMessageType.TRANSPORT_PONG) return { ...body, type: 'pong' };
+  if (type === ExtensionMessageType.TRANSPORT_PONG) return pagePresencePayload(body, 'pong');
   if (type === ExtensionMessageType.TRANSPORT_DIAGNOSTIC) {
     const diagnostic = String(body.diagnosticType || body.type || '');
     // Diagnostics can describe a page change, never a command or lease terminal.
-    return { ...body, type: ['page.status', 'page.changed', 'status', 'chat.event'].includes(diagnostic) ? diagnostic : 'diagnostic' };
+    if (diagnostic === 'page.status' || diagnostic === 'page.changed') return pagePresencePayload(body, diagnostic);
+    return { ...body, type: ['status', 'chat.event'].includes(diagnostic) ? diagnostic : 'diagnostic' };
   }
   if (type === ExtensionMessageType.TAB_OBSERVATION) return { ...body, type: 'tab.observation' };
   if (type === ExtensionMessageType.COMMAND_ACCEPTED) return { ...body, type: 'command.accepted', commandId: envelope.commandId };

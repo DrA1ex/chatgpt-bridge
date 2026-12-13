@@ -143,7 +143,12 @@
 
     function sendPageStatus(type = 'page.status') {
       const presence = pagePresence();
-      const payload = { type, url: location.href, title: document.title, time: Date.now(), session: getCurrentSession(), activeRequest: getActiveRequest() ? publicRequestStatus(getActiveRequest()) : null, tabObservation: lastTabObservation, ...presence };
+      const request = getActiveRequest();
+      const payload = {
+        type, url: location.href, title: document.title, time: Date.now(),
+        session: getCurrentSession(), activeRequest: request ? publicRequestStatus(request) : null,
+        ...presence,
+      };
       const signature = JSON.stringify([type, payload.url, payload.title, payload.visibilityState, payload.focused, payload.documentReadyState, payload.chatMainReady, payload.composerReady, payload.pageReady, payload.session?.id || '', payload.activeRequest?.requestId || '']);
       const now = Date.now();
       if (signature === lastPageStatusSignature && now - lastPageStatusAt < 500) return;

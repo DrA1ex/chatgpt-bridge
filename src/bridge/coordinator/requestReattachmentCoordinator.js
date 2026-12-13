@@ -1,5 +1,5 @@
 import { makeEvent } from '../requestState.js';
-import { hubActivityToCanonicalEvent } from '../adapters/hubObservationAdapter.js';
+import { activityRequest, hubActivityToCanonicalEvent } from '../adapters/hubObservationAdapter.js';
 import { RequestEventType } from '../state/requestEvents.js';
 import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
 
@@ -47,14 +47,21 @@ export class RequestReattachmentCoordinator {
     if (!this.sendCommand || isRequestRuntimeFinished(state) || !this.promptSubmitted(state)) return;
     const projection = this.canonicalProjectionForState(state);
     if (!projection.submittedUserTurnKey) return;
-    if (activeRequest.submittedUserTurnKey === projection.submittedUserTurnKey
-      && activeRequest.responseEpoch === projection.responseEpoch) return;
+    if (activeRequest.responseEpoch > projection.responseEpoch
+      || (activeRequest.submittedUserTurnKey === projection.submittedUserTurnKey
+        && activeRequest.responseEpoch === projection.responseEpoch)) {
+      state.projectionHydrationInFlight = null;
+      return;
+    }
     const observerId = String(client.tabObservation?.observerId || 'ready');
     const documentId = client.contentEpoch || observerId;
     const key = JSON.stringify([documentId, projection.responseEpoch, projection.submittedUserTurnKey]);
-    if (state.lastProjectionHydrationKey === key || state.projectionHydrationInFlight === key) return;
+    if (state.lastProjectionHydrationKey === key || state.projectionHydrationInFlight?.key === key) return;
     const previousObservation = this.lifecycle.getState(state.requestId)?.lastObservation;
-    state.projectionHydrationInFlight = key;
+    // A document can be restored while an older resume for the same key
+    // is still in flight. Compare the attempt itself on completion.
+    const attempt = { key };
+    state.projectionHydrationInFlight = attempt;
     void this.sendCommand('request.resume', {
       requestId: state.requestId,
       projection,
@@ -64,7 +71,7 @@ export class RequestReattachmentCoordinator {
       request: this.lifecycle.requestIdentity(state),
     }).then((response = {}) => {
       const current = this.lifecycle.getState(state.requestId);
-      if (state.projectionHydrationInFlight !== key || isRequestRuntimeFinished(state) || current?.terminal
+      if (state.projectionHydrationInFlight !== attempt || isRequestRuntimeFinished(state) || current?.terminal
         || Number(current?.response?.epoch || 0) !== projection.responseEpoch
         || (current?.response?.userTurnKey && current.response.userTurnKey !== projection.submittedUserTurnKey)) return;
       const boundaryStatus = String(response.boundaryStatus || 'matched');
@@ -111,7 +118,7 @@ export class RequestReattachmentCoordinator {
         data: { clientId: state.clientId, message: error.message || String(error) },
       });
     }).finally(() => {
-      if (state.projectionHydrationInFlight === key) state.projectionHydrationInFlight = '';
+      if (state.projectionHydrationInFlight === attempt) state.projectionHydrationInFlight = null;
     });
   }
 
@@ -186,7 +193,8 @@ export class RequestReattachmentCoordinator {
       if (sameDocument && !handshake && !state.awaitingReattachAfterReload) continue;
       if (contentEpoch && !sameDocument) {
         state.sourceContentEpoch = contentEpoch;
-        state.projectionHydrationInFlight = '';
+        state.projectionHydrationInFlight = null;
+        state.lastProjectionHydrationKey = '';
       }
       if (this.promptSubmitted(state)) {
         state.awaitingReattachAfterReload = !this.#reattachSubmittedState(state, clientId, client, activeRequest);
@@ -208,8 +216,8 @@ export class RequestReattachmentCoordinator {
       ? payload.observation
       : payload?.tabObservation && typeof payload.tabObservation === 'object'
         ? payload.tabObservation
-        : client?.tabObservation || null;
-    const activeRequest = observation?.activeRequest || client?.activeRequest || payload?.activeRequest || null;
+        : null;
+    const activeRequest = activityRequest(client, payload, observation);
     if (!activeRequest?.requestId) return;
 
     for (const state of this.pending.values()) {
@@ -217,7 +225,7 @@ export class RequestReattachmentCoordinator {
         || !state.awaitingReattachAfterReload) continue;
       const reattached = this.#reattachSubmittedState(state, clientId, {
         ...client,
-        tabObservation: observation || client?.tabObservation || null,
+        tabObservation: observation,
       }, activeRequest);
       if (reattached) state.awaitingReattachAfterReload = false;
     }

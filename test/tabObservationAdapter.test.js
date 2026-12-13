@@ -450,3 +450,18 @@ test('accepted observation persists the proved response boundary in canonical st
   assert.equal(outcome.accepted, true);
   assert.equal(outcome.state.response.userTurnKey, 'user-1');
 });
+
+test('presence before a new observation cannot rebind the request or replay old generation', () => {
+  const client = {
+    url: 'https://chatgpt.com/c/other', session: { id: 'other' },
+    activeRequest: { requestId: 'req-1' },
+    tabObservation: { conversationId: 'old', generation: { state: 'active' } },
+  };
+  for (const type of ['page.changed', 'page.status', 'pong']) {
+    const event = hubActivityToCanonicalEvent('req-1', 'tab', client, { type }, 100);
+    assert.equal(event.type, RequestEventType.HEARTBEAT);
+    assert.equal(event.data.conversationId, undefined);
+    assert.equal(event.data.url, undefined);
+    assert.equal(event.data.generating, undefined);
+  }
+});
