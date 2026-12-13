@@ -331,11 +331,12 @@ test('extension background authenticates a private file fetch from the matching 
 
 test('extension persists the E2E launch token before navigating the new ChatGPT tab', async () => {
   const { context, tabCalls } = await loadBackground({
+    tabHooks: { tabs: [{ id: 7, windowId: 29 }] },
     async fetchImpl() { return { ok: true, status: 200, async text() { return '{"ok":true}'; } }; },
   });
 
   const port = makePort();
-  port.sender.tab.windowId = 29;
+  port.sender.tab.windowId = 1863787764;
   context.chrome.runtime.onConnect.emit(port);
   port.onMessage.emit({
     type: 'bridge.tab.open',
@@ -346,6 +347,7 @@ test('extension persists the E2E launch token before navigating the new ChatGPT 
   });
   await flushBackgroundQueue();
 
+  assert.deepEqual(tabCalls.shift(), { type: 'tabs.get', tabId: 7 });
   assert.deepEqual(tabCalls.map((call) => call.type), ['tabs.create', 'storage.set', 'windows.update', 'tabs.update']);
   assert.equal(tabCalls[0].options.url, 'about:blank');
   assert.equal(tabCalls[0].options.active, true);

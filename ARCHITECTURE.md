@@ -7,8 +7,8 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 Candidate source versions for this checkout (not a deployment claim):
 
 - bridge package: `6.6.2`;
-- extension package: `2.9.45`;
-- content runtime: `4.9.45`;
+- extension package: `2.9.46`;
+- content runtime: `4.9.46`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
@@ -145,7 +145,7 @@ A dispatched effect cannot become `cancelled` from an abort signal alone. The ex
 
 Browser ownership is tab-scoped. A newly accepted handshake for a browser tab atomically replaces the previous content owner regardless of client ID. An older content or background epoch cannot mutate the current tab after replacement.
 
-Opening a separate tab can use a busy opener because the launch only navigates the newly created tab. The operation retains standalone write tracking and cannot block the opener's own cancellation or release. A quarantined opener is ineligible.
+Opening a separate tab can use a busy opener because the launch only navigates the newly created tab. The operation retains standalone write tracking and cannot block the opener's own cancellation or release. A quarantined opener is ineligible. The background looks up the current window by physical opener tab ID immediately before creation. If Chrome explicitly refuses that window without creating a tab, a single new attempt requires a different verified window for the same opener. Focus recovery follows the created tab and never repeats creation.
 
 Each tab has one serialized operation queue. The following sequence is one linear operation:
 

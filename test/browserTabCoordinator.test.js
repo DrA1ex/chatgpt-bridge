@@ -41,6 +41,7 @@ test('a Bridge-owned tab starts in the foreground of the opener window', async (
   globalThis.chrome = {
     runtime: {},
     tabs: {
+      async get(id) { return { id, windowId: 5 }; },
       create(options, callback) {
         actions.push(['create', options]);
         callback({ id: 8, windowId: 5 });
@@ -57,7 +58,7 @@ test('a Bridge-owned tab starts in the foreground of the opener window', async (
     rememberLaunchedTab: async id => { actions.push(['remember', id]); },
     readLaunchedTab() {}, forgetLaunchedTab() {}, isStableLaunchToken() {},
   });
-  const port = { sender: { tab: { id: 7, windowId: 5 } } };
+  const port = { sender: { tab: { id: 7, windowId: 1863787764 } } };
   const url = 'https://chatgpt.com/';
   const opened = await controller.openBridgeTab(port, { url });
   assert.equal(opened.tabId, 8);
@@ -70,6 +71,59 @@ test('a Bridge-owned tab starts in the foreground of the opener window', async (
   actions.length = 0;
   assert.equal((await controller.openBridgeTab(port, { url, active: false })).active, false);
   assert.equal(actions.some(([action]) => action === 'focus'), false);
+});
+
+test('opening a tab recovers only a confirmed window move and never duplicates an uncertain launch', async t => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const port = { sender: { tab: { id: 7, windowId: 1 } } };
+  const created = [], remembered = [], navigated = [], focused = [];
+  const controller = createTabController({
+    connections: new Map(), safeBridgeServerUrl: value => value,
+    rememberLaunchedTab: async id => remembered.push(id),
+    readLaunchedTab() {}, forgetLaunchedTab() {}, isStableLaunchToken() {},
+  });
+  let windowId = 5;
+  let refusal = 'No window with id: 5.';
+  globalThis.chrome = {
+    runtime: {},
+    tabs: {
+      async get(id) { return { id, windowId }; },
+      create(options, callback) {
+        created.push(options.windowId);
+        if (!refusal) return callback({ id: 8, windowId });
+        windowId++;
+        chrome.runtime.lastError = { message: refusal };
+        refusal = '';
+        callback();
+        delete chrome.runtime.lastError;
+      },
+      update(id, options, callback) { navigated.push(id); callback({ id, ...options }); },
+    },
+    windows: {
+      async update(id) {
+        focused.push(id);
+        if (id === 6) {
+          windowId = 7;
+          throw new Error('No window with id: 6.');
+        }
+      },
+    },
+  };
+  assert.equal((await controller.openBridgeTab(port)).tabId, 8);
+  assert.deepEqual(created, [5, 6]);
+  assert.deepEqual(remembered, [8]);
+  assert.deepEqual(focused, [6, 7]);
+  assert.deepEqual(navigated, [8]);
+
+  refusal = 'Connection lost';
+  await assert.rejects(controller.openBridgeTab(port), /Connection lost/);
+  refusal = 'No window with id: 1.';
+  await assert.rejects(controller.openBridgeTab(port), /No window/);
+  chrome.tabs.get = async () => { throw new Error('No tab with id: 7.'); };
+  await assert.rejects(controller.openBridgeTab(port), /No tab/);
+  assert.deepEqual(created, [5, 6, 7, 8]);
+  assert.deepEqual(navigated, [8]);
 });
 
 function tabHarness(clients = []) {

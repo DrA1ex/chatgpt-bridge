@@ -1,14 +1,54 @@
-function createTab(options = {}) {
+async function tabWindowId(tabId) {
+  if (!Number.isInteger(tabId) || tabId < 0) throw new Error('A browser tab is required to locate its window');
+  // Port.sender.tab is a snapshot from connection time. Dragging a tab keeps the port alive.
+  const tab = await chrome.tabs.get(tabId);
+  if (tab?.id !== tabId || !Number.isInteger(tab.windowId) || tab.windowId < 0) {
+    throw new Error('Could not verify the current browser window for this tab');
+  }
+  return tab.windowId;
+}
+
+function missingWindow(message, windowId) {
+  return message === `No window with id: ${windowId}.` || message === `No window with id: ${windowId}`;
+}
+
+function createTab(options) {
   return new Promise((resolve, reject) => {
     try {
       chrome.tabs.create(options, (tab) => {
-        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else resolve(tab || null);
+        const error = chrome.runtime.lastError;
+        if (!error) return resolve(tab || null);
+        const refusedWindow = !tab && missingWindow(error.message, options.windowId);
+        reject(Object.assign(new Error(error.message), { refusedWindow }));
       });
     } catch (error) {
       reject(error);
     }
   });
+}
+
+async function createInOpenerWindow(openerTabId, active) {
+  const windowId = await tabWindowId(openerTabId);
+  try {
+    return await createTab({ url: 'about:blank', active, windowId });
+  } catch (error) {
+    // Only an explicit Chrome refusal with no created tab proves this write did not start.
+    if (!error.refusedWindow) throw error;
+    const current = await tabWindowId(openerTabId);
+    if (current === windowId) throw error;
+    return createTab({ url: 'about:blank', active, windowId: current });
+  }
+}
+
+async function focusCreatedTab(tab) {
+  try {
+    await chrome.windows.update(tab.windowId, { focused: true });
+  } catch (error) {
+    if (!missingWindow(error.message, tab.windowId)) throw error;
+    const current = await tabWindowId(tab.id);
+    if (current === tab.windowId) throw error;
+    await chrome.windows.update(current, { focused: true });
+  }
 }
 
 function updateTab(tabId, options = {}) {
@@ -66,23 +106,21 @@ export function createTabController({
     const connectionServerUrl = connections.get(port)?.serverUrl || '';
     const bridgeServerUrl = safeBridgeServerUrl(options.bridgeServerUrl || connectionServerUrl);
     const active = options.active !== false;
-    const windowId = port?.sender?.tab?.windowId;
-    const tab = await createTab({ url: 'about:blank', active, ...(Number.isInteger(windowId) && windowId >= 0 ? { windowId } : {}) });
+    const openerTabId = port?.sender?.tab?.id;
+    const tab = await createInOpenerWindow(openerTabId, active);
     if (!Number.isInteger(tab?.id)) throw new Error('Chrome did not return a tab id for the new ChatGPT tab');
     try {
       // Persist ownership before navigation so a fast content connection cannot
       // announce without its one-time launch identity.
       await rememberLaunchedTab(tab.id, { launchToken, requestedUrl, createdAt: Date.now(), serverUrl: bridgeServerUrl });
-      if (active && Number.isInteger(tab.windowId)) {
-        await chrome.windows.update(tab.windowId, { focused: true });
-      }
+      if (active && Number.isInteger(tab.windowId)) await focusCreatedTab(tab);
       await updateTab(tab.id, { url: requestedUrl, active });
     } catch (error) {
       await forgetLaunchedTab(tab.id);
       await removeTab(tab.id).catch(() => {});
       throw error;
     }
-    return { tabId: tab.id, launchToken, requestedUrl, bridgeServerUrl, active, openerTabId: port?.sender?.tab?.id ?? null };
+    return { tabId: tab.id, launchToken, requestedUrl, bridgeServerUrl, active, openerTabId };
   }
 
   async function closeOwnBridgeTab(port, options = {}) {
