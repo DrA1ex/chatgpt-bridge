@@ -3,12 +3,17 @@ import { isConcreteChatSessionId } from '../browserLaunch.js';
 
 const resumableStatuses = new Set(['failed', 'interrupted', 'stopped']);
 
+function suspendedAt(loop) {
+  return loop.phase === 'paused' && loop.pausedAt > 0 && loop.pausedAt <= loop.finishedAt
+    ? loop.pausedAt : loop.finishedAt;
+}
+
 export function savedContinuation(loop) {
   if (!resumableStatuses.has(loop?.status) || !loop.policy || !loop.params?.message || !loop.finishedAt) return null;
   const completed = loop.history?.findLast(step => step.turnStatus === 'completed');
   const iteration = Math.max(1, loop.iteration, (completed?.iteration || 0) + 1);
   if ((loop.maxIterations > 0 && iteration > loop.maxIterations)
-    || (loop.deadlineAt && loop.deadlineAt <= loop.finishedAt)) return null;
+    || (loop.deadlineAt && loop.deadlineAt <= suspendedAt(loop))) return null;
   return { completed, iteration };
 }
 
@@ -18,11 +23,23 @@ export function requireSavedContinuation(loop, finishedAt) {
   return plan;
 }
 
-export function canContinueAfterRollover(loop) {
+export function sameChatContinuation(loop) {
+  if (!['failed', 'interrupted'].includes(loop.status) || loop.pendingTurnId
+    || !isConcreteChatSessionId(loop.sessionId) || !loop.turnId) return null;
+  const completed = savedContinuation(loop)?.completed;
+  if (completed?.turnId !== loop.turnId) return null;
   const pending = loop.pendingRollover;
-  return pending && !pending.target && ['failed', 'interrupted'].includes(loop.status)
-    && pending.fromThreadId === loop.currentThreadId && pending.fromSessionId === loop.sessionId
-    && isConcreteChatSessionId(loop.sessionId) && loop.turnId && savedContinuation(loop)?.completed?.turnId === loop.turnId;
+  if (pending) {
+    if (pending.target || pending.fromThreadId !== loop.currentThreadId || pending.fromSessionId !== loop.sessionId) return null;
+    return { canContinueHere: true };
+  }
+  // A decision can outlive the turn that produced it. Only a saved gap
+  // between turns proves that the next prompt was not already in flight.
+  if (loop.status !== 'interrupted' || !['paused', 'waiting'].includes(loop.phase)
+    || completed !== loop.history.at(-1) || completed.iteration !== loop.iteration
+    || completed.threadId !== loop.currentThreadId || completed.sessionId !== loop.sessionId
+    || !['continue', 'checkpoint'].includes(completed.action)) return null;
+  return { canContinueHere: true, reason: 'Bridge restarted between turns. The last response was saved.' };
 }
 
 export function turnsSinceChatLimitReset(loop) {
@@ -44,7 +61,7 @@ export function resumeSavedLoop(loop, thread, sourceClientId, continueRequest) {
   const continuedAt = Date.now();
   return { ...loop, currentThreadId: threadId, sessionId, sourceClientId, chats, continuedAt, continueRequest,
     params: { ...loop.params, autoOpenTab: false }, status: 'running', phase: 'preparing', finishedAt: 0,
-    deadlineAt: loop.deadlineAt ? loop.deadlineAt + (continuedAt - loop.finishedAt) : 0,
+    deadlineAt: loop.deadlineAt ? loop.deadlineAt + (continuedAt - suspendedAt(loop)) : 0,
     reason: '', decision: null, recovery: null, pendingRollover: null, turnId: '', pendingTurnId: '', nextIterationAt: 0, attempt: null,
     pauseRequested: false, pausedAt: 0, checking: false,
   };

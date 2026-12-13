@@ -892,6 +892,14 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
     /Replacement tab open ended before dispatch$/);
 });
 
+test('the interrupted banner does not present the previous turn decision as an available action', () => {
+  const loop = { status: 'interrupted', iteration: 42, maxIterations: 0, decision: { rule: 'Continue', action: 'continue' } };
+  for (const reason of ['Bridge restarted between turns. The last response was saved.',
+    'Bridge restarted. A pending browser action may require inspection.']) {
+    assert.equal(loopSummary({ ...loop, reason }), `Interrupted · Turn 42 (unlimited) · ${reason}`);
+  }
+});
+
 test('the Loop banner distinguishes completed turns here from the global iteration', () => {
   const chat = { threadId: 'new', completedTurns: 1 };
   const loop = { currentThreadId: 'new', iteration: 42, maxIterations: 0, policy: { rollover: { maxTurnsPerChat: 20 } },

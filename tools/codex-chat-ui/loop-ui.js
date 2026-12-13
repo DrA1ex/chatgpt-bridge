@@ -69,8 +69,9 @@ export function loopSummary(loop) {
   else if (Number.isInteger(pending?.createdBrowserTabId)) rollover = 'Replacement tab created, connection unconfirmed';
   else if (pending) rollover = 'Replacement tab creation unconfirmed';
   const turnText = loop.maxIterations > 0 ? `Turn ${loop.iteration} of ${loop.maxIterations}` : `Turn ${loop.iteration} (unlimited)`;
-  const needsTab = loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED';
-  return [detail, turnText, needsTab ? '' : loop.decision?.rule,
+  const decision = loop.status === 'interrupted' ? null : loop.decision;
+  const needsTab = decision?.errorCode === 'CLIENT_SELECTION_REQUIRED';
+  return [detail, turnText, needsTab ? '' : decision?.rule,
     needsTab ? 'Choose a ChatGPT tab to continue this Loop.' : loop.reason, rollover, pending?.openError]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }
@@ -791,13 +792,13 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         } else if (loop.status === 'failed' && loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED' && retryLoop) {
           actionsRow.append(button('Continue Loop', () => { dialog.close(); void retryLoop(loop); }));
         } else if (lastChat && navigate) {
-          const btn = button('Resume in last chat', async () => {
+          const btn = button('Start new Loop in last chat', async () => {
             try {
               dialog.close();
               await navigate(lastChat);
               arm({ threadId: getContext().threadId, scenarioId: '', rules: loop.policy });
               setPrompt?.('Continue the original task using the plan and results already recorded in this conversation.');
-              notify?.('Ready to resume in the last chat — review the prompt and press Send.');
+              notify?.('Review the prompt and press Start Loop to begin a new run in the last chat.');
             } catch (error) { notify?.(error.message, true); }
           });
           btn.classList.add('loop-btn-accent');
@@ -820,7 +821,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       metrics.append(statTile(loop.errors || 0, 'errors'), statTile(loop.noProgress || 0, 'no-progress'), statTile(loop.rollovers || 0, 'rollovers'));
       if (loop.deadlineAt && loop.status === 'running' && !paused) metrics.append(statTile(new Date(loop.deadlineAt).toLocaleTimeString(), 'deadline', 'warn'));
       body.append(metrics);
-      if (loop.decision) body.append(element('p', decisionDescription(loop.decision)));
+      if (loop.decision && loop.status !== 'interrupted') body.append(element('p', decisionDescription(loop.decision)));
       if (loop.pendingRollover?.rateLimit?.recommendation) body.append(element('p', loop.pendingRollover.rateLimit.recommendation));
 
       const chats = loop.chats || [];

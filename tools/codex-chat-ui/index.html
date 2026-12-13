@@ -2644,9 +2644,9 @@ import katex from './vendor/katex.mjs';
     }
     const loopKey = currentLoop ? `${currentLoop.id}:${currentLoop.status}:${currentLoop.iteration}` : '';
     if (currentLoop && (currentLoop.status === 'running' || dismissedLoopKey !== loopKey)) {
-      const toneMap = { running: 'running', completed: 'completed', failed: 'failed', blocked: 'warn', limit: 'warn', stopped: 'neutral' };
-      const pillToneMap = { running: 'warn running-dot', completed: 'good', failed: 'bad', blocked: 'warn', limit: 'warn', stopped: '' };
-      const labelMap = { running: 'Running', completed: 'Completed', failed: 'Failed', blocked: 'Blocked', limit: 'Limit reached', stopped: 'Stopped' };
+      const toneMap = { running: 'running', completed: 'completed', failed: 'failed', blocked: 'warn', limit: 'warn', interrupted: 'warn', stopped: 'neutral' };
+      const pillToneMap = { running: 'warn running-dot', completed: 'good', failed: 'bad', blocked: 'warn', limit: 'warn', interrupted: 'warn', stopped: '' };
+      const labelMap = { running: 'Running', completed: 'Completed', failed: 'Failed', blocked: 'Blocked', limit: 'Limit reached', interrupted: 'Interrupted', stopped: 'Stopped' };
       const paused = currentLoop.status === 'running' && currentLoop.phase === 'paused';
       const recovering = currentLoop.status === 'running' && currentLoop.phase === 'recovering';
       const canRecover = currentLoop.canRecover === true;
@@ -3733,7 +3733,7 @@ import katex from './vendor/katex.mjs';
       void loadBrowserClients({ quiet: true });
       renderHistoryRateLimit();
       if (loopIsRunning()) void loadLoopStatus(currentThreadId, { followTurn: true });
-      if (importedHistoryActive || (currentLoop?.canContinueHere && currentLoop.currentThreadId === currentThreadId)) {
+      if (importedHistoryActive || (currentLoop?.canContinueHere && currentLoop.pendingRollover && currentLoop.currentThreadId === currentThreadId)) {
         void refreshChatHistory({ background: true });
       }
     }, 2500);
@@ -4401,7 +4401,7 @@ import katex from './vendor/katex.mjs';
       if (!background) toast(historyRateLimitMessage(limited), true);
       return;
     }
-    const rollover = currentLoop?.canContinueHere && currentLoop.currentThreadId === threadId ? currentLoop.finishedAt : 0;
+    const rollover = currentLoop?.canContinueHere && currentLoop.pendingRollover && currentLoop.currentThreadId === threadId ? currentLoop.finishedAt : 0;
     const last = lastHistoryRefresh?.threadId === threadId ? lastHistoryRefresh : null;
     const checkFiles = Boolean(rollover && last?.rollover !== rollover);
     if (background && (document.visibilityState !== 'visible' || (!checkFiles && last && Date.now() - last.at < 60_000))) return;

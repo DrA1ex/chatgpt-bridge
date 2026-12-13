@@ -130,6 +130,59 @@ test('pause waits for the current turn, retains it, and resumes the same Loop', 
   await controller.stop('thread');
 });
 
+test('a restart between turns offers a reviewed continuation in the same chat, including previously interrupted runs', async () => {
+  const manager = new Manager();
+  let saved;
+  const store = { loadRuns: async () => saved ? [structuredClone(saved)] : [], saveRun: async run => { saved = run; } };
+  const bridge = { health: () => ({ clients: [{ id: 'tab', ready: true, session: { id: 'original' } }] }) };
+  const start = () => new PromptLoopController({ turnManager: manager, bridge, store });
+  const first = start();
+  const { loop } = await first.start({ threadId: 'thread', message: 'Keep working', sourceClientId: 'tab', rules: { maxMinutes: 1 } });
+  await first.setPaused({ threadId: 'thread', loopId: loop.id }, true);
+  manager.finish('completed', 'Saved answer');
+  await until(() => saved.phase === 'paused');
+  // The downtime is longer than the original time limit.
+  saved.pausedAt = Date.now() - 120_000;
+  saved.deadlineAt = saved.pausedAt + 30_000;
+  const restarted = start();
+  await restarted.ready;
+  assert.equal(saved.status, 'interrupted');
+  assert.equal(restarted.get('thread').canContinueHere, true);
+  const restored = start();
+  await restored.ready;
+  const status = restored.get('thread');
+  assert.equal(status.canContinueHere, true);
+  assert.match(status.reason, /last response was saved/i);
+  const address = { threadId: 'thread', loopId: loop.id, finishedAt: status.finishedAt };
+  const draft = await restored.previewContinuation(address);
+  assert.equal(manager.sent.length, 1);
+  assert.equal(draft.sessionId, 'original');
+  const before = Date.now();
+  const resumed = await restored.continueSaved({ ...address, ...draft, sourceClientId: 'tab', idempotencyKey: 'reviewed' });
+  assert.equal(resumed.loop.id, loop.id);
+  assert.equal(resumed.loop.iteration, 2);
+  assert.equal(resumed.loop.chats.length, 1);
+  assert.equal(resumed.loop.completedTurns, 1);
+  assert.ok(resumed.loop.deadlineAt >= before + 30_000);
+  assert.equal(manager.sent.length, 2);
+  assert.deepEqual(manager.sent[1].options.loopBinding, { sourceClientId: 'tab', sessionId: 'original' });
+  await restored.stop('thread');
+});
+
+test('an interrupted Loop needs an exact completed step and no pending write for the same-chat shortcut', async () => {
+  const step = { iteration: 42, turnId: 'saved', threadId: 'thread', sessionId: 'chat', turnStatus: 'completed', action: 'continue' };
+  const run = { id: 'loop', currentThreadId: 'thread', sessionId: 'chat', iteration: 42, turnId: 'saved',
+    status: 'interrupted', phase: 'waiting', finishedAt: 123, params: { message: 'Task' }, policy: { rollover: {} },
+    history: [step], decision: { action: 'continue', rule: 'Continue' }, chats: [{ threadId: 'thread', sessionId: 'chat' }] };
+  for (const change of [{}, { phase: 'turn' }, { phase: 'submitting' }, { pendingTurnId: 'next' }, { turnId: 'next' },
+    { sessionId: 'other' }, { maxIterations: 42 }, { deadlineAt: 120 }, { history: [{ ...step, threadId: 'other' }] },
+    { history: [step, { ...step, turnStatus: 'failed' }] }]) {
+    const controller = new PromptLoopController({ store: { loadRuns: async () => [{ ...run, ...change }] } });
+    await controller.ready;
+    assert.equal(Boolean(controller.get('thread').canContinueHere), !Object.keys(change).length, JSON.stringify(change));
+  }
+});
+
 test('pausing between turns holds the next send and stopping the paused Loop cancels no turn', async () => {
   const manager = new Manager();
   const controller = new PromptLoopController({ turnManager: manager, continuationDelayMs: 40 });

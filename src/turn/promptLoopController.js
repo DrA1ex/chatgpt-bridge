@@ -7,7 +7,7 @@ import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
 import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
 import {
-  canContinueAfterRollover, continuationClient, continuationDestination, continuationDraft,
+  sameChatContinuation, continuationClient, continuationDestination, continuationDraft,
   listSavedContinuations, requireSavedContinuation, resumeSavedLoop, turnsSinceChatLimitReset,
 } from './loopContinuation.js';
 
@@ -33,7 +33,7 @@ function publicLoop(loop) {
   const { params, startKey, continueRequest, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
   if (params?.message) status.prompt = params.message;
   if (['failed', 'interrupted'].includes(loop.status) && isLoopConversationFailure(loop.decision)) status.canRecover = true;
-  if (canContinueAfterRollover(loop)) status.canContinueHere = true;
+  Object.assign(status, sameChatContinuation(loop));
   if (pendingRollover) {
     const { task, launchToken, ...target } = pendingRollover;
     status.pendingRollover = target;
