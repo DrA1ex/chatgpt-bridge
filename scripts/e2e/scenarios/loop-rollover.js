@@ -149,7 +149,7 @@ async function runCase(context, rpc, note, { saturation = false, sessionId, open
     return { originalSessionId, evidence };
   } finally {
     if (!state && startRequested) state = (await rpc.call('loop/get', { threadId: thread.id })).loop;
-    if (state?.status === 'running') state = (await rpc.call('loop/stop', { threadId: thread.id })).loop;
+    if (state?.status === 'running') state = (await rpc.call('loop/stop', { threadId: state.currentThreadId })).loop;
     if (state?.chats?.[0]?.sessionId) context.onSourceBound?.(state.chats[0].sessionId);
     await cleanRollover(context, state, 1);
   }

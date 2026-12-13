@@ -33,6 +33,7 @@ import { LOOP_PRESETS, describeLoopPolicy, detectLoopPreset, isRolloverActive, v
 import {
   checkpointSummary,
   loopOwnsThread,
+  loopTurnLabel,
   loopSummary,
 } from '../tools/codex-chat-ui/loop-ui.js';
 import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
@@ -821,9 +822,9 @@ test('CSV previews handle quoted fields and cap the amount displayed', async () 
 
 test('Loop status labels preserve separate task outcomes and ownership across chats', () => {
   const loop = { threadId: 'original', currentThreadId: 'new', chats: [{ threadId: 'intermediate' }], iteration: 2, maxIterations: 8 };
-  assert.equal(loopOwnsThread(loop, 'original'), true);
+  assert.equal(loopOwnsThread(loop, 'original'), false);
   assert.equal(loopOwnsThread(loop, 'new'), true);
-  assert.equal(loopOwnsThread(loop, 'intermediate'), true);
+  assert.equal(loopOwnsThread(loop, 'intermediate'), false);
   assert.equal(loopOwnsThread(loop, 'unrelated'), false);
   assert.match(loopSummary({ ...loop, status: 'completed' }), /^Task completed · Turn 2 of 8/);
   assert.match(loopSummary({ ...loop, status: 'blocked', decision: { rule: 'Missing file' } }), /^Unable to continue .*Missing file/);
@@ -839,6 +840,15 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
     /The prompt was not sent\. · Replacement tab admitted$/);
   assert.match(loopSummary({ ...loop, status: 'blocked', pendingRollover: { openDelivery: 'proved_not_started' } }),
     /Replacement tab open ended before dispatch$/);
+});
+
+test('the Loop banner distinguishes completed turns here from the global iteration', () => {
+  const chat = { threadId: 'new', completedTurns: 1 };
+  const loop = { currentThreadId: 'new', iteration: 42, maxIterations: 0, policy: { rollover: { maxTurnsPerChat: 20 } },
+    chats: [{ threadId: 'original', completedTurns: 20 }, { threadId: 'previous', completedTurns: 21 }, chat] };
+  assert.equal(loopTurnLabel(loop), 'This chat 1 / 20 completed · Loop turn 42 / ∞');
+  Object.assign(chat, { completedTurns: 21, turnsAtReset: 20 });
+  assert.equal(loopTurnLabel(loop), 'Since continuation 1 / 20 completed · Loop turn 42 / ∞');
 });
 
 test('checkpoint feedback exposes absence, ambiguity, integrity and the selected filename', () => {

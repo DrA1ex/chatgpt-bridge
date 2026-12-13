@@ -43,8 +43,18 @@ const SIGNAL_TEMPLATES = {
 };
 
 export function loopOwnsThread(loop, threadId) {
-  return Boolean(threadId && loop && (loop.threadId === threadId || loop.currentThreadId === threadId
-    || loop.chats?.some(chat => chat.threadId === threadId)));
+  return Boolean(threadId && (loop?.currentThreadId || loop?.threadId) === threadId);
+}
+
+export function loopTurnLabel(loop) {
+  const total = `Loop turn ${loop.iteration} / ${loop.maxIterations || '∞'}`;
+  const chat = loop.chats?.at(-1);
+  if (!chat || chat.threadId !== loop.currentThreadId) return total;
+  const limit = loop.policy?.rollover?.maxTurnsPerChat;
+  if (!limit && loop.chats.length === 1) return total;
+  const count = chat.completedTurns - (chat.turnsAtReset || 0);
+  const scope = chat.turnsAtReset ? 'Since continuation' : 'This chat';
+  return `${scope} ${count}${limit ? ' / ' + limit : ''} completed · ${total}`;
 }
 
 export function loopSummary(loop) {
@@ -716,7 +726,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
 
   function renderHistory(loops) {
     const badge = $('loopHistoryBadge');
-    const running = loops.some(loop => loop.status === 'running');
+    const threadId = getContext().threadId;
+    const running = loops.some(loop => loop.status === 'running' && loopOwnsThread(loop, threadId));
     badge.hidden = loops.length === 0;
     badge.textContent = running ? 'Live' : String(loops.length);
     badge.className = running ? 'loop-pill warn' : 'loop-pill';
@@ -762,7 +773,10 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       const topbar = element('div', '', 'loop-run-topbar');
       if (loop.startedAt) topbar.append(element('span', `Started ${new Date(loop.startedAt).toLocaleString()}`, 'loop-run-time'));
       const actionsRow = element('div', '', 'loop-row-actions');
-      if (loop.status === 'running') {
+      if (!loopOwnsThread(loop, threadId)) {
+        const chat = loop.chats?.at(-1);
+        if (chat && navigate) actionsRow.append(button('Open current chat', () => { dialog.close(); navigate(chat); }));
+      } else if (loop.status === 'running') {
         if (typeof loop.pauseRequested === 'boolean') actionsRow.append(button(loopPauseAction(loop), togglePause));
         const stopBtn = button('Stop Loop', stop);
         stopBtn.title = loop.phase === 'recovering' ? 'Stop following the ChatGPT reply and end the Loop' : 'End the Loop and interrupt its active turn';
@@ -816,7 +830,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
           const item = element('li', '', 'loop-run-row');
           const main = element('div', '', 'loop-run-row-main');
           main.append(element('span', chatIndex === 0 ? 'Original chat' : `Continued chat ${chatIndex}`, 'loop-run-row-title'));
-          if (chat.threadId === loop.currentThreadId) main.append(element('span', 'Current', 'loop-pill active'));
+          if (chat === chats.at(-1)) main.append(element('span', 'Current', 'loop-pill active'));
+          main.append(element('span', `${chat.completedTurns} completed`, 'loop-pill'));
           const meta = element('div', '', 'loop-run-row-meta');
           const openBtn = element('button', 'Open chat', 'loop-run-link');
           openBtn.type = 'button';
@@ -865,16 +880,17 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   }
 
   function updateRun(loop) {
-    current = loop;
+    current = loopOwnsThread(loop, getContext().threadId) ? loop : null;
     if (!dialog.open) return;
-    const isRunning = loop?.status === 'running';
+    if (loop) history = [loop, ...history.filter(record => record.id !== loop.id)];
+    const isRunning = current?.status === 'running';
     $('loopConfigTab').disabled = isRunning;
     $('loopConfigTab').hidden = activeView === 'config' || isRunning;
     if (activeView === 'edit' && !isRunning) {
       renderView('history');
       setMessage('loopHistoryStatus', 'This Loop has ended.');
     } else if (activeView !== 'edit' && (isRunning || activeView === 'history')) renderView('history');
-    renderHistory(loop ? [loop, ...history.filter(record => record.id !== loop.id)] : history);
+    renderHistory(history);
   }
 
   // Tab switching + arrow-key navigation

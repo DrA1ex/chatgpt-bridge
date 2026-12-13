@@ -25,6 +25,31 @@ export function canContinueAfterRollover(loop) {
     && isConcreteChatSessionId(loop.sessionId) && loop.turnId && savedContinuation(loop)?.completed?.turnId === loop.turnId;
 }
 
+export function turnsSinceChatLimitReset(loop) {
+  const chat = loop.chats.at(-1);
+  return chat.completedTurns - (chat.turnsAtReset || 0);
+}
+
+export function resumeSavedLoop(loop, thread, sourceClientId, continueRequest) {
+  const { id: threadId, sessionId } = thread;
+  const chats = [...loop.chats];
+  const last = chats.at(-1);
+  const limit = loop.policy.rollover.maxTurnsPerChat;
+  if (last?.threadId !== threadId || last.sessionId !== sessionId) {
+    chats.push({ threadId, sessionId, completedTurns: 0 });
+  } else if (limit && turnsSinceChatLimitReset(loop) >= limit) {
+    // An explicit choice to stay grants another interval. Recovery still needs the full chat count.
+    chats[chats.length - 1] = { ...last, turnsAtReset: last.completedTurns };
+  }
+  const continuedAt = Date.now();
+  return { ...loop, currentThreadId: threadId, sessionId, sourceClientId, chats, continuedAt, continueRequest,
+    params: { ...loop.params, autoOpenTab: false }, status: 'running', phase: 'preparing', finishedAt: 0,
+    deadlineAt: loop.deadlineAt ? loop.deadlineAt + (continuedAt - loop.finishedAt) : 0,
+    reason: '', decision: null, recovery: null, pendingRollover: null, turnId: '', pendingTurnId: '', nextIterationAt: 0, attempt: null,
+    pauseRequested: false, pausedAt: 0, checking: false,
+  };
+}
+
 export async function continuationDestination(turnManager, threadId, sessionId) {
   const thread = threadId && await turnManager?.getThread(threadId);
   if (!thread || thread.archived || !isConcreteChatSessionId(thread.sessionId) || (sessionId && sessionId !== thread.sessionId)) {

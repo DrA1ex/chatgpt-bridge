@@ -6,7 +6,10 @@ import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
 import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
-import { canContinueAfterRollover, continuationClient, continuationDestination, continuationDraft, listSavedContinuations, requireSavedContinuation } from './loopContinuation.js';
+import {
+  canContinueAfterRollover, continuationClient, continuationDestination, continuationDraft,
+  listSavedContinuations, requireSavedContinuation, resumeSavedLoop, turnsSinceChatLimitReset,
+} from './loopContinuation.js';
 
 export { hasCompletionMarker, loopPrompt } from './promptLoopRules.js';
 
@@ -84,9 +87,14 @@ export class PromptLoopController {
       || loop.chats.some(chat => chat.threadId === threadId)).reverse();
   }
 
+  #runningIn(threadId) {
+    return [...this.#loops.values()].find(loop => loop.currentThreadId === threadId && loop.status === 'running');
+  }
+
+  isRunningIn(threadId) { return Boolean(this.#runningIn(threadId)); }
+
   get(threadId) {
-    const loops = this.#forThread(threadId);
-    return publicLoop(loops.find(loop => loop.status === 'running') || loops[0]);
+    return publicLoop(this.#runningIn(threadId) || this.#forThread(threadId)[0]);
   }
 
   list(threadId) { return this.#forThread(threadId).slice(0, 30).map(publicLoop); }
@@ -111,10 +119,10 @@ export class PromptLoopController {
 
   async update({ threadId, loopId, expectedRevision, limits, instruction }) {
     await this.ready;
-    const loop = this.#forThread(threadId).find(item => item.id === loopId && item.status === 'running');
-    if (!loop) throw new Error('This Loop is no longer running');
+    const loop = this.#runningIn(threadId);
+    if (!loop || loop.id !== loopId) throw new Error('This Loop is no longer running in this chat');
     return loop.transitions.runExclusive(async () => {
-      if (loop.status !== 'running') throw new Error('This Loop is no longer running');
+      if (this.#runningIn(threadId) !== loop) throw new Error('This Loop is no longer running in this chat');
       if (expectedRevision !== loop.settingsRevision) throw new Error('Loop settings changed. Reopen Edit run to load the latest settings.');
       const { policy, changes, instruction: nextInstruction } = editLoopSettings(loop.policy, limits, instruction);
       if (nextInstruction?.text !== loop.instruction?.text || nextInstruction?.scope !== loop.instruction?.scope) {
@@ -139,10 +147,10 @@ export class PromptLoopController {
 
   async setPaused({ threadId, loopId }, pauseRequested) {
     await this.ready;
-    const loop = this.#forThread(threadId).find(item => item.id === loopId && item.status === 'running');
-    if (!loop) throw new Error('This Loop is no longer running');
+    const loop = this.#runningIn(threadId);
+    if (!loop || loop.id !== loopId) throw new Error('This Loop is no longer running in this chat');
     return loop.transitions.runExclusive(async () => {
-      if (loop.status !== 'running') throw new Error('This Loop is no longer running');
+      if (this.#runningIn(threadId) !== loop) throw new Error('This Loop is no longer running in this chat');
       if (loop.pauseRequested !== pauseRequested) {
         const patch = { pauseRequested };
         if (pauseRequested && loop.nextIterationAt) {
@@ -241,16 +249,9 @@ export class PromptLoopController {
       }
       const clientId = continuationClient(this.bridge, sessionId, sourceClientId);
       const extraFiles = this.files ? await this.files.capture(attachments) : [];
-      const lastChat = loop.chats.at(-1);
-      const chats = lastChat?.threadId === threadId && lastChat.sessionId === sessionId ? loop.chats
-        : [...loop.chats, { threadId, sessionId, completedTurns: 0 }];
-      const resumed = { ...loop, currentThreadId: thread.id, sessionId, sourceClientId: clientId, chats, continuedAt: Date.now(),
-        params: { ...loop.params, autoOpenTab: false }, status: 'running', phase: 'preparing', finishedAt: 0,
-        deadlineAt: loop.deadlineAt ? loop.deadlineAt + (Date.now() - loop.finishedAt) : 0,
-        reason: '', decision: null, recovery: null, pendingRollover: null, turnId: '', pendingTurnId: '', nextIterationAt: 0, attempt: null,
-        pauseRequested: false, pausedAt: 0, checking: false, abort: new AbortController(), transitions: new AsyncMutex(),
-        continueRequest: { key: idempotencyKey, fingerprint },
-      };
+      const resumed = resumeSavedLoop(loop, thread, clientId, { key: idempotencyKey, fingerprint });
+      resumed.abort = new AbortController();
+      resumed.transitions = new AsyncMutex();
       return this.#begin(resumed, { task, attachments: this.files ? extraFiles.map(file => file.id) : attachments, extraFiles, project: null },
         { iteration: plan.iteration, attemptKey: idempotencyKey });
     });
@@ -534,7 +535,7 @@ export class PromptLoopController {
       const previous = loop.decision;
       const last = loop.history.at(-1);
       const decision = evaluateLoopAdmission({
-        ...loop, completedTurnsInChat: loop.chats.at(-1).completedTurns, turnStatus: last.turnStatus, errorCode: last.errorCode,
+        ...loop, completedTurnsInChat: turnsSinceChatLimitReset(loop), turnStatus: last.turnStatus, errorCode: last.errorCode,
       }, Object.hasOwn(previous, 'beforeChatLimit') ? previous.beforeChatLimit : previous);
       if (decision.action !== previous.action || decision.reason !== previous.reason) {
         loop.decision = decision;
@@ -574,7 +575,7 @@ export class PromptLoopController {
       loop.errors++;
     }
     if (loop.status !== 'running') return;
-    let decision = evaluateLoopTurn({ ...loop, turn, answer, completedTurnsInChat: loop.chats.at(-1).completedTurns });
+    let decision = evaluateLoopTurn({ ...loop, turn, answer, completedTurnsInChat: turnsSinceChatLimitReset(loop) });
     const limit = turn.status === 'failed' && turn.error?.code === CONVERSATION_LIMIT;
     const hasCompletedBinding = turn.status === 'completed' && (loop.attempt.rollover || !loop.sessionId
       || (turn.output?.response?.session?.id || turn.output?.sessionId));
@@ -792,8 +793,8 @@ export class PromptLoopController {
 
   async stop(threadId) {
     await this.ready;
-    const loop = this.#forThread(threadId).find(item => item.status === 'running');
+    const loop = this.#runningIn(threadId);
     if (loop) await this.#finish(loop, 'stopped', 'Stopped by user', { cancel: true });
-    return { loop: publicLoop(loop) || this.get(threadId) };
+    return { loop: publicLoop(loop) };
   }
 }

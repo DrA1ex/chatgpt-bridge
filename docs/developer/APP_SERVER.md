@@ -164,7 +164,7 @@ the selected idle tab.
 ### Prompt loops
 
 - `loop/start` accepts the ordinary turn parameters plus optional `scenarioId`, `rules` and `idempotencyKey`. It returns `{ loop, turn }`. An existing `threadId` keeps the selected conversation. The legacy `maxIterations` argument defaults to 50. For calls without rules or a scenario, Bridge retains the final-line completion marker, one-error stop, and disabled no-progress and run-time bounds.
-- `loop/get`, `loop/stop` and `loop/history` take `{ threadId }`. Get and stop return `{ loop }`. History returns `{ loops }` newest first. An active run is addressable from every linked thread. `loop/updated` contains the same run status, current and previous thread/session links, recent decisions, counters and checkpoint state. A pending rollover exposes `createdBrowserTabId` once Bridge records the Chrome receipt. The `target` appears once the content runtime is admitted.
+- `loop/get`, `loop/stop` and `loop/history` take `{ threadId }`. Get and stop return `{ loop }`. History returns `{ loops }` newest first. Earlier threads retain read access to a linked run. Only its `currentThreadId` owns the running Loop, blocks ordinary submissions and accepts pause, resume, update or stop. Stop returns a null Loop when the thread has no active run. `loop/updated` contains the same run status, current and previous thread/session links, recent decisions, counters and checkpoint state. A pending rollover exposes `createdBrowserTabId` once Bridge records the Chrome receipt. The `target` appears once the content runtime is admitted.
 - `loop/update` takes `{ threadId, loopId, expectedRevision, limits?, instruction? }` for an active Loop. Use the run's current `settingsRevision`. The optional limits are `maxIterations`, `maxTurnsPerChat`, `maxRollovers`, and `unlimitedRollovers`. Set `instruction` to `{ text, scope }` with scope `next` or `remaining`, to `null` to clear it, or omit it to retain the current instruction. The response is `{ loop, effectiveFrom, changed }`. Edits apply before the next unplanned turn and preserve the original message for delivery retries.
 - `loop/pause` and `loop/resume` take `{ threadId, loopId }` and return `{ loop }`. Pause lets the active turn finish, then sets `phase` to `paused` with `status: "running"`. The Loop deadline budget is suspended in that phase. Resume withdraws a pending pause or releases the next step of a paused run.
 - `loop/scenarios/list`, `loop/scenarios/save` and `loop/scenarios/delete` manage Bridge-local scenario records. Save accepts `{ id?, name, rules, attachments? }` and returns `{ scenario }`. Explicit `attachments: []` clears saved attachments. Omission retains a scenario's prior attachment selection. A run uses a snapshot of its scenario so edits affect later runs.
@@ -181,6 +181,9 @@ When a saved Loop reports `canContinueHere` after a failed rollover, use
 `loop/continuation/preview` with its `currentThreadId` as `threadId`, `loopId`
 and `finishedAt`. Verify the returned session before submitting a reviewed
 draft through `loop/continue`. Preview does not create a tab or send a prompt.
+If the chosen chat has reached its per-chat limit, explicit continuation
+starts another interval for that limit. The chat's `completedTurns` and the
+Loop's global iteration remain cumulative. Pause and resume preserve the interval.
 
 `thread/history/refresh` takes `{ threadId, sourceClientId?, background?, checkFiles?, includeItems? }`.
 It refreshes an attached conversation without changing local execution records.

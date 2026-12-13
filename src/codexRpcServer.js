@@ -172,7 +172,7 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/existing/list': return this.existingChats.list(params);
       case 'thread/attach': return this.existingChats.attach(params);
       case 'thread/history/refresh': {
-        if (this.promptLoops.get(params.threadId)?.status === 'running') {
+        if (this.promptLoops.isRunningIn(params.threadId)) {
           const thread = await this.turnManager.getThread(params.threadId);
           return { thread, reused: true, refreshed: false };
         }
@@ -183,15 +183,15 @@ export class CodexRpcServer extends EventEmitter {
       case 'thread/history/dismiss': return this.#resolveUnsent(params, false);
       case 'thread/history/retry': return this.#resolveUnsent(params, true);
       case 'thread/history/regenerate': return this.#turnStarts.runExclusive(async () => {
-        if (this.promptLoops.get(params.threadId)?.status === 'running') throw new Error('Stop the active prompt loop before regenerating');
+        if (this.promptLoops.isRunningIn(params.threadId)) throw new Error('Stop the active prompt loop before regenerating');
         return await this.existingChats.regenerate(params);
       });
       case 'thread/history/edit': return this.#turnStarts.runExclusive(async () => {
-        if (this.promptLoops.get(params.threadId)?.status === 'running') throw new Error('Stop the active prompt loop before editing');
+        if (this.promptLoops.isRunningIn(params.threadId)) throw new Error('Stop the active prompt loop before editing');
         return await this.existingChats.editUserMessage(params);
       });
       case 'thread/history/version': return this.#turnStarts.runExclusive(async () => {
-        if (this.promptLoops.get(params.threadId)?.status === 'running') throw new Error('Stop the active prompt loop before viewing versions');
+        if (this.promptLoops.isRunningIn(params.threadId)) throw new Error('Stop the active prompt loop before viewing versions');
         return await this.existingChats.readVersion(params);
       });
       case 'thread/get': return this.#threadGet(params);
@@ -200,7 +200,7 @@ export class CodexRpcServer extends EventEmitter {
         const threadId = String(params.threadId || params.id || '').trim();
         if (!threadId) throw new Error('No threadId provided');
         await this.promptLoops.ready;
-        if (this.promptLoops.get(threadId)?.status === 'running') {
+        if (this.promptLoops.isRunningIn(threadId)) {
           throw new Error('Stop the active Loop before rebuilding this chat');
         }
         const keepTurnIds = this.promptLoops.rebuildTurnIds(threadId);
@@ -331,7 +331,7 @@ export class CodexRpcServer extends EventEmitter {
       if (!thread || thread.archived || thread.id !== params.threadId) {
         throw new Error('Choose an unsuccessful local prompt in this chat');
       }
-      if (this.promptLoops.get(thread.id)?.status === 'running') throw new Error('Stop the active prompt loop first');
+      if (this.promptLoops.isRunningIn(thread.id)) throw new Error('Stop the active prompt loop first');
       const turns = await this.turnManager.listTurns({ threadId: thread.id, limit: 1000 });
       const { items } = await this.existingChats.historyView(thread,
         await this.turnManager.getItems({ threadId: thread.id, limit: 5000 }), turns);
@@ -434,7 +434,7 @@ export class CodexRpcServer extends EventEmitter {
 
     // Keep the expensive DOM scan off a leased tab.
     if (source.quarantined || source.activeRequest?.requestId || source.releasePending
-      || this.promptLoops.get(id)?.status === 'running') {
+      || this.promptLoops.isRunningIn(id)) {
       return { available: false, reason: 'session_client_busy', sessionId, candidates: [] };
     }
     const candidates = await this.bridge.recoverResponses({
@@ -489,7 +489,7 @@ export class CodexRpcServer extends EventEmitter {
     return this.#turnStarts.runExclusive(async () => {
       const id = params.threadId || params.id;
       if (!id) throw new Error('No threadId provided');
-      if (this.promptLoops.get(id)?.status === 'running') throw new Error('Stop the active prompt loop before archiving');
+      if (this.promptLoops.isRunningIn(id)) throw new Error('Stop the active prompt loop before archiving');
       for (const status of ['running', 'queued']) {
         const turns = await this.turnManager.listTurns({ threadId: id, status });
         if (turns.some(turn => this.turnManager.isTurnActive?.(turn.id))) {
@@ -527,7 +527,7 @@ export class CodexRpcServer extends EventEmitter {
   async #turnStart(params, { loopBinding } = {}) {
     return this.#turnStarts.runExclusive(async () => {
       if (this.existingChats.isBranchChanging(params.threadId || params.thread_id)) throw new Error('Wait for ChatGPT to finish changing the conversation');
-      if (this.promptLoops.get(params.threadId || params.thread_id)?.status === 'running') throw new Error('Stop the active prompt loop before sending another message');
+      if (this.promptLoops.isRunningIn(params.threadId || params.thread_id)) throw new Error('Stop the active prompt loop before sending another message');
       const { turn, reused } = await this.turnManager.startTurn(params, { idempotencyKey: params.idempotencyKey || params.idempotency_key || '', loopBinding });
       return { turn, reused };
     });

@@ -2535,7 +2535,7 @@ import {
 } from './ui-core.js';
 import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
-import { checkpointRecoveryHint, loopOwnsThread, loopSummary, setupLoopUi } from './loop-ui.js';
+import { checkpointRecoveryHint, loopOwnsThread, loopSummary, loopTurnLabel, setupLoopUi } from './loop-ui.js';
 import { loopPauseAction } from './loop-policy.js';
 import { setupNumberMode } from './number-mode.js';
 import katex from './vendor/katex.mjs';
@@ -2631,6 +2631,17 @@ import katex from './vendor/katex.mjs';
     if (loopStatusActions.matches(':popover-open')) loopStatusActions.hidePopover();
     notice.replaceChildren();
     delete notice.dataset.tone;
+    const destination = loop?.chats?.at(-1);
+    if (!currentLoop && destination && destination.threadId === loop.currentThreadId
+      && loop.chats.some(chat => chat.threadId === currentThreadId)) {
+      notice.dataset.tone = 'neutral';
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'ghost';
+      link.textContent = 'Open continuation';
+      link.addEventListener('click', () => selectConversation(destination));
+      notice.append('Loop continued in another chat.', link);
+    }
     const loopKey = currentLoop ? `${currentLoop.id}:${currentLoop.status}:${currentLoop.iteration}` : '';
     if (currentLoop && (currentLoop.status === 'running' || dismissedLoopKey !== loopKey)) {
       const toneMap = { running: 'running', completed: 'completed', failed: 'failed', blocked: 'warn', limit: 'warn', stopped: 'neutral' };
@@ -2652,9 +2663,7 @@ import katex from './vendor/katex.mjs';
       badge.textContent = `Loop · ${label}`;
       const turnPill = document.createElement('span');
       turnPill.className = 'loop-pill';
-      turnPill.textContent = currentLoop.maxIterations > 0
-        ? `Turn ${currentLoop.iteration} / ${currentLoop.maxIterations}`
-        : `Turn ${currentLoop.iteration} · ∞`;
+      turnPill.textContent = loopTurnLabel(currentLoop);
       main.append(badge, turnPill);
 
       const allParts = loopSummary(currentLoop).split(' · ').filter(Boolean);
@@ -2678,10 +2687,6 @@ import katex from './vendor/katex.mjs';
       actions.className = 'status-banner-actions';
       const displayedLoop = currentLoop;
       const menu = [];
-      const chat = displayedLoop.chats?.find(binding => binding.threadId === displayedLoop.currentThreadId);
-      if (chat?.sessionId && chat.threadId !== currentThreadId) {
-        menu.push(['Open current chat', () => selectConversation(chat)]);
-      }
       const fromIteration = displayedLoop.recovery?.fromIteration;
       if (canRecover && fromIteration) menu.push([`Continue from turn ${fromIteration}…`, () => recoverLoopInPlace(displayedLoop, fromIteration)]);
       if (displayedLoop.policy && ['blocked', 'limit', 'failed', 'interrupted'].includes(displayedLoop.status)) {
@@ -2723,7 +2728,7 @@ import katex from './vendor/katex.mjs';
       }
       notice.append(actions);
     }
-    loopUi.updateRun(currentLoop);
+    loopUi.updateRun(loop);
     if (currentTurn) renderTurn();
     updateInterruptButton();
   }
@@ -3184,7 +3189,7 @@ import katex from './vendor/katex.mjs';
           debounceLoadThreads();
         }
       }
-      if (loopOwnsThread(loop, currentThreadId)) {
+      if (loopOwnsThread(loop, currentThreadId) || (currentLoop && currentLoop.id === loop?.id)) {
         showLoop(loop);
         if (!submittingTurn && (loop.currentThreadId || loop.threadId) === currentThreadId
           && loop.turnId && loop.turnId !== currentTurnId) {

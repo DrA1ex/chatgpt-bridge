@@ -378,7 +378,18 @@ test('a pause before rollover keeps the completed result and delays opening the 
   await until(() => manager.sends.length === 2);
   assert.equal(opened, 1);
   assert.equal(manager.sends[1].input.sourceClientId, 'replacement');
+  const destination = manager.sends[1].input.threadId;
+  assert.equal(controller.isRunningIn('target'), false);
+  assert.equal(controller.isRunningIn(destination), true);
+  assert.equal(controller.list('target')[0].currentThreadId, destination);
+  await assert.rejects(controller.setPaused(address, true), /no longer running/);
+  await assert.rejects(controller.update({ ...address, expectedRevision: 0, limits: { maxIterations: 5 } }), /no longer running/);
+  assert.equal((await controller.stop('target')).loop, null);
+  const independent = await controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Independent' });
+  assert.equal(controller.get('target').id, independent.loop.id);
   await controller.stop('target');
+  assert.equal(controller.get(destination).status, 'running');
+  await controller.stop(destination);
 });
 
 test('lowering the per-chat limit while waiting applies to the next rollover opener', async () => {
@@ -398,7 +409,7 @@ test('lowering the per-chat limit while waiting applies to the next rollover ope
   assert.equal(input.sourceClientId, 'replacement');
   assert.match(input.message, /^Continue from original\n\nVerify the totals/);
   assert.deepEqual(controller.get('target').chats.map(chat => chat.completedTurns), [1, 0]);
-  await controller.stop('target');
+  await controller.stop(input.threadId);
 });
 
 test('rollover preview distinguishes a required file from optional fallback and ambiguity', async () => {
@@ -1297,7 +1308,7 @@ test('multi-rollover checkpoint loop falls back to live conversation history and
   assert.ok(!send3.attachments.includes(seed.id));
   const cp2Record = await fileStore.get(send3.attachments[2]);
   assert.equal(cp2Record.name, 'AoE4_s2_HANDOFF_02.zip');
-  await controller.stop({ threadId: send3.threadId });
+  await controller.stop(send3.threadId);
 });
 
 test('Current chat library view does not query browser history for a brand-new Bridge chat without a sessionId', async t => {
@@ -1327,14 +1338,16 @@ test('a failed replacement open can continue the saved Loop in its original chat
   const { root } = await makeStore(t);
   const manager = new Manager();
   let opens = 0;
-  const dependencies = { turnManager: manager, store: new PromptLoopStore(root), checkIntervalMs: 5,
+  const dependencies = { turnManager: manager, store: new PromptLoopStore(root), checkIntervalMs: 5, continuationDelayMs: 5,
     bridge: { health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' } }] }) },
     rollover: { async open() { opens++; throw new Error('No window with id: 1863787764.'); } } };
   let published;
   const first = new PromptLoopController({ ...dependencies, notify: run => { published = run; } });
   const { loop } = await first.start({ threadId: 'target', sourceClientId: 'source', message: 'Original prompt',
-    rules: { rollover: { maxTurnsPerChat: 1 } } });
+    rules: { rollover: { maxTurnsPerChat: 2, unlimited: true } } });
   manager.finish({ status: 'completed', output: { answer: 'First result' } });
+  await until(() => manager.sends.length === 2);
+  manager.finish({ status: 'completed', output: { answer: 'Second result' } });
   const failed = await until(() => published?.status === 'failed' && published);
   assert.equal(failed.canContinueHere, true);
   assert.equal(failed.decision.rule, 'Turns per chat');
@@ -1344,15 +1357,25 @@ test('a failed replacement open can continue the saved Loop in its original chat
   const address = { threadId: 'target', loopId: loop.id, finishedAt: failed.finishedAt };
   const draft = await controller.previewContinuation(address);
   assert.equal(draft.sessionId, 'original');
-  assert.equal(manager.sends.length, 1);
-  const resumed = await controller.continueSaved({ ...address, ...draft, sourceClientId: 'source', idempotencyKey: 'same-chat' });
   assert.equal(manager.sends.length, 2);
-  assert.equal(resumed.loop.iteration, 2);
-  assert.equal(resumed.loop.completedTurns, 1);
+  const resumed = await controller.continueSaved({ ...address, ...draft, sourceClientId: 'source', idempotencyKey: 'same-chat' });
+  assert.equal(manager.sends.length, 3);
+  assert.equal(resumed.loop.iteration, 3);
+  assert.equal(resumed.loop.completedTurns, 2);
   assert.equal(resumed.loop.chats.length, 1);
   assert.equal(resumed.loop.pendingRollover, undefined);
   assert.equal(resumed.loop.canContinueHere, undefined);
   assert.equal(opens, 1);
-  assert.deepEqual(manager.sends[1].options.loopBinding, { sourceClientId: 'source', sessionId: 'original' });
-  await controller.stop('target');
+  assert.deepEqual(manager.sends[2].options.loopBinding, { sourceClientId: 'source', sessionId: 'original' });
+  manager.finish({ status: 'completed', output: { answer: 'Continued here' } });
+  await until(() => manager.sends.length === 4 || opens > 1);
+  assert.equal(opens, 1);
+  assert.equal(manager.sends[3].input.threadId, 'target');
+  const [stored] = await dependencies.store.loadRuns();
+  assert.equal(stored.chats[0].completedTurns, 3);
+  assert.equal(stored.chats[0].turnsAtReset, 2);
+  manager.finish({ status: 'completed', output: { answer: 'Next interval finished' } });
+  await until(() => controller.get('target').status === 'failed');
+  assert.equal(opens, 2);
+  assert.equal(controller.get('target').iteration, 4);
 });
