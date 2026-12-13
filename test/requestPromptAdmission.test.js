@@ -87,14 +87,15 @@ function makeHarness({ anchor = null, lateAnchor = false, requestKeyAfterAnchor 
     diagnostic: () => {},
     emitChatEvent: () => {},
     enterPrompt: async (message, value, submitOptions) => {
-      boundary = { armed: value.turnCaptureArmed, baseline: [...value.pendingSubmittedTurnBaseline],
-        matchesMessage: value.pendingSubmittedTurnExpectedText === message };
+      assert.ok(!value.turnCaptureArmed, 'history must not anchor to the draft before Send');
       if (sessionAfterComposer) session = sessionAfterComposer;
       if (upload) {
         fileCardNames = upload.cardsAtSend;
         uploadBusy = Boolean(upload.busyAtSend);
       }
-      submitOptions.onSubmissionBoundary?.();
+      submitOptions.onSubmissionBoundary();
+      boundary = { armed: value.turnCaptureArmed, baseline: [...value.pendingSubmittedTurnBaseline],
+        matchesMessage: value.pendingSubmittedTurnExpectedText === message };
       sent++;
     },
     findStopButton: () => null,

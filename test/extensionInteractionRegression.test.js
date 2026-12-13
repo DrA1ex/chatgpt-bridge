@@ -178,6 +178,7 @@ for (const outcome of ['populated draft', 'late Send', 'modal dismissed', 'attac
     const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
       CONFIG: { promptSubmitAckTimeoutMs: 1_000 },
       getActiveRequest: () => activeRequest,
+      DOM_PARSER: sandbox.ChatGptDomParserCore,
       getTurnNodes: () => turns,
       turnRole: turn => turn.role,
     }));
@@ -651,6 +652,8 @@ test('artifact source lookup forwards both the stored turn key and turn index', 
 });
 
 
+const loopWindow = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/loop-history-window.json', import.meta.url), 'utf8'));
+
 async function exercisePlainPrompt(timing) {
   const { sandbox } = await bootstrapExtensionContentRuntime();
   sandbox.HTMLTextAreaElement = class {};
@@ -674,7 +677,9 @@ async function exercisePlainPrompt(timing) {
   };
   sandbox.InputEvent = class { constructor(type) { this.type = type; } };
 
-  const prompt = 'hidden tab prompt';
+  const historyCase = ['older prompt', 'new prompt', 'disjoint window', 'active generation'].includes(timing);
+  if (historyCase) turns = loopWindow.initial;
+  const prompt = historyCase ? loopWindow.prompt : 'hidden tab prompt';
   let changes = 0;
   let clicks = 0;
   let fallbackSubmits = 0;
@@ -688,7 +693,7 @@ async function exercisePlainPrompt(timing) {
       assert.equal(composer.value, prompt);
       assert.equal(observerArmed, true, 'submission observer must be armed before the physical click');
       if (timing === 'missed mutation') return;
-      turns = [userTurn];
+      turns = historyCase ? [...turns, loopWindow.sent] : [userTurn];
       mutationCallback([{ type: 'childList' }]);
     },
   };
@@ -745,14 +750,24 @@ async function exercisePlainPrompt(timing) {
     getActiveRequest: () => request,
     diagnostic(name) {
       if (name === 'prompt.submit.ready' && timing === 'vanished control') sendButton.disabled = true;
+      if (name !== 'composer.filled') return;
+      if (timing === 'older prompt') turns = [...loopWindow.history, ...turns];
+      if (timing === 'new prompt') turns = [...turns, loopWindow.sent];
+      if (timing === 'disjoint window') turns = loopWindow.history;
     },
     DOM_PARSER: sandbox.ChatGptDomParserCore,
     getTurnNodes() { return turns; },
-    turnKey() { return 'user-hidden'; },
-    turnRole() { return 'user'; },
-    visibleText(node) { return node.textContent; },
+    isGenerating: () => timing === 'active generation' && changes > 0,
+    turnKey(node) { return node.key || 'user-hidden'; },
+    turnRole(node) { return node.role || 'user'; },
+    visibleText(node) { return node.text ?? node.textContent; },
   }));
   const pending = commands.enterPrompt(prompt, request, { kind: 'prompt' });
+  if (historyCase && timing !== 'older prompt') {
+    await assert.rejects(pending, { code: 'PROMPT_SUBMIT_UNCERTAIN' });
+    assert.equal(clicks, 0);
+    return;
+  }
   if (timing === 'vanished control') {
     await assert.rejects(pending, { code: 'PROMPT_SUBMIT_NOT_READY', provenNotExecuted: true });
     assert.equal(clicks, 0);
@@ -774,7 +789,7 @@ async function exercisePlainPrompt(timing) {
   assert.equal(clicks, 1);
   assert.equal(evidence.confirmed, true);
   assert.equal(evidence.reason, 'new_user_turn');
-  assert.equal(evidence.turnKey, 'user-hidden');
+  assert.equal(evidence.turnKey, historyCase ? loopWindow.sent.key : 'user-hidden');
   composer.value = `${prompt}\n${prompt}`;
   let dispatched = false;
   assert.throws(() => commands.submitComposer(composer, { requestId: 'hidden-request' }, {
@@ -787,6 +802,20 @@ async function exercisePlainPrompt(timing) {
 for (const timing of ['immediate', 'late control', 'missed mutation', 'vanished control']) {
   test(`plain prompt checks a single draft and live Send with ${timing}`, () => exercisePlainPrompt(timing));
 }
+
+for (const timing of ['older prompt', 'new prompt', 'disjoint window', 'active generation']) {
+  test(`Loop checks the transcript before Send with ${timing}`, () => exercisePlainPrompt(timing));
+}
+
+test('the request monitor cannot adopt an older matching Loop prompt while history hydrates', async () => {
+  const { sandbox } = await bootstrapExtensionContentRuntime();
+  const core = sandbox.ChatGptDomParserCore;
+  const baseline = loopWindow.initial.map(record => record.key);
+  const records = [...loopWindow.history, ...loopWindow.initial.slice(-2)];
+  const select = sample => core.selectLatestMatchingNewTurnRecord(sample, baseline, 'user', loopWindow.prompt);
+  assert.equal(select(records), null);
+  assert.equal(select([...records, loopWindow.sent])?.key, loopWindow.sent.key);
+});
 
 test('composer submission accepts rendered padding before a Markdown URL with matching DOM text', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();

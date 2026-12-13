@@ -102,7 +102,7 @@ function adoptSubmittedUserTurn(request, baselineTurnKeys, { kind = 'prompt', re
   const expectedText = String(request.pendingSubmittedTurnExpectedText || '');
   const candidate = DOM_PARSER.selectLatestMatchingNewTurnRecord(records, baseline, 'user', expectedText);
   if (!candidate) {
-    const unmatched = records.filter((record) => record?.key && record.role === 'user' && !baseline.has(record.key));
+    const unmatched = DOM_PARSER.newTurnRecords(records, baseline, 'user');
     if (unmatched.length && expectedText) {
       const mismatchSignature = unmatched.map((record) => `${record.key}:${simpleHash(record.text || '')}`).join('|');
       if (mismatchSignature !== request.lastUserTurnMismatchSignature) {
@@ -185,11 +185,11 @@ async function waitForSubmittedUserTurnAnchor(request, baselineTurnKeys, { kind 
 function refreshRequestTurnAnchors(request) {
   if (!request || !request.turnCaptureArmed) return;
   if (request.pendingSubmittedTurnBaseline) {
-    const candidate = adoptSubmittedUserTurn(request, request.pendingSubmittedTurnBaseline, {
+    adoptSubmittedUserTurn(request, request.pendingSubmittedTurnBaseline, {
       kind: request.pendingSubmittedTurnKind || 'steer',
       replace: true,
     });
-    if (candidate) return;
+    return;
   }
   if (request.submittedUserTurnKey) return;
   const baseline = request.baselineTurnKeys instanceof Set ? request.baselineTurnKeys : new Set();

@@ -25,19 +25,16 @@
       waitForChatPageReady,
     } = deps;
 
+function promptTurnRecords() {
+  return getTurnNodes().map((turn, index) => ({
+    turn, index, key: turnKey(turn, index), role: turnRole(turn),
+  }));
+}
+
 function promptSubmissionEvidence(request, baselineTurnKeys, message, composerBefore, options = {}) {
   const requireUserTurn = options.requireUserTurn === true;
-  const turns = getTurnNodes();
-  const newUserTurns = turns
-    .map((turn, index) => ({
-      turn,
-      index,
-      key: turnKey(turn, index),
-      role: turnRole(turn),
-      text: visibleText(turn),
-    }))
-    .filter((item) => item.role === 'user' && item.key && !baselineTurnKeys.has(item.key));
-  const newUserTurn = newUserTurns.findLast((item) => DOM_PARSER.userTurnMatchesExpectedText(item.text, message));
+  const newUserTurns = DOM_PARSER.newTurnRecords(promptTurnRecords(), baselineTurnKeys, 'user');
+  const newUserTurn = newUserTurns.findLast((item) => DOM_PARSER.userTurnMatchesExpectedText(visibleText(item.turn), message));
   if (newUserTurn) return { confirmed: true, reason: 'new_user_turn', turnKey: newUserTurn.key, turnIndex: newUserTurn.index };
   if (newUserTurns.length) {
     return {
@@ -353,13 +350,22 @@ function requireCurrentPromptTarget(request, pathname) {
   }
 }
 
-function requireNoNewPromptTurn(request, baseline, expectedText) {
-  const evidence = promptSubmissionEvidence(request, baseline, expectedText, null, { requireUserTurn: true });
-  if (request.submittedUserTurnKey || evidence.turnKey || findStopButton() || isGenerating()) {
+function requireNoNewPromptTurn(request, baseline) {
+  const records = promptTurnRecords();
+  const newUser = DOM_PARSER.selectLatestNewTurnRecord(records, baseline, 'user');
+  const generating = Boolean(findStopButton() || isGenerating());
+  if (request.submittedUserTurnKey || newUser || generating) {
+    diagnostic('prompt.submit.blocked', {
+      requestId: request.requestId, generating, alreadyAnchored: Boolean(request.submittedUserTurnKey),
+      newUserIndex: newUser?.index ?? -1, turnCount: records.length, baselineCount: baseline.size,
+    });
     throw Object.assign(new Error('ChatGPT showed a new turn or active generation before Bridge could send the prompt.'), {
       code: 'PROMPT_SUBMIT_UNCERTAIN',
     });
   }
+  // Keep hydrated history excluded even if the rest of the window unmounts
+  // between the click and its acknowledgement.
+  for (const { key } of records) if (key) baseline.add(key);
 }
 
 async function enterPrompt(message, request, options = {}) {
@@ -370,17 +376,11 @@ async function enterPrompt(message, request, options = {}) {
   const steering = kind === 'steer';
   const pathname = location.pathname;
   const ackTimeoutMs = resolveSubmissionAckTimeoutMs(request, kind);
-  const baselineTurnKeys = new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
+  const baselineTurnKeys = options.baselineTurnKeys ?? new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean));
 
   // Passive wakes and steering require a new user turn even if the modern
   // ChatGPT composer cleared during the click.
   const evidenceOptions = { requireUserTurn: kind === 'passive' || steering };
-  const existingEvidence = promptSubmissionEvidence(request, baselineTurnKeys, expectedText, null, { requireUserTurn: true });
-  if (existingEvidence.confirmed) {
-    diagnostic('prompt.submit.already_confirmed', { requestId: request.requestId, kind, ...existingEvidence });
-    return existingEvidence;
-  }
-
   await waitForChatPageReady(request, { stage: `${kind}.submit`, settleMs: 350 });
   const composer = await waitForComposer(request);
   const composerBeforeText = composerTextValue(composer);
@@ -388,7 +388,7 @@ async function enterPrompt(message, request, options = {}) {
     throw new Error('DOM_SCHEMA_CHANGED: Chat conversation root is missing. Refusing to submit without a scoped DOM observation root.');
   }
   requireCurrentPromptTarget(request, pathname);
-  if (!steering) requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+  if (!steering) requireNoNewPromptTurn(request, baselineTurnKeys);
   if (library) {
     await setComposerTextByPaste(composer, expectedText, library.pasteHtml(message, mentions));
   } else {
@@ -405,13 +405,13 @@ async function enterPrompt(message, request, options = {}) {
     let ready = await waitForPromptSendButton(request, 10_000, matches);
     if (!ready) {
       requireCurrentPromptTarget(request, pathname);
-      requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+      requireNoNewPromptTurn(request, baselineTurnKeys);
       diagnostic('prompt.submit.rechecking', { requestId: request.requestId, timeoutMs: 5_000 });
       ready = await waitForPromptSendButton(request, 5_000, matches);
     }
     if (!ready) {
       requireCurrentPromptTarget(request, pathname);
-      requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+      requireNoNewPromptTurn(request, baselineTurnKeys);
       const liveComposer = findComposer();
       if (library && !library.matches(liveComposer, mentions)) throw library.missingReferenceError();
       if (!composerMatchesText(liveComposer, expectedText)) throw composerTextChangedError();
@@ -431,7 +431,7 @@ async function enterPrompt(message, request, options = {}) {
       expectedText,
       onSubmissionBoundary() {
         requireCurrentPromptTarget(request, pathname);
-        if (!steering) requireNoNewPromptTurn(request, baselineTurnKeys, expectedText);
+        if (!steering) requireNoNewPromptTurn(request, baselineTurnKeys);
         if (library && !library.matches(findComposer(), mentions)) throw library.missingReferenceError();
         options.onSubmissionBoundary?.();
       },

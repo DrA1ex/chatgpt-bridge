@@ -1,0 +1,15 @@
+{
+  "source": "Regression model of a virtualized Loop transcript. Two pairs are mounted before drafting. An older identical prompt becomes visible when the composer gains focus.",
+  "prompt": "Continue the original task.",
+  "initial": [
+    { "key": "prev", "role": "user", "text": "Continue the original task." },
+    { "key": "prev::assistant", "role": "assistant", "text": "Previous result" },
+    { "key": "last", "role": "user", "text": "Continue the original task." },
+    { "key": "last::assistant", "role": "assistant", "text": "Latest result" }
+  ],
+  "history": [
+    { "key": "older", "role": "user", "text": "Continue the original task." },
+    { "key": "older::assistant", "role": "assistant", "text": "Older result" }
+  ],
+  "sent": { "key": "sent", "role": "user", "text": "Continue the original task." }
+}

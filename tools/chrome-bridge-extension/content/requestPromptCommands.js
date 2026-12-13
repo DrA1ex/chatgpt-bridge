@@ -213,47 +213,41 @@
         if (currentStepKind !== 'prompt.submit') {
           throw Object.assign(new Error(`Unsupported prompt execution step: ${currentStepKind}`), { code: 'REQUEST_EXECUTION_PLAN_INVALID' });
         }
-        request.update('request.anchor_updated', {
-          baselineAssistantCount: getAssistantNodes().length,
-          baselineTurnKeys: new Set(getTurnNodes().map((turn, index) => turnKey(turn, index)).filter(Boolean)),
-          promptHash: simpleHash(message),
-          promptPreview: message.slice(0, 160),
-          turnBaselineReady: true,
-        });
-        startDomMonitor(request);
-        emitChatEvent(request, 'session.snapshot', { session: getCurrentSession() });
+        const submissionTurns = getTurnNodes();
+        const submissionBaseline = new Set(submissionTurns.map((turn, index) => turnKey(turn, index)).filter(Boolean));
         const libraryReferences = attachments.filter(item => item.libraryReference)
           .map(item => globalThis.ChatGptLibraryFileMentions.parse(item));
         const submittedText = [message, ...libraryReferences.map(file => file.name)].join('\n');
-        const submissionTurns = getTurnNodes();
-        const submissionBaseline = new Set(submissionTurns.map((turn, index) => turnKey(turn, index)).filter(Boolean));
-        request.update('request.anchor_updated', {
-          pendingSubmittedTurnBaseline: submissionBaseline,
-          pendingSubmittedTurnKind: 'prompt',
-          pendingSubmittedTurnExpectedText: submittedText,
-          turnCaptureArmed: true,
-          promptSubmissionStartedAt: Date.now(),
-        });
-        diagnostic('prompt.turn_boundary.armed', {
-          requestId,
-          turnCount: submissionTurns.length,
-          baselineCount: submissionBaseline.size,
-        });
-        emitChatEvent(request, 'prompt.turn_boundary.armed', {
-          turnCount: submissionTurns.length,
-          baselineCount: submissionBaseline.size,
-        });
+        startDomMonitor(request);
+        emitChatEvent(request, 'session.snapshot', { session: getCurrentSession() });
         await runObservedRequestEffect(request, currentStepKind, async () => {
           if (options.loopTarget) requireLoopTarget();
           const names = uploads.map(item => String(item.name || item.filename || item.id || 'attachment'));
           const readUploads = names.length ? () => readAttachmentUploadState(names, request) : null;
-          const confirmAttachments = () => {
-            if (options.loopTarget) requireLoopTarget();
-            PROMPT_ADMISSION.requireReadyUploads(readUploads?.(), { requestId, diagnostic });
-          };
-          await enterPrompt(message, request, { kind: 'prompt', libraryReferences, submittedText,
+          await enterPrompt(message, request, {
+            kind: 'prompt', libraryReferences, submittedText, baselineTurnKeys: submissionBaseline,
             attachmentsReady: readUploads ? () => readUploads().ready : undefined,
-            onSubmissionBoundary: options.loopTarget || attachments.length ? confirmAttachments : undefined });
+            onSubmissionBoundary() {
+              if (options.loopTarget) requireLoopTarget();
+              PROMPT_ADMISSION.requireReadyUploads(readUploads?.(), { requestId, diagnostic });
+              // Arm the monitor only after the final guard, before the physical click.
+              request.update('request.anchor_updated', {
+                baselineAssistantCount: getAssistantNodes(submissionTurns).length,
+                baselineTurnKeys: submissionBaseline,
+                promptHash: simpleHash(message),
+                promptPreview: message.slice(0, 160),
+                turnBaselineReady: true,
+                pendingSubmittedTurnBaseline: submissionBaseline,
+                pendingSubmittedTurnKind: 'prompt',
+                pendingSubmittedTurnExpectedText: submittedText,
+                turnCaptureArmed: true,
+                promptSubmissionStartedAt: Date.now(),
+              });
+              const boundary = { turnCount: submissionTurns.length, baselineCount: submissionBaseline.size };
+              diagnostic('prompt.turn_boundary.armed', { requestId, ...boundary });
+              emitChatEvent(request, 'prompt.turn_boundary.armed', boundary);
+            },
+          });
           request.update('request.anchor_updated', { sentAt: Date.now() });
           setRequestPhase(request, 'prompt_submitted', { meaningful: true });
           const submittedUserTurnKey = await PROMPT_ADMISSION.confirmSubmittedUserTurn({ request, baseline: submissionBaseline,

@@ -569,12 +569,19 @@
     return Boolean((trigger && labelledBy.includes(trigger)) || (controls && menu && controls === menu));
   }
 
-  function selectLatestNewTurnRecord(records = [], baselineKeys = [], role = 'user') {
-    const baseline = baselineKeys instanceof Set ? baselineKeys : new Set(Array.isArray(baselineKeys) ? baselineKeys : []);
+  function newTurnRecords(records, baselineKeys, role) {
+    const list = Array.isArray(records) ? records : [];
+    const baseline = new Set(baselineKeys || []);
     const expectedRole = String(role || '').trim();
-    const candidates = (Array.isArray(records) ? records : [])
-      .filter((record) => record && record.key && (!expectedRole || record.role === expectedRole) && !baseline.has(record.key));
-    return candidates[candidates.length - 1] || null;
+    // A virtualized transcript can prepend previously unmounted pairs. Only
+    // order within this sample relative to a known native key proves history.
+    const boundary = list.findLastIndex(record => record?.key && baseline.has(record.key));
+    return list.filter((record, index) => index > boundary && record?.key
+      && (!expectedRole || record.role === expectedRole));
+  }
+
+  function selectLatestNewTurnRecord(records = [], baselineKeys = [], role = 'user') {
+    return newTurnRecords(records, baselineKeys, role).at(-1) || null;
   }
 
   function userTurnMatchesExpectedText(actualText = '', expectedText = '') {
@@ -599,10 +606,7 @@ ${expectedVisible}
   }
 
   function selectLatestMatchingNewTurnRecord(records = [], baselineKeys = [], role = 'user', expectedText = '') {
-    const baseline = baselineKeys instanceof Set ? baselineKeys : new Set(Array.isArray(baselineKeys) ? baselineKeys : []);
-    const expectedRole = String(role || '').trim();
-    const candidates = (Array.isArray(records) ? records : [])
-      .filter((record) => record && record.key && (!expectedRole || record.role === expectedRole) && !baseline.has(record.key));
+    const candidates = newTurnRecords(records, baselineKeys, role);
     if (!normalizeComparable(expectedText)) return candidates[candidates.length - 1] || null;
     const matching = candidates.filter((record) => userTurnMatchesExpectedText(record.text || '', expectedText));
     return matching[matching.length - 1] || null;
@@ -996,6 +1000,7 @@ ${expectedVisible}
     isConversationDeleteActionDescriptor,
     isConversationDeleteConfirmationDescriptor,
     menuTriggerOwnsMenu,
+    newTurnRecords,
     selectLatestNewTurnRecord,
     userTurnMatchesExpectedText,
     selectLatestMatchingNewTurnRecord,

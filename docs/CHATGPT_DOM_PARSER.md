@@ -68,6 +68,8 @@ The content script records:
 
 The DOM observer may be installed before submission, but turn capture remains disarmed until the baseline has been recorded. After Send, the parser accepts only a new matching user turn. A mutation observed during click confirmation must be consumed immediately rather than waiting for a second mutation.
 
+When a virtualized transcript mounts older messages during drafting, compare the current ordered records with known native keys in that same sample. Messages before a known boundary belong to history even if their text matches the repeated Loop prompt. Keep those keys in the submission baseline through acknowledgement. A new user message after the boundary, an unfamiliar user message without any overlapping key, or active generation still blocks Send. Arm request capture only after the final checks and before clicking.
+
 New-chat navigation requires the home route, a ready composer and an empty active transcript to stay stable together. ChatGPT can keep the previous conversation mounted under a CSS-hidden wrapper. Its turns do not belong to the active chat. The composer must be empty unless ChatGPT restored the same Loop opener with matching Library and file IDs in order. Only the generated completion token in the protocol may differ after line normalization. Existing upload cards block preparation. A restored draft never proves delivery or a completed upload.
 
 A delayed picker opening or selection is checked before another activation. Once the draft matches, the executor waits for the live Send control and rechecks the request and conversation at the click boundary. A final transcript read can confirm a missed mutation at the acknowledgement deadline.
