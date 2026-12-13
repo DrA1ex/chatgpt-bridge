@@ -93,10 +93,10 @@ test('opening a tab recovers only a confirmed window move and never duplicates a
         created.push(options.windowId);
         if (!refusal) return callback({ id: 8, windowId });
         windowId++;
-        chrome.runtime.lastError = { message: refusal };
+        globalThis.chrome.runtime.lastError = { message: refusal };
         refusal = '';
         callback();
-        delete chrome.runtime.lastError;
+        delete globalThis.chrome.runtime.lastError;
       },
       update(id, options, callback) { navigated.push(id); callback({ id, ...options }); },
     },
@@ -120,7 +120,7 @@ test('opening a tab recovers only a confirmed window move and never duplicates a
   await assert.rejects(controller.openBridgeTab(port), /Connection lost/);
   refusal = 'No window with id: 1.';
   await assert.rejects(controller.openBridgeTab(port), /No window/);
-  chrome.tabs.get = async () => { throw new Error('No tab with id: 7.'); };
+  globalThis.chrome.tabs.get = async () => { throw new Error('No tab with id: 7.'); };
   await assert.rejects(controller.openBridgeTab(port), /No tab/);
   assert.deepEqual(created, [5, 6, 7, 8]);
   assert.deepEqual(navigated, [8]);
