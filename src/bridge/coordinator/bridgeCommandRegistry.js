@@ -1,6 +1,8 @@
 import '../../../tools/chrome-bridge-extension/shared/commandManifest.js';
 import { makeRequestId } from '../../protocol.js';
-import { log } from '../../logger.js';
+import { sameLeaseIdentity } from '../leaseIdentity.js';
+import { commandEffectDescriptor } from '../adapters/protocolV5Adapter.js';
+import { TabReleaseBarriers } from './tabReleaseBarriers.js';
 import { validateCommandSource } from '../clientSelection.js';
 import { abortError } from '../requestState.js';
 import { TransferAccumulator, receiveInlineTransfer } from '../transferIntegrity.js';
@@ -25,12 +27,6 @@ function isEffectTerminalPayload(payload = {}) {
     || payload?.type === 'request.effect.cancelled';
 }
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 /**
  * Owns server-to-extension command correlation.
  *
@@ -47,15 +43,19 @@ export class BridgeCommandRegistry {
     this.eventBus = eventBus;
     this.limiter = limiter;
     this.commands = new Map();
-    this.releaseBarriers = new Map();
+    this.releaseBarriers = new TabReleaseBarriers(eventBus);
   }
 
   get size() { return this.commands.size; }
   has(commandId) { return this.commands.has(commandId); }
 
-  handleResponse(clientId, payload) {
+  handleResponse(clientId, payload, envelope = null) {
     const command = this.commands.get(payload.commandId);
     if (!command || (command.clientId && command.clientId !== clientId)) return false;
+
+    if (envelope && payload.type !== 'command.progress' && (command.request || envelope.request)
+      && !sameLeaseIdentity(command.request, envelope.request)) return false;
+    if (command.mode !== 'release' && ['lease.released', 'lease.quarantined'].includes(payload.type)) return false;
 
     if (command.mode === 'release' && (payload.type === 'lease.released' || payload.type === 'lease.quarantined')) {
       if (payload.type === 'lease.quarantined') {
@@ -80,11 +80,10 @@ export class BridgeCommandRegistry {
     }
 
     if (command.mode === 'release'
-      && payload.type === 'command.rejected'
+      && ['command.error', 'command.rejected'].includes(payload.type)
       && payload.preDispatchRejected === true
-      && payload.code === 'BROWSER_TAB_QUARANTINED'
       && String(payload.requestId || '') === String(command.request?.requestId || '')) {
-      const error = new Error(payload.message || 'Browser rejected the stale release before dispatch');
+      const error = new Error(payload.message || 'Browser rejected release before dispatch');
       error.code = payload.code;
       error.preDispatchRejected = true;
       this.#remove(payload.commandId, error);
@@ -95,6 +94,7 @@ export class BridgeCommandRegistry {
     if (command.mode === 'release') return false;
 
     if (command.mode === 'effect' && isEffectTerminalPayload(payload)) {
+      if (!command.effectId || payload.effectId !== command.effectId || payload.effectType !== command.effectType) return false;
       this.#remove(payload.commandId);
       if (payload.type === 'request.effect.succeeded') {
         const physicalResult = payload.result && typeof payload.result === 'object' ? payload.result : {};
@@ -307,14 +307,14 @@ export class BridgeCommandRegistry {
     const timeoutMs = Number(options.timeoutMs) || 30_000;
     const operation = browserOperation(type, payload, options.request);
     const sourceClientId = String(options.sourceClientId || options.clientId || payload.sourceClientId
-      || (operation && this.limiter ? this.hub.activeClient?.id : '') || '');
-    if (this.limiter && operation && !sourceClientId) {
+      || this.hub.activeClient?.id || '');
+    if (!sourceClientId && (type === 'request.release' || (this.limiter && operation))) {
       throw new Error('Select a connected browser tab before sending this operation');
     }
     const source = operation?.category === 'write' && this.hub.clients?.find(client => client.id === sourceClientId);
     const writeSource = source && { url: source.url, contentEpoch: source.contentEpoch };
     if (type !== 'request.release' && type !== 'command.cancel') {
-      await this.waitForReleaseBarrier(sourceClientId, timeoutMs);
+      await this.waitForReleaseBarrier(sourceClientId, timeoutMs, options.signal);
     }
     const validate = () => {
       if (this.#closed) throw new Error('Bridge shutting down');
@@ -324,7 +324,7 @@ export class BridgeCommandRegistry {
         error.code = 'BROWSER_COMMAND_ID_IN_USE';
         throw error;
       }
-      if (operation && this.isReleasePending(sourceClientId)) {
+      if (type !== 'command.cancel' && this.isReleasePending(sourceClientId)) {
         throw Object.assign(new Error('Browser source entered release while the operation was queued'), { code: 'BROWSER_RELEASE_PENDING' });
       }
       const pinnedUpload = type === 'artifact.history.read' && Boolean(payload.artifact?.historySource?.uploadIdentity);
@@ -335,11 +335,14 @@ export class BridgeCommandRegistry {
     };
 
     const dispatch = () => new Promise((resolve, reject) => {
+      const effect = commandEffectDescriptor(payload);
       const command = {
         commandId,
+        effectId: effect?.effectId,
+        effectType: effect?.kind,
         requestType: type,
         mode: commandModeForType(type),
-        clientId: '',
+        clientId: sourceClientId,
         resolve,
         reject,
         timer: null,
@@ -347,7 +350,7 @@ export class BridgeCommandRegistry {
         chunkMeta: null,
         artifactId: ARTIFACT_TRANSFERS.has(type) ? payload.artifact?.id : '',
         sourceClientId,
-        request: options.request || null,
+        request: options.request ? { ...options.request } : null,
         operation,
         historySessionId: payload.historySessionId || '',
         abortSignal: options.signal || null,
@@ -374,6 +377,7 @@ export class BridgeCommandRegistry {
       }
 
       try {
+        if (type === 'request.release') this.releaseBarriers.begin(sourceClientId, commandId);
         const commandPayload = { ...payload, type, commandId };
         let sent;
         if (sourceClientId && typeof this.hub.sendToClientWithDelivery === 'function') {
@@ -389,7 +393,6 @@ export class BridgeCommandRegistry {
         }
         command.clientId = sent.client.id;
         command.sourceClientId = sourceClientId || sent.client.id;
-        if (type === 'request.release' && this.commands.get(commandId) === command) this.#beginReleaseBarrier(command.clientId, commandId);
         Promise.resolve(sent.delivered).catch((error) => {
           if (this.commands.get(commandId) !== command) return;
           this.#remove(commandId, error);
@@ -418,53 +421,14 @@ export class BridgeCommandRegistry {
       command.reject(error);
     }
     this.commands.clear();
-    for (const barrier of this.releaseBarriers.values()) barrier.resolve();
-    this.releaseBarriers.clear();
   }
 
-  isReleasePending(clientId = '') {
-    return this.releaseBarriers.has(String(clientId || ''));
+  isReleasePending(clientId) {
+    return this.releaseBarriers.has(clientId);
   }
 
-  async waitForReleaseBarrier(clientId = '', timeoutMs = 30_000) {
-    const id = String(clientId || '');
-    if (!id) return;
-    const barrier = this.releaseBarriers.get(id);
-    if (!barrier) return;
-    const limit = Math.max(1_000, Math.min(Number(timeoutMs) || 30_000, 10_500));
-    let timer = null;
-    try {
-      const releaseError = await Promise.race([
-        barrier.promise,
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`Timed out waiting for browser release on ${id} after ${limit}ms`)), limit);
-          timer.unref?.();
-        }),
-      ]);
-      if (releaseError) throw releaseError;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  #beginReleaseBarrier(clientId, commandId) {
-    const id = String(clientId || '');
-    if (!id) return;
-    const gate = deferred();
-    this.releaseBarriers.set(id, { ...gate, commandId });
-  }
-
-  #settleReleaseBarrier(command, error) {
-    if (command?.requestType !== 'request.release') return;
-    const id = String(command.clientId || command.sourceClientId || '');
-    const barrier = this.releaseBarriers.get(id);
-    if (!barrier || barrier.commandId !== command.commandId) return;
-    this.releaseBarriers.delete(id);
-    const failure = error === null ? null : error || new Error('Browser release was not confirmed');
-    const details = { sourceClientId: id, requestId: command.request?.requestId || '', code: failure?.code || '', message: failure?.message || '', evidence: failure?.evidence || null };
-    this.eventBus?.emitDebug({ type: failure ? 'client.release.failed' : 'client.release.confirmed', requestId: details.requestId, data: details });
-    log(failure ? 'Browser request release failed' : 'Browser request release confirmed', JSON.stringify(details));
-    barrier.resolve(failure);
+  waitForReleaseBarrier(clientId, timeoutMs, signal) {
+    return this.releaseBarriers.wait(clientId, timeoutMs, signal);
   }
 
   async #cancelBeforeReject(command, error, reason) {
@@ -494,6 +458,6 @@ export class BridgeCommandRegistry {
     if (command?.timer) clearTimeout(command.timer);
     if (command?.abortHandler) command.abortSignal.removeEventListener('abort', command.abortHandler);
     this.commands.delete(commandId);
-    this.#settleReleaseBarrier(command, releaseError);
+    if (command?.requestType === 'request.release') this.releaseBarriers.settle(command, releaseError);
   }
 }

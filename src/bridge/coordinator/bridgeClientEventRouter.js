@@ -84,21 +84,14 @@ handleClientMessage(clientId, payload, envelope = null) {
     source: envelope.source ? { ...envelope.source } : null,
     causationId: String(envelope.causationId || ''),
   } : null;
-  if (commandId && this.commands.has(commandId) && isCommandResponsePayload(payload)) {
-    this.handleCommandResponse(clientId, payload);
-    return;
+  if (commandId && this.commands.has(commandId)) {
+    if (isCommandResponsePayload(payload) || payload.type === 'command.progress') {
+      this.handleCommandResponse(clientId, payload, envelope);
+      return;
+    }
+    // Only the linked physical outcome may also advance the canonical request.
+    if (isEffectTerminalPayload(payload) && this.handleCommandResponse(clientId, payload, envelope) === false) return;
   }
-  if (commandId && this.commands.has(commandId) && payload?.type === 'command.progress') {
-    this.handleCommandResponse(clientId, payload);
-    return;
-  }
-  if (commandId && this.commands.has(commandId) && isEffectTerminalPayload(payload)) {
-    // Effect-backed commands settle from the one physical BrowserEffect
-    // outcome, but the same message must still reach the canonical request
-    // reducer. Command correlation and request lifecycle are separate owners.
-    this.handleCommandResponse(clientId, payload);
-  }
-
 
   // Standalone commands (for example passive.prompt.submit) do not have a
   // canonical request in `pending`, but their diagnostics are still the

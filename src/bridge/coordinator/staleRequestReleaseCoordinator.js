@@ -1,15 +1,10 @@
+import { sameLeaseIdentity } from '../leaseIdentity.js';
 import { config } from '../../config.js';
 import { isRequestRuntimeFinished } from './requestRuntimeProjection.js';
 
 const IDENTITY_FIELDS = Object.freeze([
   'requestId',
   'clientId',
-  'leaseId',
-  'ownerServerInstanceId',
-  'responseEpoch',
-]);
-const LEASE_IDENTITY_FIELDS = Object.freeze([
-  'requestId',
   'leaseId',
   'ownerServerInstanceId',
   'responseEpoch',
@@ -26,19 +21,6 @@ function exactInputIdentity(value) {
   }
   if (!Number.isSafeInteger(value.responseEpoch) || value.responseEpoch < 0) return null;
   return value;
-}
-
-function hasLeaseIdentity(value) {
-  return Boolean(value && typeof value === 'object'
-    && typeof value.requestId === 'string' && value.requestId.trim()
-    && typeof value.leaseId === 'string' && value.leaseId.trim()
-    && typeof value.ownerServerInstanceId === 'string' && value.ownerServerInstanceId.trim()
-    && Number.isSafeInteger(value.responseEpoch) && value.responseEpoch >= 0);
-}
-
-function sameLeaseIdentity(left, right) {
-  return hasLeaseIdentity(left) && hasLeaseIdentity(right)
-    && LEASE_IDENTITY_FIELDS.every((field) => left[field] === right[field]);
 }
 
 function validObservation(observation, now, freshnessMs) {

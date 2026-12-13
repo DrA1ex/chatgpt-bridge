@@ -1,3 +1,4 @@
+import { sameLeaseIdentity } from '../leaseIdentity.js';
 import { browserLaunchMetadataFromUrl } from '../../browserLaunch.js';
 import { evaluateExtensionCompatibility } from '../../extensionCompatibility.js';
 import { log } from '../../logger.js';
@@ -22,22 +23,16 @@ export class HubClientMessageRouter {
     // Source epoch/sequence validation is owned by ProtocolV5Adapter. The Hub
     // owns no lease transitions, but it must project quarantine before command
     // waiters are released so a failed tab cannot be selected in the same tick.
-    if (envelope?.messageType === 'lease.quarantined') {
-      client.quarantined = true;
-      client.quarantineReason = String(payload?.reason || payload?.message || 'release outcome is unresolved');
-    } else if (envelope?.messageType === 'lease.released') {
-      // Command waiters resume inside the canonical handler, before handle().
-      // Project the exact released lease here, not after waking those waiters.
-      const active = client.activeRequest;
-      const request = envelope.request || {};
-      if (!active || (active.requestId === request.requestId && active.leaseId === request.leaseId
-        && active.ownerServerInstanceId === request.ownerServerInstanceId
-        && active.responseEpoch === request.responseEpoch)) {
-        client.quarantined = false;
-        client.quarantineReason = '';
-        if (payload.activeRequest === null) client.activeRequest = null;
-      }
-    }
+    const terminal = envelope?.messageType;
+    if (terminal !== 'lease.quarantined' && terminal !== 'lease.released') return { accepted: true };
+    // A previous lease's durable terminal still needs an ACK after reconnect,
+    // but it cannot change the availability of the current lease.
+    if (client.activeRequest && !sameLeaseIdentity(client.activeRequest, envelope.request)) return { accepted: true };
+    client.quarantined = terminal === 'lease.quarantined';
+    client.quarantineReason = client.quarantined
+      ? String(payload?.reason || payload?.message || 'release outcome is unresolved')
+      : '';
+    if (!client.quarantined && payload.activeRequest === null) client.activeRequest = null;
     return { accepted: true };
   }
 

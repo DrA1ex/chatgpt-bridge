@@ -1,6 +1,7 @@
 import test from 'node:test';
 import { describeTransfer } from '../src/bridge/transferIntegrity.js';
 import assert from 'node:assert/strict';
+import { ProtocolV5Adapter } from '../src/bridge/adapters/protocolV5Adapter.js';
 import { BrowserExtensionHub } from '../src/browserExtensionHub.js';
 import { BridgeCommandRegistry } from '../src/bridge/coordinator/bridgeCommandRegistry.js';
 import {
@@ -150,38 +151,47 @@ test('effect-backed command registry ignores generic command results and settles
     const pending = registry.send('prompt.steer', effectPayload(request, 'prompt.steer', { message: 'continue' }), { sourceClientId: 'tab', commandId: 'steer-command', request, timeoutMs: 1_000 });
     await waitFor(() => delivered.length === 1);
     assert.equal(registry.handleResponse('tab', { type: 'command.result', commandId: 'steer-command', resultType: 'prompt.steered' }), false);
-    registry.handleResponse('tab', {
-      type: 'request.effect.succeeded', commandId: 'steer-command', effectId: 'steer-effect', effectType: 'prompt.steer',
+    const effectId = delivered[0].payload.effect.effectId;
+    const outcome = {
+      type: 'request.effect.succeeded', commandId: 'steer-command', effectId, effectType: 'prompt.steer',
       requestId: request.requestId, responseEpoch: 0, result: { submittedUserTurnKey: 'user-2' },
-    });
+    };
+    assert.equal(registry.handleResponse('tab', { ...outcome, effectId: 'other' }, { request }), false);
+    assert.equal(registry.handleResponse('tab', { ...outcome, effectType: 'prompt.cancel' }, { request }), false);
+    assert.equal(registry.handleResponse('tab', outcome, { request }), true);
     const result = await pending;
-    assert.equal(result.effectId, 'steer-effect');
+    assert.equal(result.effectId, effectId);
     assert.equal(result.result.submittedUserTurnKey, 'user-2');
   } finally { registry.close(); }
 });
 
-test('release command registry settles an explicit pre-dispatch rejection immediately', async () => {
-  const delivered = [];
+test('a real background pre-dispatch rejection survives Protocol 5 and fails release immediately', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  const protocol = new ProtocolV5Adapter();
+  const request = { requestId: 'request-rejected', leaseId: 'lease', ownerServerInstanceId: 'prior-server', responseEpoch: 0 };
+  await quarantineLease(h, request);
+  await handlePayload(h, null, h.state, { type: 'hello' });
+  assert.equal(protocol.ingest(h.sent[0]).accepted, true);
+  let command;
   const registry = new BridgeCommandRegistry({ hub: {
-    sendToClientWithDelivery(clientId, payload, options) {
-      delivered.push({ clientId, payload, options });
-      return { client: { id: clientId }, delivered: Promise.resolve() };
+    sendToClientWithDelivery(id, payload) {
+      command = serverEnvelope({ sequence: 1, type: payload.type, commandId: payload.commandId, request, payload });
+      return { client: { id } };
     },
   } });
-  const request = { requestId: 'request-release-rejected', leaseId: 'lease-release-rejected', ownerServerInstanceId: 'prior-server', responseEpoch: 0 };
-  try {
-    const pending = registry.send('request.release', { type: 'request.release' }, {
-      sourceClientId: 'tab-release-rejected', commandId: 'release-rejected-command', request, timeoutMs: 10_000,
-    });
-    void pending.catch(() => {});
-    await waitFor(() => delivered.length === 1);
-    assert.equal(registry.handleResponse('tab-release-rejected', {
-      type: 'command.rejected', commandId: 'release-rejected-command', requestId: request.requestId,
-      code: 'BROWSER_TAB_QUARANTINED', message: 'quarantined', preDispatchRejected: true,
-    }), true);
-    await assert.rejects(pending, (error) => error.code === 'BROWSER_TAB_QUARANTINED' && error.preDispatchRejected === true);
-    assert.equal(registry.has('release-rejected-command'), false);
-  } finally { registry.close(); }
+  t.after(() => registry.close());
+  const pending = registry.send('request.release', {}, { sourceClientId: h.state.clientId, request });
+  const rejected = assert.rejects(pending, { code: 'BROWSER_TAB_QUARANTINED', preDispatchRejected: true });
+  await handleServerEnvelope({ ...h, envelope: command });
+  const response = protocol.ingest(h.sent.at(-1));
+  assert.equal(response.accepted, true);
+  assert.equal(registry.handleResponse(h.state.clientId, response.payload, response.envelope), true);
+  await rejected;
+  assert.equal(registry.isReleasePending(h.state.clientId), false);
+  assert.equal((await h.backgroundState.read(h.state.tabId)).lease.status, 'quarantined');
+  assert.equal(h.posted.length, 0);
 });
 
 test('standalone result command never claims a lease and a valid prompt command atomically claims one with its first effect', async () => {

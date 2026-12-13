@@ -452,5 +452,6 @@ async function registerAndDispatchCommand({ state, envelope, payload, background
 async function rejectCommand({ state, envelope, payload, sendProtocolMessage, message, code = 'BROWSER_COMMAND_REJECTED' }) {
   await sendProtocolMessage(state, MessageType.COMMAND_REJECTED, {
     commandId: payload.commandId, requestId: envelope.request?.requestId || '', code, message, error: message,
+    preDispatchRejected: true,
   }, { commandId: payload.commandId, causationId: envelope.messageId, lease: envelope.request || null });
 }

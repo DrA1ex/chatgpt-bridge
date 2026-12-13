@@ -65,15 +65,19 @@ function internalPayloadForEnvelope(envelope, body = {}) {
   return { ...body };
 }
 
-function commandMetadata(payload = {}, options = {}) {
-  const commandType = String(payload?.type || '');
-  const definition = globalThis.ChatGptBridgeCommandManifest?.commandDefinition?.(commandType) || null;
+export function commandEffectDescriptor(payload) {
   const plan = payload?.executionPlan && typeof payload.executionPlan === 'object' ? payload.executionPlan : null;
   const steps = Array.isArray(plan?.steps) ? plan.steps : [];
   const startAtStepId = String(plan?.startAtStepId || steps[0]?.stepId || '');
-  const effect = payload?.effect && typeof payload.effect === 'object'
+  return payload?.effect && typeof payload.effect === 'object'
     ? payload.effect
     : steps.find((step) => String(step?.stepId || '') === startAtStepId) || null;
+}
+
+function commandMetadata(payload = {}, options = {}) {
+  const commandType = String(payload?.type || '');
+  const definition = globalThis.ChatGptBridgeCommandManifest?.commandDefinition?.(commandType) || null;
+  const effect = commandEffectDescriptor(payload);
   return Object.freeze({
     commandType,
     commandMode: String(definition?.mode || ''),

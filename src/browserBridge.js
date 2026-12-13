@@ -157,7 +157,7 @@ export class BrowserBridge {
       eventBus: this.#eventBus,
       publishObservedTurn: (turn) => this.#publishObservedTurn(turn),
       registerObservedArtifacts: (artifacts, defaults) => this.registerObservedArtifacts(artifacts, defaults),
-      handleCommandResponse: (clientId, payload) => this.#commandRegistry.handleResponse(clientId, payload),
+      handleCommandResponse: (clientId, payload, envelope) => this.#commandRegistry.handleResponse(clientId, payload, envelope),
       sendCommand: async (type, data, options) => await this.#sendCommand(type, data, options),
     });
     const canonicalHandler = async ({ eventName, data }) => {
