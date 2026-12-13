@@ -25,6 +25,7 @@ import {
   reconcileArtifactItems,
 } from '../tools/codex-chat-ui/ui-core.js';
 import { readApiToken, startCodexChatUi } from '../tools/codex-chat-ui/server.js';
+import { CodexRpcServer } from '../src/codexRpcServer.js';
 import { sendWebSocketFrame } from '../src/runtime/wsSend.js';
 import { createApp } from '../src/server.js';
 import { FileStore } from '../src/fileStore.js';
@@ -649,6 +650,55 @@ test('stored archive cards render Markdown copy, the file icon and the local dow
   assert.match(html, /<small class="card-caption">98,1 МиБ · 18 450 файлов<\/small>/);
   assert.match(html, /Целостность и SHA-256 файлов проверены/);
   assert.match(html, /<a href="\/artifact\/history_fixture\?download=1&amp;sourceClientId=extension%3Atab%3A1"[^>]*>Скачать архив v750<\/a>/);
+});
+
+test('a live layout button and the exact message file render one named download after refresh and recovery', async () => {
+  const thread = { id: 'thread', sessionId: 'session' };
+  const turnId = 'turn';
+  const messageId = 'c0ffee00-1111-2222-3333-444444444444';
+  const file = { name: 'handoff.tar.xz', url: 'sandbox:/mnt/data/handoff.tar.xz' };
+  const label = 'Скачать архив';
+  const answer = { id: 'answer', turnId, type: 'agent_message', status: 'completed', content: {
+    text: 'Ready', sourceMessageId: messageId, historyFiles: [file],
+    parserAudit: { hasLayoutDownloadControls: true, interfaceControls: [{ tag: 'button', text: label }] },
+  } };
+  const artifact = { id: 'action', kind: 'action', phase: 'READY', requestId: turnId,
+    actionLabel: label, actionTag: 'button', name: label, fileName: label, downloadActionPresent: true, mime: 'application/octet-stream' };
+  const button = { id: 'button', turnId, type: 'artifact', status: 'completed', content: { artifact } };
+  const progress = { id: 'progress', turnId, type: 'progress', status: 'completed' };
+  const registered = [];
+  const metadataStore = { getThread: async () => thread };
+  const rpc = new CodexRpcServer({ metadataStore,
+    turnManager: { ...metadataStore, on() {}, listTurns: async () => [], getItems: async () => [answer, progress, button] },
+    bridge: { registerObservedArtifacts(files) { registered.push(...files); } },
+  });
+  const { result } = await rpc.handleMessage({ id: 1, method: 'thread/get',
+    params: { threadId: thread.id, view: 'chat', includeItems: true } }, { trusted: true });
+  const items = mergeItemsById([], result.items);
+  const visible = reconcileArtifactItems([], items);
+  assert.deepEqual(visible.map(item => item.type), ['agent_message', 'artifact', 'progress']);
+  const card = visible[1];
+  assert.equal(card.content.artifact.name, file.name);
+  assert.equal(card.artifactId, registered[0].id);
+  assert.deepEqual(registered[0].historySource, { sessionId: thread.sessionId, messageId });
+  assert.deepEqual(reconcileArtifactItems([], visible), visible);
+
+  const local = items.filter(item => !item.content?.imported);
+  const recover = (artifacts, source = local) => reconcileArtifactItems([{ messageId, turnId, artifacts }], source)
+    .filter(item => item.type === 'artifact').map(item => item.artifactId || item.content.artifact.id);
+  assert.deepEqual(recover([]), ['action']);
+  assert.deepEqual(recover(registered), [card.artifactId]);
+  const beforeHistory = { ...local[0], content: { sourceMessageId: messageId } };
+  assert.deepEqual(recover(registered, [beforeHistory, button]), [card.artifactId]);
+  const other = { ...registered[0], id: 'other', name: 'second.csv', url: 'sandbox:/mnt/data/second.csv' };
+  assert.deepEqual(recover([other], [beforeHistory, button]), ['action', 'other']);
+  assert.deepEqual(recover([...registered, other]).sort(), [card.artifactId, 'action', 'other'].sort());
+  for (const change of [{ name: 'other.zip' }, { requestId: 'other' }, { storedFileId: 'stored' }, { url: 'blob:file' }]) {
+    const separate = { ...button, content: { artifact: { ...artifact, ...change } } };
+    assert.equal(recover(registered, [local[0], separate]).length, 2);
+  }
+  const mismatch = { ...card, content: { ...card.content, sourceMessageId: 'different' } };
+  assert.equal(reconcileArtifactItems([], [...local, mismatch]).filter(item => item.type === 'artifact').length, 2);
 });
 
 test('a recovered historical download stays next to its exact answer across transcript refreshes', () => {

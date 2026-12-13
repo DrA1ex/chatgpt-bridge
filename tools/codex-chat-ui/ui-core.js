@@ -377,6 +377,40 @@ export function recoveredArtifactItems(candidates = [], existingItems = []) {
   return items;
 }
 
+// A layout download can surface twice: a button in the live turn and a
+// named sandbox file in the exact message record. Keep the durable download.
+function preferLayoutFiles(items, answersByTurn) {
+  const cardsByTurn = new Map();
+  for (const item of items) {
+    if (item.type !== 'artifact' || !item.turnId || !answersByTurn.has(item.turnId)) continue;
+    if (!cardsByTurn.has(item.turnId)) cardsByTurn.set(item.turnId, []);
+    cardsByTurn.get(item.turnId).push(item);
+  }
+  const redundant = new Set();
+  for (const [turnId, cards] of cardsByTurn) {
+    if (cards.length !== 2 || cards.some(card => artifactsFromItem(card).length !== 1)) continue;
+    const answer = answersByTurn.get(turnId).content || {};
+    const messageId = answer.sourceMessageId?.replace(/^assistant:/, '');
+    if (!messageId) continue;
+    const history = cards.find(card => card.content?.artifact?.fromHistory);
+    const file = history?.content.artifact;
+    if (!file || file.phase !== 'READY' || file.downloadable === false || !file.url?.startsWith('sandbox:/mnt/data/')
+      || (history.content.sourceMessageId || file.historySource?.messageId) !== messageId) continue;
+    if (answer.historyFiles?.length && (answer.historyFiles.length !== 1 || answer.historyFiles[0]?.url !== file.url)) continue;
+    const button = cards.find(card => card !== history);
+    const action = button.content?.artifact;
+    const label = action?.actionLabel;
+    if (!/^(?:download|скачать)(?:\s+(?:archive|file|архив|файл))?$/iu.test(label)) continue;
+    if (/(?:archive|архив)$/iu.test(label) && !/\.(?:zip|tar|gz|bz2|xz|zst|tgz|rar|7z)$/i.test(file.name)) continue;
+    if (action.kind === 'action' && action.actionTag === 'button' && action.requestId === turnId && action.downloadActionPresent
+      && action.name === label && (!action.fileName || action.fileName === label) && (!action.filename || action.filename === label)
+      && !action.storedFileId && !action.url && !action.src && !action.downloadUrl && !action.historyUrl) {
+      redundant.add(button);
+    }
+  }
+  return redundant.size ? items.filter(item => !redundant.has(item)) : items;
+}
+
 // Recovery order belongs to one browser snapshot (newest first). Recovery
 // timestamps and temporary browser turn keys cannot date or own local turns.
 export function reconcileArtifactItems(candidates = [], existingItems = []) {
@@ -441,7 +475,7 @@ export function reconcileArtifactItems(candidates = [], existingItems = []) {
     const position = next ? items.indexOf(next) : previous ? items.indexOf(previous) + 1 : items.length;
     items.splice(position, 0, item);
   }
-  return items;
+  return preferLayoutFiles(items, answersByTurn);
 }
 export function diagnosticPreview(value) {
   let remaining = 1200;
