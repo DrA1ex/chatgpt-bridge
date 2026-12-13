@@ -5,6 +5,7 @@ import {
   RequestBlocker,
   RequestDeadlineKind,
   RequestEffectType,
+  RequestEventType,
   RequestLifecycle,
   RequestTerminalCode,
   SourceConnection,
@@ -78,7 +79,13 @@ export function applySourceConnection(source, connection, event) {
 export function applySourceData(state, data = {}, event = null) {
   const sourceSequence = event?.sourceSequence ?? data.sourceSequence ?? data.observationSequence;
   const observationEpoch = String(data.observationEpoch || data.sourceEpoch || state.source.observationEpoch || '');
-  const connection = data.connection || state.source.connection;
+  // A heartbeat or a fresh page proves connectivity, never the outcome of
+  // an interrupted preparation step. Only physical evidence can settle it.
+  const reported = data.connection || state.source.connection;
+  const connection = reported === SourceConnection.CONNECTED
+    && state.submission !== SubmissionState.SUBMITTED
+    && state.effect.browser.lastResult?.type === RequestEventType.EFFECT_UNCERTAIN
+    ? SourceConnection.RECONCILING : reported;
   return {
     ...state,
     source: {

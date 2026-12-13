@@ -84,9 +84,44 @@ test('one large upload can outlast the generic liveness budget without treating 
     completedAt + options.meaningfulProgressTimeoutMs);
   assert.ok(completed.effects.some(effect => effect.type === 'prompt.execution.step_requested'));
 
+  const retryAt = completedAt + 5_000;
+  const retry = reduceRequestState(completed.state, createRequestEvent(RequestEventType.EFFECT_STARTED, request.requestId, {
+    effectId: 'next-upload', effectType: upload.kind, uploadWaitMs: upload.preconditions.uploadWaitMs,
+  }, { occurredAt: retryAt, receivedAt: retryAt }));
+  const retryDeadline = deadlineIntentsForRequest(retry.state, options).find(item => item.kind === RequestDeadlineKind.EFFECT);
+  assert.equal(retryDeadline.dueAt, retryAt + upload.preconditions.uploadWaitMs + options.meaningfulProgressTimeoutMs);
+  assert.equal(progress(retry.state, retryAt + 100, { effectId: 'next-upload', percent: 5 }).accepted, true);
+
   const referencesOnly = createPromptExecutionPlan({ request, attachments: references });
   assert.equal(referencesOnly.steps.find(step => step.kind === 'attachments.upload').preconditions.uploadWaitMs, 0);
 });
+
+for (const effectType of ['session.apply', 'attachments.upload']) {
+  test(`an unresolved ${effectType} keeps its own recovery deadline across heartbeats and observations`, () => {
+    let current = state();
+    const effect = { effectType, effectId: 'original', message: 'Could not verify an empty new ChatGPT conversation.' };
+    const update = (type, at, data) => {
+      current = reduceRequestState(current, createRequestEvent(type, current.requestId, data,
+        { occurredAt: at, receivedAt: at })).state;
+    };
+    update(RequestEventType.EFFECT_STARTED, 300, effect);
+    update(RequestEventType.EFFECT_UNCERTAIN, 150_000, effect);
+    update(RequestEventType.HEARTBEAT, 151_000, {});
+    update(RequestEventType.EFFECT_RECONCILED, 152_000, { ...effect, outcome: 'uncertain' });
+    update(RequestEventType.OBSERVATION_UPDATED, 153_000, { connection: 'connected', meaningful: false });
+    const [deadline] = deadlineIntentsForRequest(current, options);
+    assert.equal(deadline.kind, RequestDeadlineKind.RECOVERY);
+    assert.equal(deadline.dueAt, 180_000);
+    const recovered = reduceRequestState(current, createRequestEvent(RequestEventType.EFFECT_RECONCILED,
+      current.requestId, { ...effect, outcome: 'succeeded' }, { occurredAt: 155_000, receivedAt: 155_000 }));
+    assert.equal(recovered.state.timestamps.meaningfulProgressAt, 155_000);
+    assert.equal(recovered.effects.length, 1);
+    update(RequestEventType.DEADLINE_REACHED, deadline.dueAt, deadline);
+    assert.equal(current.terminal.code, 'recovery_uncertain');
+    if (effectType === 'session.apply') assert.equal(current.terminal.message, effect.message);
+    else assert.equal(current.terminal.evidence.code, 'ATTACHMENT_UPLOAD_UNCONFIRMED');
+  });
+}
 
 test('active generation has snapshots and hard liveness but no progress cancellation', () => {
   const intents = deadlineIntentsForRequest(state({ generation: GenerationState.ACTIVE }), options);

@@ -1,6 +1,7 @@
 import {
   GenerationState,
   RequestDeadlineKind,
+  RequestEventType,
   RequestLifecycle,
   SourceConnection,
   SubmissionState,
@@ -57,16 +58,18 @@ export function deadlineIntentsForRequest(state, rawOptions = {}) {
   const meaningfulAt = requestTime(state, 'meaningfulProgressAt', createdAt);
   const timeoutMs = timeoutForState(state, options);
 
-  if (state.source?.connection === SourceConnection.RECONCILING) {
-    intents.push(intent(
-      state,
-      RequestDeadlineKind.RECOVERY,
-      Number(state.effect?.lastResult?.at || meaningfulAt) + options.recoveryTimeoutMs,
-      {
-        timeoutMs: options.recoveryTimeoutMs,
-        message: 'Browser effect remained uncertain after content reload',
-      },
-    ));
+  const result = state.effect?.browser?.lastResult;
+  if (state.source?.connection === SourceConnection.RECONCILING && result?.type === RequestEventType.EFFECT_UNCERTAIN) {
+    const { effectId, effectType, recoveryTimeoutMs, message } = result.data;
+    const wait = Math.max(5_000, positive(recoveryTimeoutMs, options.recoveryTimeoutMs));
+    const uploadInterrupted = effectType === 'attachments.upload' && state.submission !== SubmissionState.SUBMITTED;
+    intents.push(intent(state, RequestDeadlineKind.RECOVERY, result.at + wait, {
+      effectId, effectType, timeoutMs: wait,
+      ...(uploadInterrupted ? { code: 'ATTACHMENT_UPLOAD_UNCONFIRMED' } : {}),
+      message: uploadInterrupted
+        ? 'ChatGPT could not confirm the interrupted attachment upload. The prompt was not sent.'
+        : message || `Could not confirm the outcome of ${effectType}.`,
+    }));
     return intents;
   }
 

@@ -155,11 +155,17 @@ export class RequestReattachmentCoordinator {
     const canonical = this.lifecycle.getState(state.requestId);
     const effectId = String(canonical?.effect?.browser?.activeId || `${state.requestId}:prompt.submit:unconfirmed`);
     const effectType = String(canonical?.effect?.browser?.activeType || 'prompt.submit');
+    const step = state.promptPayload.executionPlan?.steps?.find(item =>
+      item.effectId === effectId && item.kind === effectType);
     this.lifecycle.ingestRequestTransition(state, this.lifecycle.canonicalEvent(state, RequestEventType.EFFECT_UNCERTAIN, {
       effectId,
       effectType,
       effectDomain: 'browser',
-      idempotencyKey: effectId,
+      idempotencyKey: step?.idempotencyKey || effectId,
+      preconditions: step?.preconditions,
+      preconditionsHash: step?.preconditionsHash,
+      attempt: step?.attempt,
+      retryPolicy: step?.retryPolicy,
       code: 'PROMPT_SUBMISSION_UNCERTAIN_AFTER_RELOAD',
       message: 'Content runtime reloaded before prompt submission could be proved; automatic resend is forbidden.',
       recoveryTimeoutMs: 30_000,

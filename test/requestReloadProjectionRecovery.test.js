@@ -232,6 +232,35 @@ test('page change after reload reconciles a request that has not proved prompt s
   }
 });
 
+test('reload during an upload probes the original attachment identities without resending the files', async () => {
+  const hub = new ReloadHub();
+  hub.activeClient.contentEpoch = 'original';
+  const bridge = new BrowserBridge(hub);
+  const response = bridge.sendRequest({ message: 'read archive', attachments: [
+    { name: 'sample.zip', url: 'https://example.test/sample.zip', size: 85_000_000 },
+  ] });
+  try {
+    await nextTick();
+    const prompt = hub.sent.find(entry => entry.payload.type === 'prompt.send').payload;
+    const step = prompt.executionPlan.steps.find(item => item.kind === 'attachments.upload');
+    hub.emit('client.message', { clientId: 'client-1', payload: {
+      type: 'request.effect.started', requestId: prompt.requestId, effectId: step.effectId,
+      effectType: step.kind, preconditions: step.preconditions,
+    } });
+    hub.emit('client.ready', { id: 'client-1', contentEpoch: 'replacement', activeRequest: null });
+    await nextTick();
+    const probe = hub.sent.find(entry => entry.payload.type === 'request.effect.reconcile').payload;
+    assert.deepEqual(probe.preconditions, step.preconditions);
+    assert.equal(probe.preconditionsHash, step.preconditionsHash);
+    assert.equal(probe.idempotencyKey, step.idempotencyKey);
+    assert.equal(hub.sent.filter(entry => entry.payload.type === 'prompt.send').length, 1);
+  } finally {
+    bridge.cancelActive('test cleanup');
+    await assert.rejects(response);
+    await bridge.close();
+  }
+});
+
 test('late page activity reattaches a submitted request when activeRequest appears after reload', async () => {
   const hub = new ReloadHub();
   const bridge = new BrowserBridge(hub);

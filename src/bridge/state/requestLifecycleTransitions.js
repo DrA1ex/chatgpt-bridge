@@ -344,7 +344,8 @@ export function reduceRequestLifecycleTransition(state, event) {
           return terminalResult(withDeadline, RequestTerminalCode.EFFECT_FAILED, String(data.message || `${domain} effect ${active.activeId} timed out`), data, event);
         }
       }
-      if (kind === RequestDeadlineKind.RECOVERY && state.source.connection === SourceConnection.RECONCILING) {
+      if (kind === RequestDeadlineKind.RECOVERY && state.source.connection === SourceConnection.RECONCILING
+        && (!data.effectId || data.effectId === state.effect.browser.lastResult?.data?.effectId)) {
         return terminalResult(
           withDeadline,
           RequestTerminalCode.RECOVERY_UNCERTAIN,

@@ -1,6 +1,5 @@
 import {
   RequestBlocker,
-  RequestDeadlineKind,
   RequestEffectType,
   RequestEventType,
   RequestTerminalCode,
@@ -65,6 +64,8 @@ export function reduceRequestEffectTransition(state, event) {
           activeId: String(data.effectId || ''),
           activeType: String(data.effectType || ''),
           startedAt: at,
+          progressAt: 0,
+          progress: {},
           uploadWaitMs: Math.max(0, Number(data.uploadWaitMs) || 0),
           lastResult: null,
         }),
@@ -179,7 +180,6 @@ export function reduceRequestEffectTransition(state, event) {
         }];
         return { state: appendDiagnostics(state, diagnostics), effects: [], deadlines: [], diagnostics, accepted: false };
       }
-      const deadlineAt = at + Math.max(5_000, Number(data.recoveryTimeoutMs) || 30_000);
       const uncertainState = withEffectSlot(state, 'browser', {
         activeId: null,
         activeType: null,
@@ -210,13 +210,7 @@ export function reduceRequestEffectTransition(state, event) {
             evidence: data.evidence || null,
           },
         }],
-        deadlines: [{
-          id: `recovery:${state.requestId}:${deadlineAt}`,
-          kind: RequestDeadlineKind.RECOVERY,
-          type: RequestDeadlineKind.RECOVERY,
-          dueAt: deadlineAt,
-          message: 'Browser effect could not be reconciled after content reload',
-        }],
+        deadlines: [],
         diagnostics: [],
       };
     }
@@ -267,7 +261,7 @@ export function reduceRequestEffectTransition(state, event) {
         });
         return {
           state: appendDiagnostics({
-            ...reconciledState,
+            ...(resumePreparation ? updateProgressTimestamp(reconciledState, event) : reconciledState),
             source: applySourceConnection(reconciledState.source, SourceConnection.CONNECTED, event),
             blocker: RequestBlocker.NONE,
           }, [{ code: 'browser_effect_reconciled', message: String(data.message || 'Browser effect outcome was proved after reload'), data }]),
@@ -309,7 +303,7 @@ export function reduceRequestEffectTransition(state, event) {
         const cancelRetry = String(data.effectType || '') === 'prompt.cancel';
         return {
           state: appendDiagnostics({
-            ...reconciledState,
+            ...updateProgressTimestamp(reconciledState, event),
             source: applySourceConnection(reconciledState.source, SourceConnection.CONNECTED, event),
             blocker: RequestBlocker.NONE,
           }, [{ code: 'browser_effect_proved_not_started', message: String(data.message || 'Browser effect was proved not to have started and will be retried with the same logical identity'), data }]),
