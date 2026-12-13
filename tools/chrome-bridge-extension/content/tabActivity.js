@@ -18,64 +18,79 @@
     :host {
       all: initial; position: fixed; inset: 0; z-index: 2147483647;
       width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
-      display: block; overflow: visible; background: rgb(0 0 0 / 40%); color: #242424; color-scheme: light dark;
+      display: block; overflow: visible; background: rgb(12 18 26 / 34%); color-scheme: light dark;
       pointer-events: auto; overscroll-behavior: contain; touch-action: none;
-      font: 12px/1.35 system-ui, sans-serif;
+      font: 12px/1.4 system-ui, sans-serif; color: #172321;
+      --surface: #fff; --edge: #15292a1f; --muted: #566461; --accent: #087c68;
+      --action: #e8f5f0; --action-hover: #d3eee5; --action-text: #075e50;
     }
     :host(.manual), :host(.notice) { background: transparent; pointer-events: none; }
     :host(.notice) { inset: auto 16px 16px auto; width: min(320px, calc(100% - 32px)); }
     section {
-      box-sizing: border-box;
-      background: #fafafa; border: 1px solid #dedede; border-radius: 12px;
-      box-shadow: 0 3px 14px rgb(0 0 0 / 10%);
+      box-sizing: border-box; background: var(--surface); border: 1px solid var(--edge);
+      border-radius: 15px; box-shadow: 0 8px 26px rgb(4 17 20 / 14%), 0 2px 6px rgb(4 17 20 / 9%);
     }
     .activity {
       position: absolute; inset: auto 16px 16px auto; display: flex; align-items: center;
-      border-radius: 9px; pointer-events: auto;
+      pointer-events: auto; cursor: default; user-select: none;
     }
-    :host(:not(.manual)) .activity:is(:hover, :focus-within) { width: min(360px, calc(100% - 32px)); }
+    .activity:is(:hover, :focus-within) .details {
+      width: min(320px, calc(100vw - 90px)); padding: 11px 0 11px 14px;
+      animation: reveal 150ms ease-out;
+    }
     .details {
-      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px;
-      flex: 1; min-width: 0; padding: 8px 0 8px 12px;
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px;
+      min-width: 0;
     }
     .activity:not(:is(:hover, :focus-within)) .details {
-      position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%);
+      position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
     }
-    strong { grid-column: 1; grid-row: 1; font-weight: 600; }
-    p { grid-column: 1; grid-row: 2; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5b5b5b; }
+    strong, p { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    strong { font-size: 13px; font-weight: 600; }
+    p { margin: 0; color: var(--muted); }
     button {
-      padding: 6px 8px; min-height: 30px; font: inherit; font-weight: 600; cursor: pointer;
-      border: 1px solid #d0d0d0; border-radius: 7px; background: transparent; color: inherit;
+      appearance: none; font: inherit; font-weight: 600; cursor: pointer; border: 0;
+      border-radius: 10px; background: var(--action); color: var(--action-text);
+      transition: background-color 120ms;
     }
-    .details button { grid-column: 2; grid-row: 1 / span 2; }
-    .activity-control {
-      display: grid; place-items: center; flex: none; width: 46px; height: 36px; border: 0; padding: 0;
+    .details button { grid-column: 2; grid-row: 1 / span 2; padding: 8px 11px; }
+    @media (max-width: 380px) {
+      .details { grid-template-columns: minmax(0, 1fr); }
+      .details button { grid-column: 1; grid-row: 3; margin-top: 6px; justify-self: start; }
     }
+    button:hover { background: var(--action-hover); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .spinner {
-      width: 13px; height: 13px; border: 2px solid rgb(125 125 125 / 30%);
-      border-top-color: currentColor; border-radius: 50%; animation: spin 850ms linear infinite;
+      box-sizing: border-box; width: 18px; height: 18px; margin: 12px;
+      border: 2.5px solid var(--action-hover); border-top-color: var(--accent);
+      border-right-color: var(--accent); border-radius: 50%; animation: spin 900ms linear infinite;
     }
-    @keyframes spin { to { transform: rotate(1turn); } }
-    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+    .relock {
+      width: 42px; height: 42px; padding: 0; border-radius: inherit; background: transparent;
+      color: var(--accent);
+    }
     .open-lock {
-      display: none; position: relative; width: 12px; height: 8px; margin-top: 7px;
-      border: 1.5px solid currentColor; border-radius: 2px;
+      display: inline-block; position: relative; width: 13px; height: 10px; margin-top: 8px;
+      border: 2px solid currentColor; border-radius: 4px;
     }
     .open-lock::before {
-      content: ''; position: absolute; right: -1.5px; bottom: 100%; width: 6px; height: 6px;
-      border: 1.5px solid currentColor; border-bottom: 0; border-radius: 6px 6px 0 0;
+      content: ''; position: absolute; right: -2px; bottom: 100%; width: 8px; height: 8px;
+      border: 2px solid currentColor; border-bottom: 0; border-radius: 7px 7px 0 0;
       transform: rotate(30deg); transform-origin: bottom right;
     }
     :host(.manual) .details, :host(.manual) .spinner { display: none; }
-    :host(.manual) .open-lock { display: block; }
-    :host(.notice) section { padding: 10px 12px; font-weight: 600; }
-    button:hover { background: rgb(125 125 125 / 12%); }
-    button:focus-visible { outline: 2px solid #4873d3; outline-offset: -2px; }
+    :host(.notice) section { padding: 12px 14px; font-weight: 600; }
+    @keyframes spin { to { transform: rotate(1turn); } }
+    @keyframes reveal { from { opacity: 0; transform: translateX(4px); } }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner, .activity:is(:hover, :focus-within) .details { animation: none; }
+      button { transition: none; }
+    }
     @media (prefers-color-scheme: dark) {
-      :host { color: #eee; }
-      section { background: #222; border-color: #424242; }
-      p { color: #bcbcbc; }
-      button { border-color: #606060; }
+      :host {
+        color: #f4f8f7; --surface: #202827; --edge: #ffffff24; --muted: #b6c4c1; --accent: #63dec1;
+        --action: #21463f; --action-hover: #315d54; --action-text: #a4f5dc;
+      }
     }
   `;
 
@@ -168,31 +183,31 @@
         button.setAttribute('aria-label', 'Allow manual input');
         details.append(heading, detail, button);
 
-        const control = document.createElement('button');
-        control.type = 'button';
-        control.className = 'activity-control';
         const spinner = document.createElement('span');
         spinner.className = 'spinner';
         spinner.setAttribute('aria-hidden', 'true');
+
+        const control = document.createElement('button');
+        control.type = 'button';
+        control.className = 'relock';
+        control.title = 'Lock tab again';
+        control.setAttribute('aria-label', control.title);
         const lock = document.createElement('span');
         lock.className = 'open-lock';
         lock.setAttribute('aria-hidden', 'true');
-        control.append(spinner, lock);
+        control.append(lock);
         button.addEventListener('click', () => {
           manualKey = activity.key;
           render();
           control.focus({ preventScroll: true });
         });
         control.addEventListener('click', (event) => {
-          if (manualKey !== activity.key) {
-            button.focus({ preventScroll: true });
-            return;
-          }
+          if (manualKey !== activity.key) return;
           manualKey = '';
           render();
-          if (event.detail > 0) control.blur();
+          if (!event.detail) button.focus({ preventScroll: true });
         });
-        card.append(details, control);
+        card.append(details, spinner, control);
         overlay = { host, card, button, control, detail };
         inputListeners = new AbortController();
         const options = { capture: true, signal: inputListeners.signal };
@@ -208,11 +223,7 @@
       }
       const manual = manualKey === activity.key;
       overlay.host.classList.toggle('manual', manual);
-      const label = manual ? 'Lock tab again' : 'Show Bridge activity';
-      if (overlay.control.getAttribute('aria-label') !== label) {
-        overlay.control.setAttribute('aria-label', label);
-        overlay.control.title = manual ? label : '';
-      }
+      overlay.control.hidden = !manual;
       const title = document.title.trim().slice(0, 100);
       const detail = title ? `${PHASES[activity.phase]} · ${title}` : PHASES[activity.phase];
       if (overlay.detail.textContent !== detail) {

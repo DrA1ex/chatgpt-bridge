@@ -87,10 +87,14 @@ test('tab shield blocks trusted page input and can be unlocked and relocked for 
   activity.observe(running);
 
   const activeShield = shield();
-  const [details, lock] = card().children;
+  const [details, spinner, lock] = card().children;
   const [, detail, allow] = details.children;
   assert.equal(detail.textContent, 'Running the request · Planning chat');
-  assert.equal(lock.getAttribute('aria-label'), 'Show Bridge activity');
+  assert.equal(lock.hidden, true);
+  assert.equal(spinner.tagName, 'SPAN');
+  assert.equal(spinner.getAttribute('role'), null);
+  spinner.dispatchEvent(new globalThis.Event('click'));
+  assert.equal(allow.focused, undefined);
   assert.equal(input('click', { trusted: true }), false);
   assert.equal(input('click', { trusted: true, composedPath: () => [activeShield] }), false);
   const controlPath = () => [allow, details, card(), activeShield];
@@ -103,6 +107,7 @@ test('tab shield blocks trusted page input and can be unlocked and relocked for 
   allow.dispatchEvent(new globalThis.Event('click'));
   assert.equal(shield(), activeShield);
   assert.equal(lock.getAttribute('aria-label'), 'Lock tab again');
+  assert.equal(lock.hidden, false);
   assert.equal(lock.focused, true);
   assert.equal(input('click', { trusted: true }), true);
   assert.equal(input('keydown', { trusted: true, key: 'Tab' }), true);
@@ -111,12 +116,12 @@ test('tab shield blocks trusted page input and can be unlocked and relocked for 
   assert.equal(input('click', { trusted: true }), true);
 
   lock.dispatchEvent(new globalThis.Event('click'));
-  assert.equal(lock.getAttribute('aria-label'), 'Show Bridge activity');
+  assert.equal(lock.hidden, true);
   assert.equal(input('click', { trusted: true }), false);
 
   allow.dispatchEvent(new globalThis.Event('click'));
   activity.observe({ key: 'lease:two', phase: 'claimed' });
-  assert.equal(lock.getAttribute('aria-label'), 'Show Bridge activity');
+  assert.equal(lock.hidden, true);
   assert.equal(input('click', { trusted: true }), false);
   allow.dispatchEvent(new globalThis.Event('click'));
   activity.observe(null);
