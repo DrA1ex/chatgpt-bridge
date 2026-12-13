@@ -677,7 +677,7 @@ async function exercisePlainPrompt(timing) {
   };
   sandbox.InputEvent = class { constructor(type) { this.type = type; } };
 
-  const historyCase = ['older prompt', 'new prompt', 'disjoint window', 'active generation'].includes(timing);
+  const historyCase = historyTimings.includes(timing);
   if (historyCase) turns = loopWindow.initial;
   const prompt = historyCase ? loopWindow.prompt : 'hidden tab prompt';
   let changes = 0;
@@ -753,7 +753,7 @@ async function exercisePlainPrompt(timing) {
       if (name !== 'composer.filled') return;
       if (timing === 'older prompt') turns = [...loopWindow.history, ...turns];
       if (timing === 'new prompt') turns = [...turns, loopWindow.sent];
-      if (timing === 'disjoint window') turns = loopWindow.history;
+      if (timing === 'disjoint window' || timing === 'remounted history') turns = loopWindow.history;
     },
     DOM_PARSER: sandbox.ChatGptDomParserCore,
     getTurnNodes() { return turns; },
@@ -763,7 +763,16 @@ async function exercisePlainPrompt(timing) {
     visibleText(node) { return node.text ?? node.textContent; },
   }));
   const pending = commands.enterPrompt(prompt, request, { kind: 'prompt' });
-  if (historyCase && timing !== 'older prompt') {
+  if (timing === 'disjoint window' || timing === 'remounted history') {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(clicks, 0);
+    if (timing === 'disjoint window') deadline();
+    else {
+      turns = [...loopWindow.history, ...loopWindow.initial.slice(-2)];
+      mutationCallback();
+    }
+  }
+  if (['new prompt', 'disjoint window', 'active generation'].includes(timing)) {
     await assert.rejects(pending, { code: 'PROMPT_SUBMIT_UNCERTAIN' });
     assert.equal(clicks, 0);
     return;
@@ -803,18 +812,40 @@ for (const timing of ['immediate', 'late control', 'missed mutation', 'vanished 
   test(`plain prompt checks a single draft and live Send with ${timing}`, () => exercisePlainPrompt(timing));
 }
 
-for (const timing of ['older prompt', 'new prompt', 'disjoint window', 'active generation']) {
+const historyTimings = ['older prompt', 'new prompt', 'disjoint window', 'remounted history', 'active generation'];
+for (const timing of historyTimings) {
   test(`Loop checks the transcript before Send with ${timing}`, () => exercisePlainPrompt(timing));
 }
 
-test('the request monitor cannot adopt an older matching Loop prompt while history hydrates', async () => {
+test('submission and anchoring agree across virtualized windows of repeated prompts', async () => {
   const { sandbox } = await bootstrapExtensionContentRuntime();
   const core = sandbox.ChatGptDomParserCore;
-  const baseline = loopWindow.initial.map(record => record.key);
-  const records = [...loopWindow.history, ...loopWindow.initial.slice(-2)];
-  const select = sample => core.selectLatestMatchingNewTurnRecord(sample, baseline, 'user', loopWindow.prompt);
-  assert.equal(select(records), null);
-  assert.equal(select([...records, loopWindow.sent])?.key, loopWindow.sent.key);
+  const { history, initial, sent, prompt } = loopWindow;
+  const baseline = new Set(initial.map(record => record.key));
+  let sample;
+  const commands = sandbox.ChatGptComposerCommands.createComposerCommands(composerDependencies({
+    DOM_PARSER: core, getTurnNodes: () => sample, turnKey: node => node.key,
+    turnRole: node => node.role, visibleText: node => node.text,
+  }));
+  function check(records, expected) {
+    sample = records;
+    const evidence = commands.promptSubmissionEvidence({}, baseline, prompt, null, { requireUserTurn: true });
+    const anchor = core.selectLatestMatchingNewTurnRecord(sample, baseline, 'user', prompt);
+    assert.equal(evidence.turnKey ?? null, expected);
+    assert.equal(anchor?.key ?? null, expected);
+  }
+
+  // Even a matching user key outside the original viewport could be old.
+  check(history, null);
+  check([sent], null);
+  for (let start = 0; start < initial.length; start++) {
+    for (let end = start + 1; end <= initial.length; end++) {
+      const window = initial.slice(start, end);
+      check([...history, ...window], null);
+      check([...history, ...window, sent], sent.key);
+    }
+  }
+  check([...initial.slice(-1), sent], sent.key);
 });
 
 test('composer submission accepts rendered padding before a Markdown URL with matching DOM text', async () => {

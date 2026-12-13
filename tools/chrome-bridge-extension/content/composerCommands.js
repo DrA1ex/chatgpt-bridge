@@ -33,7 +33,8 @@ function promptTurnRecords() {
 
 function promptSubmissionEvidence(request, baselineTurnKeys, message, composerBefore, options = {}) {
   const requireUserTurn = options.requireUserTurn === true;
-  const newUserTurns = DOM_PARSER.newTurnRecords(promptTurnRecords(), baselineTurnKeys, 'user');
+  const newUserTurns = DOM_PARSER.turnsAfterBaseline(promptTurnRecords(), baselineTurnKeys, 'user');
+  if (!newUserTurns) return { confirmed: false, reason: 'transcript_boundary_missing' };
   const newUserTurn = newUserTurns.findLast((item) => DOM_PARSER.userTurnMatchesExpectedText(visibleText(item.turn), message));
   if (newUserTurn) return { confirmed: true, reason: 'new_user_turn', turnKey: newUserTurn.key, turnIndex: newUserTurn.index };
   if (newUserTurns.length) {
@@ -352,14 +353,17 @@ function requireCurrentPromptTarget(request, pathname) {
 
 function requireNoNewPromptTurn(request, baseline) {
   const records = promptTurnRecords();
-  const newUser = DOM_PARSER.selectLatestNewTurnRecord(records, baseline, 'user');
+  const newUsers = DOM_PARSER.turnsAfterBaseline(records, baseline, 'user');
   const generating = Boolean(findStopButton() || isGenerating());
-  if (request.submittedUserTurnKey || newUser || generating) {
+  if (request.submittedUserTurnKey || !newUsers || newUsers.length || generating) {
     diagnostic('prompt.submit.blocked', {
       requestId: request.requestId, generating, alreadyAnchored: Boolean(request.submittedUserTurnKey),
-      newUserIndex: newUser?.index ?? -1, turnCount: records.length, baselineCount: baseline.size,
+      boundaryMissing: !newUsers, newUserIndex: newUsers?.at(-1)?.index ?? -1,
+      turnCount: records.length, baselineCount: baseline.size,
     });
-    throw Object.assign(new Error('ChatGPT showed a new turn or active generation before Bridge could send the prompt.'), {
+    const reason = !newUsers ? 'ChatGPT lost the previous conversation boundary before Send.'
+      : 'ChatGPT showed a new turn or active generation before Bridge could send the prompt.';
+    throw Object.assign(new Error(reason), {
       code: 'PROMPT_SUBMIT_UNCERTAIN',
     });
   }
@@ -400,7 +404,8 @@ async function enterPrompt(message, request, options = {}) {
       const liveComposer = findComposer();
       return getActiveRequest() === request && location.pathname === pathname
         && composerMatchesText(liveComposer, expectedText) && (!library || library.matches(liveComposer, mentions))
-        && (options.attachmentsReady?.() ?? true);
+        && (options.attachmentsReady?.() ?? true)
+        && (!baselineTurnKeys.size || DOM_PARSER.turnsAfterBaseline(promptTurnRecords(), baselineTurnKeys, 'user') !== null);
     };
     let ready = await waitForPromptSendButton(request, 10_000, matches);
     if (!ready) {

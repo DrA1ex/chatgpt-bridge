@@ -102,7 +102,7 @@ function adoptSubmittedUserTurn(request, baselineTurnKeys, { kind = 'prompt', re
   const expectedText = String(request.pendingSubmittedTurnExpectedText || '');
   const candidate = DOM_PARSER.selectLatestMatchingNewTurnRecord(records, baseline, 'user', expectedText);
   if (!candidate) {
-    const unmatched = DOM_PARSER.newTurnRecords(records, baseline, 'user');
+    const unmatched = DOM_PARSER.turnsAfterBaseline(records, baseline, 'user') ?? [];
     if (unmatched.length && expectedText) {
       const mismatchSignature = unmatched.map((record) => `${record.key}:${simpleHash(record.text || '')}`).join('|');
       if (mismatchSignature !== request.lastUserTurnMismatchSignature) {

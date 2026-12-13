@@ -569,19 +569,22 @@
     return Boolean((trigger && labelledBy.includes(trigger)) || (controls && menu && controls === menu));
   }
 
-  function newTurnRecords(records, baselineKeys, role) {
+  // null means that order is unknown. An empty list means the boundary is
+  // visible (or the chat started empty) but no later record has this role.
+  function turnsAfterBaseline(records, baselineKeys, role) {
     const list = Array.isArray(records) ? records : [];
     const baseline = new Set(baselineKeys || []);
     const expectedRole = String(role || '').trim();
     // A virtualized transcript can prepend previously unmounted pairs. Only
     // order within this sample relative to a known native key proves history.
     const boundary = list.findLastIndex(record => record?.key && baseline.has(record.key));
+    if (baseline.size && boundary < 0) return null;
     return list.filter((record, index) => index > boundary && record?.key
       && (!expectedRole || record.role === expectedRole));
   }
 
   function selectLatestNewTurnRecord(records = [], baselineKeys = [], role = 'user') {
-    return newTurnRecords(records, baselineKeys, role).at(-1) || null;
+    return turnsAfterBaseline(records, baselineKeys, role)?.at(-1) || null;
   }
 
   function userTurnMatchesExpectedText(actualText = '', expectedText = '') {
@@ -606,7 +609,7 @@ ${expectedVisible}
   }
 
   function selectLatestMatchingNewTurnRecord(records = [], baselineKeys = [], role = 'user', expectedText = '') {
-    const candidates = newTurnRecords(records, baselineKeys, role);
+    const candidates = turnsAfterBaseline(records, baselineKeys, role) ?? [];
     if (!normalizeComparable(expectedText)) return candidates[candidates.length - 1] || null;
     const matching = candidates.filter((record) => userTurnMatchesExpectedText(record.text || '', expectedText));
     return matching[matching.length - 1] || null;
@@ -1000,7 +1003,7 @@ ${expectedVisible}
     isConversationDeleteActionDescriptor,
     isConversationDeleteConfirmationDescriptor,
     menuTriggerOwnsMenu,
-    newTurnRecords,
+    turnsAfterBaseline,
     selectLatestNewTurnRecord,
     userTurnMatchesExpectedText,
     selectLatestMatchingNewTurnRecord,
