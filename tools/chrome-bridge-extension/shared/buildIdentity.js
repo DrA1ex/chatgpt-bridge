@@ -5,6 +5,6 @@
   // extension version. It changes whenever a bundled extension release must be
   // distinguishable from another unpacked directory with the same semver.
   globalThis.ChatGptBridgeBuildIdentity = Object.freeze({
-    bundleId: '0e9fd73832b94bdea4c3cb6a50442e56',
+    bundleId: 'f13833327e154d7b9d909b39d3a88b09',
   });
 })();

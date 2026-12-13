@@ -242,14 +242,17 @@ export async function handleEffectReconciliationSettlement(deps, state, message)
 export async function handlePayload(deps, _port, state, payload) {
   if (payload.type === 'hello') {
     const socket = state.ws;
+    if (state.closed || socket?.readyState !== WebSocket.OPEN) return;
     const { lease } = await deps.backgroundState.read(state.tabId);
+    if (state.closed || socket !== state.ws) return;
     // Even recovery results must follow the handshake on a fresh socket.
     await deps.sendProtocolMessage(state, MessageType.TRANSPORT_HELLO, {
       ...withoutType(payload),
       quarantined: lease?.status === 'quarantined',
       quarantineReason: lease?.quarantineReason || '',
     });
-    if (state.closed || !socket || state.ws !== socket) return;
+    if (state.closed || state.ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+    clearTimeout(state.handshakeTimer);
     state.protocolReady = true;
     await beginReloadCommandReconciliation(deps, state);
     if (state.reloadReconciliationCommandIds) await reconcileReloadedCommands(deps, state, payload);
@@ -359,6 +362,10 @@ export function installBackgroundPortRouter(deps) {
       const executeMessage = async () => {
         if (disconnected || (attached && !deps.connections.has(port))) return;
         if (message.type === 'bridge.connect') {
+          if (!Number.isInteger(tabId) || !String(message.page?.contentEpoch || '').trim()) {
+            deps.post(port, { type: 'extension.error', message: 'A Chrome tab and content epoch are required' });
+            return;
+          }
           const adopted = await deps.adoptPageLaunchMetadata(port, message.page || {});
           const launch = adopted || await deps.readLaunchedTab(port?.sender?.tab?.id ?? null);
           if (disconnected) return;

@@ -58,6 +58,7 @@ export async function checkBridgeAuth(state, fetchImpl = globalThis.fetch) {
     const response = await fetchImpl(url, {
       method: 'GET',
       credentials: 'omit',
+      signal: globalThis.AbortSignal?.timeout?.(10_000),
       cache: 'no-store',
     });
     if (response.ok) return { ok: true };

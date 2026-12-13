@@ -872,3 +872,68 @@ test('watchdog cannot overlap an in-flight authentication or reopen a live socke
   await flushBackgroundQueue();
   assert.equal(FakeWebSocket.instances.length, 1);
 });
+
+test('attachment and transport persistence failures recover on the same content port', async () => {
+  const { context, FakeWebSocket, timeouts } = await loadBackground({ fetchImpl: async () => ({ ok: true }) });
+  const session = context.chrome.storage.session;
+  const save = session.set;
+  let fail = true;
+  session.set = async values => {
+    if (fail && Object.values(values).some(value => value?.transport)) {
+      fail = false;
+      throw new Error('Temporary session write failure');
+    }
+    await save(values);
+  };
+  const port = makePort();
+  context.chrome.runtime.onConnect.emit(port);
+  port.onMessage.emit({ type: 'bridge.connect', token: 'test-token', page: { contentEpoch: 'document' } });
+  await flushBackgroundQueue();
+  assert.equal(FakeWebSocket.instances.length, 0);
+  assert.equal(await vm.runInContext('connectionWatchdog.run()', context), 1);
+  const first = FakeWebSocket.instances[0];
+  fail = true;
+  first.readyState = FakeWebSocket.OPEN;
+  first.emit('open');
+  await flushBackgroundQueue();
+  assert.equal(first.closed, true);
+  assert.equal(port.messages.some(m => m.type === 'extension.connected'), false);
+  const retries = timeouts.filter(timer => timer.delay === 1500 && !timer.cleared);
+  assert.equal(retries.length, 1);
+  retries[0].fn();
+  await flushBackgroundQueue();
+  const second = FakeWebSocket.instances[1];
+  second.readyState = FakeWebSocket.OPEN;
+  second.emit('open');
+  first.emit('close');
+  await flushBackgroundQueue();
+  assert.equal(port.messages.filter(m => m.type === 'extension.connected').length, 1);
+  port.onDisconnect.emit();
+  await flushBackgroundQueue();
+  assert.equal((await vm.runInContext('backgroundState.read(7)', context)).transport.connected, false);
+});
+
+test('invalid replacement cannot displace a valid port and a missing content hello expires', async () => {
+  const { context, FakeWebSocket, timeouts } = await loadBackground({ fetchImpl: async () => ({ ok: true }) });
+  const connect = async page => {
+    const port = makePort();
+    context.chrome.runtime.onConnect.emit(port);
+    port.onMessage.emit({ type: 'bridge.connect', token: 'test-token', page });
+    await flushBackgroundQueue();
+    return port;
+  };
+  const port = await connect({ contentEpoch: 'document' });
+  const socket = FakeWebSocket.instances[0];
+  socket.readyState = FakeWebSocket.OPEN;
+  socket.emit('open');
+  await flushBackgroundQueue();
+  const invalid = await connect({});
+  assert.equal(socket.closed, undefined);
+  assert.equal(invalid.messages.at(-1).type, 'extension.error');
+  const deadline = timeouts.find(timer => timer.delay === 20000 && !timer.cleared);
+  deadline.fn();
+  await flushBackgroundQueue();
+  assert.equal(socket.closed, true);
+  assert.equal(port.messages.at(-1).status, 'extension disconnected');
+  assert.equal(timeouts.filter(timer => timer.delay === 1500 && !timer.cleared).length, 1);
+});

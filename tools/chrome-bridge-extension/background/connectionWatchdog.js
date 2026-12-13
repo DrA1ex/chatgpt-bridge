@@ -12,7 +12,7 @@ export function createConnectionWatchdog({ alarms, connections, openConnection, 
   async function run() {
     const retries = [];
     for (const state of connections.values()) {
-      if (!state || state.closed || state.opening || state.attached === false || socketAlive(state)) continue;
+      if (!state || state.closed || state.opening || socketAlive(state)) continue;
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
       retries.push(Promise.resolve(openConnection(state)));
