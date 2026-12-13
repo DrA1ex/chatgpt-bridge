@@ -58,7 +58,7 @@ function harness(tabId = 141) {
     createEnvelopeDraft: outbox.createEnvelopeDraft,
     sendProtocolMessage: outbox.sendProtocolMessage,
     flushCriticalOutbox: outbox.flushCriticalOutbox,
-    replayCriticalOutbox: outbox.replayCriticalOutbox,
+    handleTransportAck: outbox.handleTransportAck,
     scheduleReleaseDeadline() {},
     restore() {
       if (previousWebSocket === undefined) delete globalThis.WebSocket;

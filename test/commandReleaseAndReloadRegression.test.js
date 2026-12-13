@@ -99,7 +99,7 @@ function backgroundHarness(tabId = 91) {
     createEnvelopeDraft: outbox.createEnvelopeDraft,
     sendProtocolMessage: outbox.sendProtocolMessage,
     flushCriticalOutbox: outbox.flushCriticalOutbox,
-    replayCriticalOutbox: outbox.replayCriticalOutbox,
+    handleTransportAck: outbox.handleTransportAck,
     scheduleReleaseDeadline() {},
     restore() { if (previousWebSocket === undefined) delete globalThis.WebSocket; else globalThis.WebSocket = previousWebSocket; },
   };
@@ -1093,4 +1093,91 @@ test('quarantine survives a document change and is published in the first handsh
   assert.equal((await h.backgroundState.read(h.state.tabId)).lease.status, 'quarantined');
   assert.equal(h.sent[0].body.quarantined, true);
   assert.equal(h.sent[0].body.quarantineReason, 'release outcome is unresolved');
+});
+
+test('pending results are sent once per socket and only the exact ACK removes them', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  for (const id of ['one', 'two']) {
+    await h.sendProtocolMessage(h.state, ExtensionMessageType.COMMAND_REJECTED, { commandId: id, code: 'BUSY', message: 'busy' }, { messageId: id });
+  }
+  async function ack(sequence, ackMessageId, reason = '') {
+    await handleServerEnvelope({ ...h, envelope: createExtensionEnvelope(ExtensionMessageType.TRANSPORT_ACK, {
+      ackMessageId, acceptedSequence: sequence, accepted: !reason, reason,
+    }, {
+      causationId: ackMessageId,
+      source: { clientId: 'server', tabId: h.state.tabId, backgroundEpoch: 'server-regression', contentEpoch: '', sequence },
+    }) });
+  }
+  await ack(1, 'other');
+  await ack(2, 'two', 'duplicate_message');
+  await Promise.all([h.flushCriticalOutbox(h.state), h.flushCriticalOutbox(h.state)]);
+  assert.deepEqual(h.sent.map(item => item.messageId), ['one', 'two']);
+  h.state.ws = { ...h.state.ws };
+  await h.flushCriticalOutbox(h.state);
+  assert.deepEqual(h.sent.map(item => item.messageId), ['one', 'two', 'one']);
+  await ack(3, 'one');
+  assert.equal((await h.backgroundState.read(h.state.tabId)).outbox.length, 0);
+});
+
+test('direct tab traffic cannot overtake a paused outbox send after sequence reservation', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  const envelope = h.createEnvelopeDraft(h.state, ExtensionMessageType.COMMAND_RESULT, { commandId: 'first', resultType: 'models.snapshot' });
+  await h.backgroundState.transition(h.state.tabId, { type: 'outbox.enqueued', envelope });
+  const transition = h.backgroundState.transition.bind(h.backgroundState);
+  const reserved = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  h.backgroundState.transition = async (id, event) => {
+    if (event.type === 'outbox.resequenced') {
+      reserved.resolve();
+      await resume.promise;
+    }
+    return transition(id, event);
+  };
+  const replay = h.flushCriticalOutbox(h.state);
+  await reserved.promise;
+  const direct = h.sendProtocolMessage(h.state, ExtensionMessageType.TRANSPORT_PONG, {});
+  await new Promise(resolve => setImmediate(resolve));
+  resume.resolve();
+  await Promise.all([replay, direct]);
+  assert.deepEqual(h.sent.map(item => item.source.sequence), [1, 2]);
+});
+
+test('a send failure after durable enqueue defers delivery without undoing the result', async t => {
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  const send = h.state.ws.send;
+  h.state.ws.send = () => { throw new Error('Socket closing'); };
+  const result = await h.sendProtocolMessage(h.state, ExtensionMessageType.COMMAND_REJECTED, { commandId: 'test', code: 'BUSY', message: 'busy' });
+  h.state.ws.send = send;
+  await h.flushCriticalOutbox(h.state);
+  assert.deepEqual(h.sent.map(item => item.messageId), [result.messageId]);
+});
+
+test('lost and transiently rejected ACKs retry durable messages without dispatching another operation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = backgroundHarness();
+  t.after(() => h.restore());
+  await initializeHarness(h);
+  for (const id of ['lost', 'transient', 'permanent']) {
+    await h.sendProtocolMessage(h.state, ExtensionMessageType.COMMAND_REJECTED,
+      { commandId: id, code: 'BUSY', message: 'busy' }, { messageId: id });
+  }
+  for (const [sequence, id, reason] of [[1, 'transient', 'canonical_commit_failed'], [2, 'permanent', 'lease_rejected']]) {
+    await handleServerEnvelope({ ...h, envelope: createExtensionEnvelope(ExtensionMessageType.TRANSPORT_ACK, {
+      ackMessageId: id, acceptedSequence: sequence, accepted: false, reason,
+    }, {
+      causationId: id,
+      source: { clientId: 'server', tabId: h.state.tabId, backgroundEpoch: 'server-regression', contentEpoch: '', sequence },
+    }) });
+  }
+  t.mock.timers.tick(15_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.sent.map(item => item.messageId), ['lost', 'transient', 'permanent', 'lost', 'transient']);
+  assert.equal((await h.backgroundState.read(h.state.tabId)).outbox.length, 3);
+  assert.equal(h.posted.length, 0);
 });

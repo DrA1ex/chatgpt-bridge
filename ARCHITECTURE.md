@@ -7,8 +7,8 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 Candidate source versions for this checkout (not a deployment claim):
 
 - bridge package: `6.6.2`;
-- extension package: `2.9.41`;
-- content runtime: `4.9.41`;
+- extension package: `2.9.42`;
+- content runtime: `4.9.42`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
@@ -98,7 +98,7 @@ Command contracts are disjoint:
 
 On receipt of an effect-backed command, the background atomically persists the command record, the dispatched BrowserEffect record, and the exact `command.accepted` outbox envelope before content may execute the DOM adapter. The terminal BrowserEffect reducer transition atomically persists the effect/derived command state and one exact immutable terminal outbox envelope. No terminal message is reconstructed later from records, and there is no parallel `reportedAt` lifecycle. If an effect-backed content handler throws outside its normal typed adapter result, the router durably settles that exact current effect as `uncertain`; it never leaves the dispatched record hanging and never emits a competing command terminal.
 
-Critical outbox ACK uses exact `messageId`. Normal `tab.observation` messages are replaceable telemetry and are not persisted. Concurrent flush requests rerun against persisted outbox state; they do not scan or synthesize command/effect results. Large read-only diagnostic results, such as sanitized page layout capture, travel as bounded non-terminal `command.progress` chunks; only compact completion metadata enters the durable terminal outbox, and the server rejects missing or length-mismatched chunks explicitly.
+Critical outbox ACK uses exact `messageId`. Direct sends and replay share one sequence-ordered queue per tab. A socket waits for each outstanding ACK before repeating a message. Missing ACKs and transient commit failures retry the persisted envelope after 15 seconds. A new socket replays unacknowledged messages after hello. Normal `tab.observation` messages are replaceable telemetry and are not persisted. Concurrent flush requests rerun against persisted outbox state; they do not scan or synthesize command/effect results. Large read-only diagnostic results, such as sanitized page layout capture, travel as bounded non-terminal `command.progress` chunks; only compact completion metadata enters the durable terminal outbox, and the server rejects missing or length-mismatched chunks explicitly.
 
 Schema-6 tab runtime persistence is byte-bounded before every `chrome.storage.session` write. Compaction removes only old terminal history and summarizes oversized terminal diagnostics; the active lease, planned/dispatched/uncertain commands and effects, recovery evidence, download captures, and every record referenced by the critical outbox remain exact. A quota failure triggers one more aggressive compaction attempt before the transition is rejected. Once a terminal reducer transition and its exact outbox envelope are durably committed, a later WebSocket flush or resequencing failure cannot roll that commit back or be reported as effect-persistence failure; replay is deferred from the persisted envelope.
 

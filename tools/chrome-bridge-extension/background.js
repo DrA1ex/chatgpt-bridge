@@ -71,7 +71,7 @@ function summarize(payload = {}) {
     eventType: payload.event?.type,
   };
 }
-const { createEnvelopeDraft, flushCriticalOutbox, sendProtocolMessage } = createProtocolOutbox({
+const { createEnvelopeDraft, flushCriticalOutbox, sendProtocolMessage, handleTransportAck } = createProtocolOutbox({
   backgroundEpoch, backgroundState, post, summarize,
 });
 const releaseDeadlineTimers = new Map();
@@ -241,7 +241,7 @@ const {
 
 const { connectWebSocket, closeConnection, openConnection } = createTabConnections({
   connections, backgroundEpoch, backgroundState, tabOperations, safeBridgeServerUrl, readLaunchedTab,
-  restoreDownloadCapturesForPort, post, sendProtocolMessage, createEnvelopeDraft, flushCriticalOutbox,
+  restoreDownloadCapturesForPort, post, sendProtocolMessage, createEnvelopeDraft, flushCriticalOutbox, handleTransportAck,
   scheduleReleaseDeadline,
 });
 const connectionWatchdog = createConnectionWatchdog({

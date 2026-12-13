@@ -20,7 +20,7 @@ function wsUrl(serverUrl, token) {
 export function createTabConnections({
   connections, backgroundEpoch, backgroundState, tabOperations, safeBridgeServerUrl, readLaunchedTab,
   restoreDownloadCapturesForPort, post, sendProtocolMessage, createEnvelopeDraft, flushCriticalOutbox,
-  scheduleReleaseDeadline,
+  handleTransportAck, scheduleReleaseDeadline,
 }) {
   function closeConnection(port, reason = 'reconnect') {
     const state = connections.get(port);
@@ -173,6 +173,7 @@ export function createTabConnections({
         sendProtocolMessage,
         createEnvelopeDraft,
         flushCriticalOutbox,
+        handleTransportAck,
         scheduleReleaseDeadline,
         post,
       }), serverEnvelopeQueueOptions(envelope)).catch((error) => {

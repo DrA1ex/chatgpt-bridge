@@ -145,7 +145,7 @@ function backgroundEffectReconciliationEvidence(runtime = {}, payload = {}) {
 }
 
 export async function handleServerEnvelope({
-  state, envelope, backgroundState, sendProtocolMessage, createEnvelopeDraft, flushCriticalOutbox, scheduleReleaseDeadline, post,
+  state, envelope, backgroundState, sendProtocolMessage, createEnvelopeDraft, flushCriticalOutbox, handleTransportAck, scheduleReleaseDeadline, post,
 }) {
   const payload = envelope.body;
   const sourceEpoch = String(envelope.source.backgroundEpoch || '');
@@ -167,21 +167,7 @@ export async function handleServerEnvelope({
   }
 
   if (envelope.messageType === MessageType.TRANSPORT_ACK) {
-    const accepted = payload.accepted !== false || payload.reason === 'duplicate_message';
-    if (!accepted) {
-      await backgroundState.transition(state.tabId, {
-        type: 'transport.ack_rejected', messageId: String(payload.ackMessageId || ''),
-        reason: String(payload.reason || 'server_rejected'), contentEpoch: state.contentEpoch,
-      });
-      return;
-    }
-    const ack = await backgroundState.transition(state.tabId, {
-      type: 'outbox.acknowledged', messageId: String(payload.ackMessageId || ''),
-      sequence: Number(payload.acceptedSequence) || 0, contentEpoch: state.contentEpoch,
-    });
-    if (!ack.accepted && ack.reason !== 'outbox_message_missing') throw new Error(`Transport ACK rejected: ${ack.reason}`);
-    await flushCriticalOutbox(state);
-    return;
+    return handleTransportAck(state, payload, received.state);
   }
 
   if (envelope.messageType === MessageType.COMMAND_EXECUTE) {
