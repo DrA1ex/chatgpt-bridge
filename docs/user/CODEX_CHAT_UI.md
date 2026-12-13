@@ -97,6 +97,8 @@ Choose a literal filename, a glob using `*` and `?`, or the sole eligible file i
 
 **Preview rollover** shows the opener, expected files, and whether the current selection would stop rollover. **Test file matching** checks the selected chat's history without downloading files. A checkpoint can be saved on a signal, every N completed turns, or during rollover. Checkpoint history shows the saved name, byte count and digest.
 
+For scheduled snapshots, Bridge also checks the completed reply in chat history if the page did not expose a matching download. If ChatGPT returns 404 for a repeated file link, Bridge checks earlier completed replies on the same branch for the exact same file path, newest first. It stops at a different matching file, an ambiguous selection or another download error. The saved checkpoint identifies the reply that supplied the bytes.
+
 Bridge reads the file and checks ZIP metadata when it tracks progress or saves a checkpoint. Turn on **Enforce ZIP limits for checkpoints** to apply the server's `ZIP_MAX_ENTRIES` and `ZIP_MAX_UNCOMPRESSED_SIZE` settings, which default to 5,000 entries and 500 MiB. This option is off by default. Checkpoints have a separate 100 MiB limit on the file as stored. Workflows that extract or apply ZIPs use their own validation limits.
 
 If a checkpoint shares a starting file’s name, Bridge uses the starting file once when the verified bytes match. Different bytes stop rollover before tab creation. A template that renders an empty opener also stops rollover.

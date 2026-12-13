@@ -46,14 +46,20 @@ function eligible(artifact) {
     || (artifact.kind === 'action' && artifact.downloadActionPresent === true && /\.[a-z][a-z0-9]{0,11}$/i.test(artifact.name));
 }
 
-function localCandidates(thread, turn) {
-  if (!thread || thread.archived || !turn || turn.threadId !== thread.id || turn.status !== 'completed') return [];
+function completedSource(thread, turn) {
+  if (!thread || thread.archived || !turn || turn.threadId !== thread.id || turn.status !== 'completed') return null;
   const response = turn.output?.response || turn.output;
   const sessionId = response?.session?.id || response?.sessionId || turn.input?.sessionId;
   const sourceClientId = response?.sourceClientId;
   const sourceTurnKey = response?.turnKey || response?.sourceTurnKey;
-  if (!isConcreteChatSessionId(sessionId) || sessionId !== thread.sessionId || !sourceClientId || !sourceTurnKey) return [];
-  const messageId = String(response?.messageId || sourceTurnKey).replace(/^assistant:/, '');
+  if (!isConcreteChatSessionId(sessionId) || sessionId !== thread.sessionId || !sourceClientId) return null;
+  return { sessionId, sourceClientId, sourceTurnKey, messageId: response.messageId };
+}
+
+function localCandidates(thread, turn, source = completedSource(thread, turn)) {
+  if (!source?.sourceTurnKey) return [];
+  const { sessionId, sourceClientId, sourceTurnKey } = source;
+  const messageId = String(source.messageId || sourceTurnKey).replace(/^assistant:/, '');
   return (turn.output.artifacts || []).filter(artifact => eligible(artifact) && artifact.requestId === turn.id
     && artifact.sourceClientId === sourceClientId && artifact.sourceTurnKey === sourceTurnKey
     && (!artifact.sessionId || artifact.sessionId === sessionId)).map(artifact => ({ artifact,
@@ -75,6 +81,23 @@ function matchingCandidates(group, match) {
   })).values()];
 }
 
+// A later reply may repeat a sandbox link whose bytes are only served for
+// the original message. Each read keeps its own verified message identity.
+async function selectHistoryReference(groups, clientId, select) {
+  const [latest] = groups[0];
+  const missingReferences = [];
+  let result = await select(groups[0], clientId);
+  for (const group of groups.slice(1)) {
+    if (result.code !== 'HISTORY_FILE_NOT_FOUND' || !latest.owner.historySource || !latest.owner.url) break;
+    const [prior] = group;
+    if (group.length !== 1 || !prior.owner.historySource || prior.sessionId !== latest.sessionId
+      || prior.owner.url !== latest.owner.url || prior.artifact.name !== latest.artifact.name) break;
+    missingReferences.push(result);
+    result = await select(group, clientId);
+  }
+  return missingReferences.length ? { ...result, missingReferences } : result;
+}
+
 export class LoopCheckpoints {
   constructor({ files, fileStore, metadataStore, turnManager, bridge }) {
     Object.assign(this, { files, fileStore, metadataStore, turnManager, bridge });
@@ -88,28 +111,40 @@ export class LoopCheckpoints {
       sourceClientId: clientId, signal, preview, retain, previousFailures, checkArchiveLimits: policy.checkArchiveLimits === true,
     });
     const noMatch = { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
+    const matchingGroups = groups => groups.map(group => matchingCandidates(group, match)).filter(group => group.length);
     if (turnId) {
       const thread = await this.metadataStore?.getThread?.(threadId);
-      const matches = matchingCandidates(localCandidates(thread, await this.turnManager.getTurn(turnId)), match);
-      return matches.length ? select(matches) : noMatch;
+      const turn = await this.turnManager.getTurn(turnId);
+      const source = completedSource(thread, turn);
+      const matches = matchingCandidates(localCandidates(thread, turn, source), match);
+      if (matches.length) return select(matches);
+      // A scheduled snapshot can have a named history link with no DOM artifact.
+      // Scope the lookup to the completed message, never another turn's progress.
+      if (!retain || !source?.messageId || source.sourceClientId !== sourceClientId) return noMatch;
+      const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
+      if (!live?.positions) return noMatch;
+      const groups = matchingGroups(live.groups);
+      const start = groups.findIndex(group => group[0].messageId === source.messageId);
+      return start < 0 ? noMatch : selectHistoryReference(groups.slice(start), live.clientId, select);
     }
 
     const { thread, turns, items } = await this.files.threadHistory(threadId);
     if (!isConcreteChatSessionId(thread.sessionId)) return noMatch;
-    const savedGroups = this.#chatCandidates(thread, turns, items).map(group => matchingCandidates(group, match))
-      .filter(group => group.length);
+    const savedGroups = matchingGroups(this.#chatCandidates(thread, turns, items));
     const saved = savedGroups[0];
 
     const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
     if (live?.positions) {
-      // Use the current branch order for both sources. A saved history window
-      // can end before the latest Loop response or contain a replaced answer.
-      const groups = [
-        ...live.groups.map(group => matchingCandidates(group, match)).filter(group => group.length),
-        ...savedGroups,
-      ].filter(group => live.positions.has(group[0].messageId));
+      // Keep one group per current-branch message. Live history takes precedence
+      // over a saved copy of the same reference.
+      const groups = matchingGroups(live.groups);
+      const liveIds = new Set(groups.map(group => group[0].messageId));
+      for (const group of savedGroups) {
+        const { messageId } = group[0];
+        if (live.positions.has(messageId) && !liveIds.has(messageId)) groups.push(group);
+      }
       groups.sort((a, b) => live.positions.get(b[0].messageId) - live.positions.get(a[0].messageId));
-      return groups.length ? select(groups[0], live.clientId) : noMatch;
+      return groups.length ? selectHistoryReference(groups, live.clientId, select) : noMatch;
     }
     const latestTurn = turns.find(turn => turn.status === 'completed');
     const fromLatestTurn = saved?.[0].owner.requestId && saved[0].turnId === latestTurn?.id;

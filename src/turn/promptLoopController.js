@@ -718,13 +718,16 @@ export class PromptLoopController {
     loop.phase = 'verifying_checkpoint';
     await this.#publish(loop);
     signal.throwIfAborted();
-    const selected = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
+    const { missingReferences = [], ...selected } = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
       sourceClientId: loop.sourceClientId, signal, previousFailures: loop.checkpointFailures, ...options,
     });
     signal.throwIfAborted();
     loop.checkpointStatus = selected;
-    if (selected.state === 'invalid' && selected.file && !loop.checkpointFailures.includes(selected)) {
-      loop.checkpointFailures.push({ ...selected, iteration: loop.iteration });
+    for (const failure of [...missingReferences, selected]) {
+      if (failure.state !== 'invalid' || !failure.file) continue;
+      if (loop.checkpointFailures.some(({ file }) => file.artifactId === failure.file.artifactId
+        && file.turnId === failure.file.turnId)) continue;
+      loop.checkpointFailures.push({ ...failure, iteration: loop.iteration });
     }
     return selected;
   }

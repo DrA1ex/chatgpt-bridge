@@ -79,6 +79,11 @@
               code: 'UPLOAD_IDENTITY_CHANGED',
             });
           }
+          if (!uploaded && resolved.fileReferenced === true && resolved.reason === 'http_404') {
+            throw Object.assign(new Error('ChatGPT has no download for this file in the selected message.'), {
+              code: 'HISTORY_FILE_NOT_FOUND',
+            });
+          }
           if (resolved.status !== 'available') {
             throw new Error(`ChatGPT could not provide this file (${resolved.reason || resolved.status})`);
           }

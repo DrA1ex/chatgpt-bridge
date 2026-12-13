@@ -886,3 +886,34 @@ test('canonical history excludes intermediate non-final assistant messages', asy
     user, { id: 'final-answer', role: 'assistant', text: 'Final answer' },
   ]);
 });
+
+test('only a verified generated file missing at the message download endpoint reports a missing reference', async () => {
+  const chat = record();
+  const reference = 'sandbox:/mnt/data/repeated.tar.zst';
+  chat.mapping['assistant-node'].message.content.parts = [`[Archive](${reference})`];
+  let missingRecord = false;
+  const sandbox = vm.createContext({ location: new URL(url), URL, AbortController, setTimeout, clearTimeout,
+    fetch: async target => {
+      if (target.endsWith('/api/auth/session')) return Response.json({ accessToken: 'test' });
+      if (missingRecord || target.includes('/interpreter/download')) return new Response('', { status: 404 });
+      return Response.json(chat);
+    },
+  });
+  for (const file of ['shared/transferIntegrity', 'shared/artifactImage', 'content/conversationReconciliation', 'content/artifactTransfer']) {
+    vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/${file}.js`, 'utf8'), sandbox);
+  }
+  const sent = [];
+  const transfer = sandbox.ChatGptArtifactTransfer.createArtifactTransfer({
+    CONFIG: {}, isBrowserOnlyArtifactUrl: () => false, isCurrentPageNavigationUrl: () => false,
+    diagnostic() {}, send: body => sent.push(body),
+  });
+  const command = { commandId: 'read', type: 'artifact.history.read',
+    artifact: { id: 'archive', kind: 'file', name: 'repeated.tar.zst', url: reference,
+      historySource: { sessionId: 'conversation', messageId: 'assistant' } } };
+  await transfer.handleArtifactFetch(command);
+  const missing = sent.pop();
+  assert.equal(missing.code, 'HISTORY_FILE_NOT_FOUND', missing.message);
+  missingRecord = true;
+  await transfer.handleArtifactFetch(command);
+  assert.equal(sent.pop().code, 'ARTIFACT_MATERIALIZATION_FAILED');
+});
