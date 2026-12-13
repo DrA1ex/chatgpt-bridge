@@ -137,6 +137,7 @@ test('an unpersisted physical result is not published as a canonical effect resu
 });
 
 for (const [kind, code, provenNotExecuted] of [
+  ['attachments.upload', 'ATTACHMENT_UPLOAD_FAILED', false],
   ['attachments.upload', 'ATTACHMENT_UPLOAD_UNCONFIRMED', false],
   ['prompt.submit', 'PROMPT_SUBMIT_NOT_READY', true],
 ]) test(`${code} settles as a terminal preparation failure`, async () => {

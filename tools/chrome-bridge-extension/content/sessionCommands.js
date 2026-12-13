@@ -646,7 +646,7 @@ async function deleteCurrentSessionSafely({ expectedSessionId, expectedUrl }) {
   return { deleted: true, deletedSessionId: before.currentId, beforeUrl: before.currentCanonical, afterUrl: location.href, confirmed: true };
 }
 
-async function openNewSession() {
+function navigateToNewSession() {
   const button = Array.from(document.querySelectorAll('a, button, [role="button"]')).find((element) => {
     if (!isVisible(element)) return false;
     const text = [element.getAttribute('aria-label'), element.getAttribute('title'), element.getAttribute('data-testid'), visibleText(element)].filter(Boolean).join(' ');
@@ -654,16 +654,34 @@ async function openNewSession() {
   });
   if (button) button.click();
   else location.href = '/';
-  const ready = await waitForNewSession();
-  if (!ready || location.pathname !== '/') throw new Error('Could not verify an empty new ChatGPT conversation.');
+}
+
+async function openNewSession({ reuseHome = false, acceptDraft } = {}) {
+  if (!reuseHome || location.pathname !== '/') navigateToNewSession();
+  const ready = await waitForNewSession(acceptDraft);
+  if (!ready || location.pathname !== '/') {
+    const page = chatPageReadiness();
+    if (location.pathname === '/' && page.ready && page.composer && !getTurnNodes().length
+      && !newSessionComposerReady(page.composer, acceptDraft)) {
+      throw new Error('The new ChatGPT chat already has a draft or attachments. Save or clear them before retrying. The prompt was not sent.');
+    }
+    throw new Error('Could not verify an empty new ChatGPT conversation.');
+  }
   return getCurrentSession();
 }
 
-function waitForNewSession() {
+function newSessionComposerReady(composer, acceptDraft) {
+  const form = composer.closest?.('form');
+  if (form?.querySelector?.('[data-composer-attachments] button, [data-composer-attachments] [role="progressbar"]')) return false;
+  const empty = !String(composer.value ?? composer.textContent ?? '').trim();
+  return empty || Boolean(acceptDraft?.(composer));
+}
+
+function waitForNewSession(acceptDraft) {
   const timeoutMs = Math.max(250, Number(CONFIG.sessionSelectTimeoutMs) || 6000);
   return waitForStableSession((url, page) => new URL(url).pathname === '/'
     && getTurnNodes().length === 0 && page.composer
-    && !String(page.composer.value ?? page.composer.textContent ?? '').trim(), timeoutMs);
+    && newSessionComposerReady(page.composer, acceptDraft), timeoutMs);
 }
 
 async function selectSessionById(sessionId) {

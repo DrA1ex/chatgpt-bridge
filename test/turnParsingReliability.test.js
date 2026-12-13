@@ -116,6 +116,15 @@ test('page-level errors remain visible outside individual turn ownership', async
   assert.equal(parser.snapshots.readLatestAssistantSnapshot().hasError, true);
 });
 
+test('a CSS-hidden conversation retained beside the new chat cannot supply any turns', async () => {
+  const parser = await createAssistantFixtureParser();
+  const html = await fs.readFile(new URL('./fixtures/chat-dom/new-chat-restored-loop.html', import.meta.url), 'utf8');
+  parser.mount(html);
+  assert.equal(parser.snapshots.getTurnNodes().length, 0);
+  parser.mount(html.replace('display:none', 'display:contents'));
+  assert.equal(parser.snapshots.getTurnNodes().length, 2);
+});
+
 test('hidden historical message copies cannot become the latest visible response', async () => {
   const parser = await createAssistantFixtureParser();
   parser.mount(`<main>${user('current-user')}${assistant('current', '<p>Current answer</p>')}

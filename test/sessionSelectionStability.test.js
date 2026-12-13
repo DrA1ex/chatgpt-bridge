@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
+import { loopPrompt } from '../src/turn/promptLoopRules.js';
+import { bootstrapExtensionContentRuntime } from './helpers/extensionContentRuntime.js';
+import { createAssistantFixtureParser } from './helpers/offlineChatDom.js';
 
 const SESSION_COMMANDS = await fs.readFile(
   path.resolve('tools/chrome-bridge-extension/content/sessionCommands.js'),
@@ -120,7 +123,52 @@ for (const outcome of ['late route', 'unchanged route', 'stale transcript', 'exi
     if (outcome === 'late route') {
       assert.equal((await api.openNewSession()).id, 'new');
       assert.ok(now >= 1_600);
-    } else await assert.rejects(api.openNewSession(), /empty new ChatGPT conversation/);
+    } else await assert.rejects(api.openNewSession(), outcome === 'existing draft' ? /already has a draft/ : /empty new ChatGPT conversation/);
     assert.equal(clicks, 1);
   });
 }
+
+test('new Loop can prepare a tar.xz beside its restored Library draft but preserves unrelated drafts', async () => {
+  const { sandbox } = await bootstrapExtensionContentRuntime();
+  const parser = await createAssistantFixtureParser();
+  const fixture = await fs.readFile(new URL('./fixtures/chat-dom/new-chat-restored-loop.html', import.meta.url), 'utf8');
+  const { message, references } = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/library-composer-readiness.json', import.meta.url)));
+  const prompt = { message: loopPrompt(message, 'BRIDGEDONE-' + 'b'.repeat(48)),
+    attachments: [...references, { name: 'archive.tar.xz', size: 45_525_464 }] };
+  let now = 0;
+  let clicks = 0;
+  sandbox.Date = { now: () => now };
+  const button = {
+    getAttribute: name => name === 'aria-label' ? 'New chat' : null,
+    click() { clicks++; sandbox.location.pathname = '/'; },
+  };
+  sandbox.document.querySelectorAll = () => [button];
+  const config = { pageReadySettleMs: 200, sessionSelectTimeoutMs: 600 };
+  let composer;
+  const sessions = sandbox.ChatGptSessionCommands.createSessionCommands({
+    CONFIG: config, isVisible: () => true, visibleText: () => '', delay: async ms => { now += ms; },
+    getTurnNodes: parser.snapshots.getTurnNodes,
+    chatPageReadiness: () => ({ ready: true, url: sandbox.location.href, composer }),
+  });
+  const preparation = sandbox.ChatGptRequestPreparation.createRequestPreparation({
+    CONFIG: config, emitChatEvent() {}, openNewSession: sessions.openNewSession,
+  });
+  const prepare = () => preparation.applySessionOptions({ newSession: true, loopTarget: 'new' }, {}, prompt);
+  const restored = [loopPrompt(message, 'BRIDGEDONE-' + 'a'.repeat(48)), ...references.map(item => item.name)].join('\n\n');
+  for (const scenario of ['matching', 'different text', 'different library', 'different file', 'old upload', 'matching on home']) {
+    sandbox.location.pathname = scenario.endsWith('on home') ? '/' : '/c/previous';
+    let html = fixture;
+    if (scenario === 'different library') html = html.replace('libfile_000000000002', 'libfile_000000000099');
+    if (scenario === 'different file') html = html.replace('"file_000000000002"', '"file_000000000099"');
+    if (scenario === 'old upload') html = html.replace('data-composer-attachments>', 'data-composer-attachments><button>other.zip</button>');
+    const root = parser.mount(html);
+    composer = root.querySelector('[role="main"] .ProseMirror');
+    const text = scenario === 'different text' ? 'My own draft' : restored;
+    Object.defineProperty(composer, 'innerText', { value: text });
+    const before = clicks;
+    if (scenario.startsWith('matching')) await prepare();
+    else await assert.rejects(prepare(), /already has a draft or attachments/);
+    assert.equal(composer.innerText, text);
+    assert.equal(clicks - before, scenario.endsWith('on home') ? 0 : 1);
+  }
+});

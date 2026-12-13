@@ -14,7 +14,6 @@
       findChatMain,
       findComposer,
       getCurrentSession,
-      getTurnNodes,
       isVisible,
       openNewSession,
       readIntelligenceState,
@@ -112,14 +111,32 @@
       throw new Error(`CHAT_PAGE_NOT_READY: ChatGPT composer did not become stable during ${stage} after ${timeoutMs}ms`);
     }
   
-    async function applySessionOptions(options, request) {
+    function matchingLoopDraft({ message = '', attachments = [] }) {
+      const library = globalThis.ChatGptLibraryFileMentions;
+      const references = attachments.filter(item => item.libraryReference).map(library.parse);
+      const expected = [message, ...references.map(file => file.name)].join('\n');
+      // A new run generates a fresh completion marker. Only ignore that
+      // token in the protocol, never in the task or the attachment names.
+      function comparable(text) {
+        const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        const protocol = lines.lastIndexOf('[Completion protocol]');
+        if (protocol < 0 || !/\bBRIDGEDONE-[a-f0-9]{48}$/.test(lines[protocol + 1])) return '';
+        lines[protocol + 1] = lines[protocol + 1].replace(/BRIDGEDONE-[a-f0-9]{48}$/, 'BRIDGEDONE');
+        return lines.join('\n');
+      }
+      const target = comparable(expected);
+      return composer => Boolean(target && comparable(composer.innerText || '') === target
+        && library.matches(composer, references));
+    }
+
+    async function applySessionOptions(options, request, prompt = {}) {
       if (options.newSession) {
-        const page = chatPageReadiness();
-        if (page.ready && location.pathname === '/' && getTurnNodes?.().length === 0
-          && !String(page.composer.value ?? page.composer.textContent ?? '').trim()) return;
         stablePage = null;
         emitChatEvent(request, 'session.new.started');
-        const session = await openNewSession();
+        const session = await openNewSession({
+          reuseHome: true,
+          acceptDraft: options.loopTarget === 'new' ? matchingLoopDraft(prompt) : null,
+        });
         emitChatEvent(request, 'session.new.done', { session });
         return;
       }

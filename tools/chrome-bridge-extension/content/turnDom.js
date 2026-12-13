@@ -138,13 +138,29 @@
       return '';
     }
 
+    function hiddenConversation(main) {
+      // The app shell can retain the previous main under a CSS-hidden
+      // wrapper without hidden/inert attributes. A display:contents wrapper
+      // and the hidden markers inside a visible transcript are both valid.
+      for (let node = main; node; node = node.parentElement) {
+        if (globalThis.getComputedStyle?.(node)?.display === 'none') return true;
+      }
+      return false;
+    }
+
     function getTurnNodes() {
       // Resolve each message to its owning turn. Do not switch the entire page
       // to one selector family when wrapped and unwrapped messages coexist.
       const result = [];
       const presentation = [];
+      const hiddenMains = new Map();
       const DISCOVERY_SELECTOR = `${TURN_SELECTOR}, ${MESSAGE_SELECTOR}, ${SEARCH_UNIT_SELECTOR}, ${ASSISTANT_MARKER}, ${USER_BUBBLE_SELECTOR}, h4.sr-only`;
       for (const node of Array.from(document.querySelectorAll(DISCOVERY_SELECTOR))) {
+        const main = node.closest?.('main, [role="main"]');
+        if (main) {
+          if (!hiddenMains.has(main)) hiddenMains.set(main, hiddenConversation(main));
+          if (hiddenMains.get(main)) continue;
+        }
         // The marker is hidden, but its owning assistant branch is visible.
         if (node.matches?.(ASSISTANT_MARKER)) {
           const branch = assistantBranch(node);

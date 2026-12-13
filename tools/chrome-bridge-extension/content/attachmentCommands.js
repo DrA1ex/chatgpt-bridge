@@ -33,10 +33,13 @@ async function attachFiles(attachments, request, { effect, timeoutMs, beforeUplo
     try {
       files.push(await attachmentToFile(attachment, reportPreparation));
       reportPreparation();
-      diagnostic('file.prepared', { requestId: request.requestId, id: attachment.id, name: attachment.name, size: attachment.size });
+      diagnostic('file.prepared', { requestId: request.requestId, id: attachment.id, fileName: attachment.name, size: attachment.size });
     } catch (err) {
-      diagnostic('file.prepare_failed', { requestId: request.requestId, id: attachment.id, name: attachment.name, message: err.message });
-      throw err;
+      diagnostic('file.prepare_failed', { requestId: request.requestId, id: attachment.id, fileName: attachment.name, message: err.message });
+      // No input events have been dispatched, even for earlier files in this batch.
+      throw Object.assign(new Error(`Could not prepare ${attachment.name || 'attachment'}: ${err.message}. The prompt was not sent.`, { cause: err }), {
+        code: 'ATTACHMENT_UPLOAD_FAILED',
+      });
     }
   }
 

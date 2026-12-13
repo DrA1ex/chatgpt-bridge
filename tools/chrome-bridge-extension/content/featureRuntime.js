@@ -138,7 +138,6 @@
       findChatMain,
       findComposer,
       getCurrentSession: sessionApi.getCurrentSession,
-      getTurnNodes: turnApi.getTurnNodes,
       isVisible,
       openNewSession: sessionApi.openNewSession,
       readIntelligenceState: intelligenceApi.readIntelligenceState,

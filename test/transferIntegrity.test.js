@@ -166,7 +166,7 @@ for (const scenario of [
       assert.deepEqual(inputEvents, ['input', 'change']);
       assert.equal(await input.files[0].text(), scenario.content);
     } else {
-      await assert.rejects(pending, /Attachment size mismatch/);
+      await assert.rejects(pending, { code: 'ATTACHMENT_UPLOAD_FAILED', message: /Attachment size mismatch/ });
       assert.deepEqual(inputEvents, []);
     }
   });

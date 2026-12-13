@@ -168,7 +168,9 @@
             previousSessionId: String(getCurrentSession()?.id || ''),
           };
           await runObservedRequestEffect(request, currentStepKind, async () => {
-            if (!options.loopTarget || options.loopTarget === 'new') await applySessionOptions(options, request);
+            if (!options.loopTarget || options.loopTarget === 'new') {
+              await applySessionOptions(options, request, { message, attachments });
+            }
             if (options.loopTarget) requireLoopTarget();
             await waitForChatPageReady(request, { stage: 'session' });
           }, { effect: currentStep, evidence: sessionEvidence });
