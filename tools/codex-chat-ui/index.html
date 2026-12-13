@@ -2639,6 +2639,7 @@ import katex from './vendor/katex.mjs';
       const paused = currentLoop.status === 'running' && currentLoop.phase === 'paused';
       const recovering = currentLoop.status === 'running' && currentLoop.phase === 'recovering';
       const canRecover = currentLoop.canRecover === true;
+      const continueHere = currentLoop.canContinueHere && currentLoop.currentThreadId === currentThreadId;
       notice.dataset.tone = paused ? 'neutral' : canRecover ? 'warn' : toneMap[currentLoop.status] || 'neutral';
 
       const main = document.createElement('div');
@@ -2695,14 +2696,16 @@ import katex from './vendor/katex.mjs';
       toggle.setAttribute('aria-controls', 'loopStatusActions');
       toggle.addEventListener('click', () => showLoopStatusActions(toggle, menu));
       const needsTab = displayedLoop.status === 'failed' && displayedLoop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED';
-      if (canRecover || needsTab) {
+      if (canRecover || needsTab || continueHere) {
         const split = document.createElement('div');
         split.className = 'loop-status-split';
         const resume = document.createElement('button');
         resume.type = 'button';
         resume.className = 'ghost loop-btn-accent';
-        resume.textContent = needsTab ? 'Continue Loop' : displayedLoop.recovery?.message ? 'Check again' : 'Resume in this chat';
-        resume.addEventListener('click', () => void (needsTab ? retryLoopInPlace(displayedLoop) : recoverLoopInPlace(displayedLoop)));
+        resume.textContent = continueHere ? 'Continue in this chat' : needsTab ? 'Continue Loop'
+          : displayedLoop.recovery?.message ? 'Check again' : 'Resume in this chat';
+        const resumeAction = continueHere ? loopUi.resumeHere : needsTab ? retryLoopInPlace : recoverLoopInPlace;
+        resume.addEventListener('click', () => void resumeAction(displayedLoop));
         toggle.classList.add('loop-btn-accent');
         split.append(resume, toggle);
         actions.append(split);
@@ -2748,7 +2751,7 @@ import katex from './vendor/katex.mjs';
   let threadItems = [];
   let importedHistoryActive = false;
   let historyRefreshInFlight = false;
-  let historyRefreshAt = 0;
+  let lastHistoryRefresh = null;
   const historyRateLimits = new Map();
   let branchChange = '';
   const branchSubmissions = new Set();
@@ -2904,7 +2907,7 @@ import katex from './vendor/katex.mjs';
 
   function renderHistoryRateLimit() {
     const notice = $('historyRateLimit');
-    const limit = importedHistoryActive && activeHistoryRateLimit();
+    const limit = !$('refreshHistoryBtn').hidden && activeHistoryRateLimit();
     const message = limit ? historyRateLimitMessage(limit) : '';
     if (notice.textContent !== message) notice.textContent = message;
     notice.hidden = !limit;
@@ -2915,7 +2918,8 @@ import katex from './vendor/katex.mjs';
     importedHistoryActive = imported;
     branchChange = info?.historyLive?.editing ? 'edit' : info?.historyLive?.regenerating ? 'regenerate' : '';
     const history = info?.thread?.metadata?.importedHistory;
-    $('refreshHistoryBtn').hidden = !imported;
+    const sessionId = info?.thread?.sessionId;
+    $('refreshHistoryBtn').hidden = !sessionId || sessionId === 'new' || /^WEB:/i.test(sessionId);
     $('newSession').disabled = imported;
     if (imported) $('newSession').checked = false;
     $('conversationMeta').textContent = branchChange === 'edit' ? 'ChatGPT is replying to the edited message…'
@@ -3724,7 +3728,9 @@ import katex from './vendor/katex.mjs';
       void loadBrowserClients({ quiet: true });
       renderHistoryRateLimit();
       if (loopIsRunning()) void loadLoopStatus(currentThreadId, { followTurn: true });
-      if (importedHistoryActive) void refreshImportedHistory({ background: true });
+      if (importedHistoryActive || (currentLoop?.canContinueHere && currentLoop.currentThreadId === currentThreadId)) {
+        void refreshChatHistory({ background: true });
+      }
     }, 2500);
   }
 
@@ -4376,9 +4382,9 @@ import katex from './vendor/katex.mjs';
     $('sidebarToggle').setAttribute('aria-expanded', 'false');
   }
 
-  async function refreshImportedHistory({ background = false } = {}) {
+  async function refreshChatHistory({ background = false } = {}) {
     const threadId = currentThreadId;
-    if (!threadId || !importedHistoryActive || !isOpen() || historyRefreshInFlight) return;
+    if (!threadId || $('refreshHistoryBtn').hidden || !isOpen() || historyRefreshInFlight) return;
     // A loop may have a short gap between its turns, and startTurn has
     // a submission window before the new currentTurn is known.
     if (submittingTurn || branchSubmissions.has(threadId) || loopIsRunning()) return;
@@ -4390,7 +4396,10 @@ import katex from './vendor/katex.mjs';
       if (!background) toast(historyRateLimitMessage(limited), true);
       return;
     }
-    if (background && (document.visibilityState !== 'visible' || Date.now() - historyRefreshAt < 60_000)) return;
+    const rollover = currentLoop?.canContinueHere && currentLoop.currentThreadId === threadId ? currentLoop.finishedAt : 0;
+    const last = lastHistoryRefresh?.threadId === threadId ? lastHistoryRefresh : null;
+    const checkFiles = Boolean(rollover && last?.rollover !== rollover);
+    if (background && (document.visibilityState !== 'visible' || (!checkFiles && last && Date.now() - last.at < 60_000))) return;
     const sourceClientId = background ? branchChangeSource() : $('browserClientSelect').value;
     if (background && !sourceClientId) return;
     const generation = threadLoadGeneration;
@@ -4399,13 +4408,16 @@ import katex from './vendor/katex.mjs';
     button.disabled = true;
     try {
       const result = await rpc('thread/history/refresh', {
-        threadId, sourceClientId: sourceClientId || undefined, background, includeItems: true,
+        threadId, sourceClientId: sourceClientId || undefined, background, checkFiles, includeItems: true,
       });
       rememberHistoryRateLimit(result.rateLimit);
       renderHistoryRateLimit();
       if (currentThreadId === threadId && generation === threadLoadGeneration && result.thread?.id === threadId) {
-        if (Array.isArray(result.items)) applyThreadHistory(result);
-        else if (result.refreshed) await syncThreadHistory();
+        if (Array.isArray(result.items)) {
+          if (result.refreshed) recoveredCandidates = recoveredCandidates.filter(candidate =>
+            !candidate.artifacts?.some(artifact => artifact.fromHistory));
+          applyThreadHistory(result);
+        } else if (result.refreshed) await syncThreadHistory();
         if (!background && result.rateLimit) toast(historyRateLimitMessage(result.rateLimit), true);
       }
     } catch (err) {
@@ -4417,7 +4429,7 @@ import katex from './vendor/katex.mjs';
         toast(limit?.source === 'chatgpt' ? historyRateLimitMessage(limit) : err.message, true);
       }
     } finally {
-      historyRefreshAt = Date.now();
+      lastHistoryRefresh = { threadId, rollover, at: Date.now() };
       historyRefreshInFlight = false;
       updateInterruptButton();
     }
@@ -5597,7 +5609,7 @@ import katex from './vendor/katex.mjs';
         renderItems();
       }
     }
-    if (currentThreadId === threadId && branchChange) void refreshImportedHistory({ background: true });
+    if (currentThreadId === threadId && branchChange) void refreshChatHistory({ background: true });
   }
 
   function openMessageEditor(item, userMessageId) {
@@ -6339,7 +6351,7 @@ import katex from './vendor/katex.mjs';
     $('confirmAttachBtn').disabled = attachBusy || !existingChatSource || !$('existingChatSelect').value;
   });
   $('existingChatSelect').addEventListener('dblclick', () => attachExistingChat());
-  $('refreshHistoryBtn').addEventListener('click', () => refreshImportedHistory());
+  $('refreshHistoryBtn').addEventListener('click', () => refreshChatHistory());
   $('sidebarBackdrop').addEventListener('click', () => {
     closeSidebar();
     $('sidebarToggle').focus();

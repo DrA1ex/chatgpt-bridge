@@ -6,7 +6,7 @@ import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
 import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
-import { continuationClient, continuationDestination, continuationDraft, listSavedContinuations, savedContinuation } from './loopContinuation.js';
+import { canContinueAfterRollover, continuationClient, continuationDestination, continuationDraft, listSavedContinuations, requireSavedContinuation } from './loopContinuation.js';
 
 export { hasCompletionMarker, loopPrompt } from './promptLoopRules.js';
 
@@ -30,6 +30,7 @@ function publicLoop(loop) {
   const { params, startKey, continueRequest, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
   if (params?.message) status.prompt = params.message;
   if (['failed', 'interrupted'].includes(loop.status) && isLoopConversationFailure(loop.decision)) status.canRecover = true;
+  if (canContinueAfterRollover(loop)) status.canContinueHere = true;
   if (pendingRollover) {
     const { task, launchToken, ...target } = pendingRollover;
     status.pendingRollover = target;
@@ -211,8 +212,7 @@ export class PromptLoopController {
     await this.ready;
     const thread = await continuationDestination(this.turnManager, threadId);
     const loop = this.#loops.get(loopId);
-    const plan = savedContinuation(loop);
-    if (!plan || loop.finishedAt !== finishedAt) throw new Error('This saved Loop changed. Reopen Loop and select it again.');
+    const plan = requireSavedContinuation(loop, finishedAt);
     const message = await continuationDraft(this.turnManager, loop, plan.completed, thread.sessionId);
     return { message, sessionId: thread.sessionId };
   }
@@ -229,8 +229,7 @@ export class PromptLoopController {
         const turnId = loop.pendingTurnId || loop.turnId;
         return { loop: publicLoop(loop), turn: turnId ? await this.turnManager.getTurn(turnId) : null };
       }
-      const plan = savedContinuation(loop);
-      if (!plan || loop.finishedAt !== finishedAt) throw new Error('This saved Loop changed. Reopen Loop and select it again.');
+      const plan = requireSavedContinuation(loop, finishedAt);
       if (!sessionId) throw new Error('The destination ChatGPT conversation must be selected.');
       const thread = await continuationDestination(this.turnManager, threadId, sessionId);
       if ([...this.#loops.values()].some(other => other.status === 'running'

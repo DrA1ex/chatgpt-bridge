@@ -55,7 +55,9 @@ While a local turn is running, enter a text correction and click **Steer**. Chat
 
 Bridge can usually read the current branch while ChatGPT is generating. If it has to fall back to the rendered page, an idle tab may navigate to the selected chat. Bridge leaves a generating tab in place. History imported from the rendered page can be incomplete because ChatGPT loads older messages on demand.
 
-Use **Refresh history** to update the imported conversation. With WebUI visible and no local turn running, Bridge checks the selected ChatGPT tab for changes once per minute. It skips reading ChatGPT history when the visible final message matches the saved complete history. Imported history restores generated file cards and available uploads. Each accessible attachment can be downloaded from its message. WebUI also previews text, CSV, and supported images. The first preview or download of an imported file uses a connected ChatGPT tab signed in to an account with access to the conversation. The tab can stay on its current chat. Bridge retains its saved reasoning and artifacts and can recover missing generated images from the matching tab.
+**Refresh history** also works for chats started in Bridge once ChatGPT assigns a conversation ID. The first refresh requires a complete record for that conversation. It keeps local turns, reasoning and files, and links future messages in this sidebar chat to the same conversation.
+
+With WebUI visible and no local turn running, Bridge checks the selected ChatGPT tab for changes once per minute. It skips reading ChatGPT history when the visible final message matches the saved complete history. Imported history restores generated file cards and available uploads. Each accessible attachment can be downloaded from its message. WebUI also previews text, CSV, and supported images. The first preview or download of an imported file uses a connected ChatGPT tab signed in to an account with access to the conversation. The tab can stay on its current chat. Bridge retains its saved reasoning and artifacts and can recover missing generated images from the matching tab.
 
 If ChatGPT limits history requests from that tab, WebUI shows when refresh can resume. You can still read saved messages while Bridge waits.
 
@@ -118,6 +120,8 @@ Reloading the page or restarting the WebUI launcher leaves the run on Bridge. Th
 ### Recover a message
 
 For an unsuccessful local prompt outlined in red, **Retry** sends the original request in the same conversation with its saved model, effort, and attachments. If delivery of an ordinary prompt was uncertain, verify the conversation before confirming the retry. If a Loop stopped because it needed a tab, **Continue Loop** lets you choose one and starts a fresh Loop in the same sidebar chat with the saved prompt, rules, and attachments. This action is available when Bridge has proof the prompt never reached ChatGPT. **Remove** hides the unsuccessful attempt from the local transcript. Messages confirmed in ChatGPT remain in the conversation.
+
+If a Loop completed a turn and stopped while opening its next tab, WebUI checks the original conversation for updated files when the matching tab is available. **Continue in this chat** prepares a draft for the next turn of the saved Loop. Review the draft and choose **Continue Loop** to send it. The Loop keeps its counts and limits. Bridge does not repeat an unconfirmed tab launch.
 
 **Resume in new chat** creates a titled continuation and prepares the prompt and any retained files for review before you start the Loop.
 

@@ -1322,3 +1322,37 @@ test('Current chat library view does not query browser history for a brand-new B
   assert.deepEqual(result.files, []);
   assert.equal(historyReads, 0);
 });
+
+test('a failed replacement open can continue the saved Loop in its original chat without replaying the opener', async t => {
+  const { root } = await makeStore(t);
+  const manager = new Manager();
+  let opens = 0;
+  const dependencies = { turnManager: manager, store: new PromptLoopStore(root), checkIntervalMs: 5,
+    bridge: { health: () => ({ clients: [{ id: 'source', ready: true, session: { id: 'original' } }] }) },
+    rollover: { async open() { opens++; throw new Error('No window with id: 1863787764.'); } } };
+  let published;
+  const first = new PromptLoopController({ ...dependencies, notify: run => { published = run; } });
+  const { loop } = await first.start({ threadId: 'target', sourceClientId: 'source', message: 'Original prompt',
+    rules: { rollover: { maxTurnsPerChat: 1 } } });
+  manager.finish({ status: 'completed', output: { answer: 'First result' } });
+  const failed = await until(() => published?.status === 'failed' && published);
+  assert.equal(failed.canContinueHere, true);
+  assert.equal(failed.decision.rule, 'Turns per chat');
+  const controller = new PromptLoopController(dependencies);
+  await controller.ready;
+  assert.equal(controller.get('target').canContinueHere, true);
+  const address = { threadId: 'target', loopId: loop.id, finishedAt: failed.finishedAt };
+  const draft = await controller.previewContinuation(address);
+  assert.equal(draft.sessionId, 'original');
+  assert.equal(manager.sends.length, 1);
+  const resumed = await controller.continueSaved({ ...address, ...draft, sourceClientId: 'source', idempotencyKey: 'same-chat' });
+  assert.equal(manager.sends.length, 2);
+  assert.equal(resumed.loop.iteration, 2);
+  assert.equal(resumed.loop.completedTurns, 1);
+  assert.equal(resumed.loop.chats.length, 1);
+  assert.equal(resumed.loop.pendingRollover, undefined);
+  assert.equal(resumed.loop.canContinueHere, undefined);
+  assert.equal(opens, 1);
+  assert.deepEqual(manager.sends[1].options.loopBinding, { sourceClientId: 'source', sessionId: 'original' });
+  await controller.stop('target');
+});

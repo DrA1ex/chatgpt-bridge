@@ -1003,6 +1003,12 @@ test('background refresh skips a saved final chat until the observed branch chan
   observation.turn.count++;
   await refresh();
   assert.equal(reads, 3, 'a visible turn after the saved assistant may change the history');
+  observation.turn.count--;
+  replies.set(next, { ...replies.get(next), historyFiles: [{ name: 'late.zip', url: 'sandbox:/mnt/data/late.zip' }] });
+  await connector.refresh({ threadId: thread.id, background: true, checkFiles: true });
+  assert.equal(thread.metadata.importedMessages.at(-1).historyFiles[0].name, 'late.zip');
+  await refresh();
+  assert.equal(reads, 4, 'one file check after a failed rollover bypasses the unchanged message ID');
 });
 
 test('refresh repairs an abandoned running turn in place using its confirmed answer on the same conversation', async () => {
@@ -1383,4 +1389,72 @@ test('a WebUI recovers a missing file on a busy tab and serves it from stored hi
   assert.equal(cards[0].turnId, 'recorded-turn');
   assert.equal(cards[0].content.artifact.id, result.candidates[0].artifacts[0].id);
   assert.equal(reads, 1);
+});
+
+test('a Bridge-created chat can refresh the exact history and update its file cards without replacing local turns', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-loop-history-'));
+  const metadataStore = new MetadataStore(root);
+  t.after(async () => {
+    await metadataStore.db?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const sessionId = 'session_test';
+  const client = { id: 'tab', ready: true, session: { id: sessionId } };
+  const messageId = 'b501333e-39a3-4f2f-baf5-b14e8bba3839';
+  const history = { status: 'available', source: 'conversation-record', conversationId: sessionId, partial: true,
+    messages: [
+      { id: 'native-user', role: 'user', text: 'Start task' },
+      { id: messageId, role: 'assistant', text: 'Finished', historyFiles: [{ name: 'one.zip', url: 'sandbox:/mnt/data/one.zip' }] },
+    ] };
+  let reads = 0;
+  const registered = [];
+  const base = fakeBridge();
+  const bridge = {
+    ...base,
+    health: () => ({ clients: [client] }),
+    async sendRequest(...args) { return { ...await base.sendRequest(...args), messageId }; },
+    async readConversationHistory(id, options) {
+      reads++;
+      assert.equal(id, sessionId);
+      assert.equal(options.sourceClientId, client.id);
+      if (options.background) assert.equal(options.requireCurrentSession, true);
+      return structuredClone(history);
+    },
+    registerObservedArtifacts(files) { registered.push(...files); return files; },
+  };
+  const manager = new TurnManager({ bridge, metadataStore, resultResolver: {
+    async resolve(_job, response) { return { type: 'text', text: response.answer }; },
+  } });
+  const rpc = new CodexRpcServer({ turnManager: manager, bridge, metadataStore, fileStore: {} });
+  const { id: threadId } = await manager.createThread({ sessionId, metadata: { promptLoopId: 'original-loop' } });
+  const { turn } = await manager.startTurn({ threadId, message: 'Start task', sourceClientId: client.id });
+  await waitForTurnStatus(manager, turn.id);
+  const original = await manager.getItems({ turnId: turn.id });
+  const refresh = (background = true) => rpc.handleMessage({ id: 1, method: 'thread/history/refresh',
+    params: { threadId, includeItems: true, background, sourceClientId: client.id } }, { trusted: true });
+  client.releasePending = true;
+  assert.equal((await refresh()).result.refreshed, false);
+  client.releasePending = false;
+  client.session.id = 'other-chat';
+  assert.equal((await refresh()).result.refreshed, false);
+  assert.equal(reads, 0);
+  client.session.id = sessionId;
+  assert.equal((await refresh()).result.refreshed, false);
+  history.partial = false;
+  history.conversationId = 'other-chat';
+  assert.match((await refresh(false)).error.message, /verify the full/);
+  assert.equal((await manager.getThread(threadId)).metadata.importedChat, undefined);
+  history.conversationId = sessionId;
+  const first = (await refresh()).result;
+  assert.equal(first.refreshed, true);
+  assert.equal(first.thread.metadata.promptLoopId, 'original-loop');
+  assert.equal(first.items.filter(item => item.type === 'user_message').length, 1);
+  assert.deepEqual(first.items.filter(item => item.type === 'artifact').map(item => item.content.artifact.name), ['one.zip']);
+  assert.deepEqual(registered[0].historySource, { sessionId, messageId });
+  history.messages.at(-1).historyFiles = [{ name: 'two.zip', url: 'sandbox:/mnt/data/two.zip' }];
+  const updated = (await refresh(false)).result;
+  assert.deepEqual(updated.items.filter(item => item.type === 'artifact').map(item => item.content.artifact.name), ['two.zip']);
+  assert.equal(updated.items.find(item => item.type === 'artifact').turnId, turn.id);
+  assert.deepEqual(await manager.getItems({ turnId: turn.id }), original);
+  assert.equal((await manager.getTurn(turn.id)).status, 'completed');
 });

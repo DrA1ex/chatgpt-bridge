@@ -197,9 +197,9 @@ export class ExistingChatConnector {
     return { sourceClientId: client.id, chats };
   }
 
-  async refresh({ threadId, sourceClientId, background = false } = {}) {
+  async refresh({ threadId, sourceClientId, background = false, checkFiles = false } = {}) {
     const thread = await this.metadataStore.getThread(threadId);
-    if (!thread?.metadata?.importedChat || thread.archived) throw new Error('Choose an attached ChatGPT chat');
+    if (!concreteSession(thread?.sessionId) || thread.archived) throw new Error('Choose a chat linked to ChatGPT');
     const previousLive = this.#live.get(threadId);
     const wasChanging = this.#branchChanges.has(threadId);
     const pending = this.isBranchChanging(threadId) ? this.#branchChanges.get(threadId) : null;
@@ -212,7 +212,7 @@ export class ExistingChatConnector {
       return { thread: publicThread(thread), reused: true, refreshed: false, liveChanged: true };
     }
     const source = pending?.sourceClientId || sourceClientId;
-    const result = await this.attach({ sourceClientId: source, sessionId: thread.sessionId, refreshHistory: true, threadId, background });
+    const result = await this.attach({ sourceClientId: source, sessionId: thread.sessionId, refreshHistory: true, threadId, background, checkFiles });
     if (wasChanging || previousLive !== this.#live.get(threadId)) return { ...result, liveChanged: true };
     return result;
   }
@@ -487,7 +487,7 @@ export class ExistingChatConnector {
     }
   }
 
-  async attach({ sourceClientId, sessionId, conversationUrl, refreshHistory = false, threadId = '', background = false } = {}) {
+  async attach({ sourceClientId, sessionId, conversationUrl, refreshHistory = false, threadId = '', background = false, checkFiles = false } = {}) {
     if (!concreteSession(sessionId)) throw new Error('A concrete ChatGPT sessionId is required');
     let exactUrl = '';
     if (conversationUrl) {
@@ -508,11 +508,14 @@ export class ExistingChatConnector {
         return { thread: publicThread(existing), reused: true, refreshed: false };
       }
       const client = this.#source(sourceClientId, sessionId, { currentSessionOnly: background });
-      if (background && (!existing?.metadata?.importedChat || existing.archived || !client
+      const canRefresh = Boolean(existing && refreshHistory && (threadId || existing.metadata?.importedChat));
+      const firstRefresh = canRefresh && !existing.metadata?.importedChat;
+      if (background && (!canRefresh || existing.archived || !client
         || client.activeRequest?.requestId || client.releasePending)) {
         return { thread: existing && publicThread(existing), reused: Boolean(existing), refreshed: false };
       }
-      if (background && !unfinished && !this.#live.has(existing.id) && !this.#branchChanges.has(existing.id)
+      // Files can become available after the final message ID has already been saved.
+      if (background && !checkFiles && !firstRefresh && !unfinished && !this.#live.has(existing.id) && !this.#branchChanges.has(existing.id)
         && observedSavedHistory(existing, client.tabObservation)) {
         return { thread: publicThread(existing), reused: true, refreshed: false };
       }
@@ -520,7 +523,7 @@ export class ExistingChatConnector {
       const chat = existing && refreshHistory ? { title: existing.title } : exactUrl ? null
         : (await this.list({ sourceClientId: clientId })).chats.find(candidate => candidate.id === sessionId);
       if (!chat && !exactUrl) throw new Error('Chat is not available in the selected browser tab');
-      if (existing && (!refreshHistory || !existing.metadata?.importedChat)) {
+      if (existing && !canRefresh) {
         return { thread: publicThread(existing), reused: true };
       }
 
@@ -528,9 +531,9 @@ export class ExistingChatConnector {
       // generation or a Bridge-owned lease. Only fall back to an idle tab.
       let history = await this.bridge.readConversationHistory(sessionId, {
         sourceClientId: clientId, background, observeGeneration: background, requireCurrentSession: background,
-        allowUnlisted: !background && Boolean(exactUrl || existing?.metadata?.importedChat),
+        allowUnlisted: !background && Boolean(exactUrl || canRefresh),
       });
-      if (history.status !== 'available' && !background && !history.rateLimit) {
+      if (history.status !== 'available' && !firstRefresh && !background && !history.rateLimit) {
         const client = this.#source(clientId);
         if (client.session?.id !== sessionId && !history.sourceGenerating && !history.sourceRequestActive
           && !client.activeRequest?.requestId && !client.releasePending) {
@@ -540,6 +543,12 @@ export class ExistingChatConnector {
       }
       const limited = history.rateLimit ? { rateLimit: { ...history.rateLimit, sourceClientId: clientId } } : {};
       const unchanged = { thread: existing && publicThread(existing), reused: true, refreshed: false, ...limited };
+      // Only a complete record for this exact session can establish a local chat's first history snapshot.
+      if (firstRefresh && (history.status !== 'available' || history.source !== 'conversation-record' || history.conversationId !== sessionId
+        || history.partial || history.rateLimit || !history.messages?.length)) {
+        if (background || history.rateLimit) return unchanged;
+        throw new Error('Could not verify the full ChatGPT history. Local messages were preserved.');
+      }
       const pending = existing && this.#branchChanges.get(existing.id);
       const completingEdit = pending?.kind === 'edit';
       if (completingEdit) {
@@ -608,7 +617,10 @@ export class ExistingChatConnector {
           const recovered = await this.turnManager?.recoverUntrackedTextTurns?.(existing, history, clientId);
           return { ...unchanged, refreshed: Boolean(recovered) };
         }
-        const updated = await this.metadataStore.updateThread(existing.id, { metadata });
+        const updated = await this.metadataStore.updateThread(existing.id, { metadata }, {
+          when: current => !current.archived && current.sessionId === sessionId,
+        });
+        if (!updated || updated.archived || updated.sessionId !== sessionId) throw new Error('Attached conversation changed');
         if (completingEdit) this.#branchChanges.delete(existing.id);
         await this.turnManager?.recoverUntrackedTextTurns?.(updated, history, clientId);
         return { thread: publicThread(updated), reused: true, refreshed: true, ...limited };

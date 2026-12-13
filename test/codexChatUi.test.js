@@ -939,3 +939,30 @@ test('completed turns per chat trigger rollover within Loop budgets', () => {
   assert.equal(evaluateLoopTurn({ ...state, iteration: 4 }).action, 'limit');
   assert.equal(evaluateLoopTurn({ ...state, answer: 'DONE' }).action, 'complete');
 });
+
+test('continuing after a rollover failure prepares a reviewable draft only for the original conversation', async () => {
+  const { setupLoopContinuation } = await import('../tools/codex-chat-ui/loop-continuation-ui.js');
+  const context = { threadId: 'original', message: 'Keep the appendix' };
+  const loop = { id: 'loop', currentThreadId: 'original', sessionId: 'session', finishedAt: 123, canContinueHere: true };
+  const selections = [];
+  let sessionId = 'different';
+  const continuation = setupLoopContinuation({
+    $: () => new globalThis.EventTarget(),
+    getContext: () => context,
+    rpc: async (method, params) => {
+      assert.equal(method, 'loop/continuation/preview');
+      assert.deepEqual(params, { threadId: 'original', loopId: loop.id, finishedAt: 123 });
+      return { sessionId, message: 'Continue the report' };
+    },
+    activeArmed: () => selections.at(-1),
+    arm: selection => selections.push(selection),
+    setPrompt: message => { context.message = message; },
+  });
+  await assert.rejects(continuation.prepare(() => true, loop), /original conversation changed/);
+  sessionId = 'session';
+  await continuation.prepare(() => false, loop);
+  assert.equal(selections.length, 0);
+  await continuation.prepare(() => true, loop);
+  assert.deepEqual(selections, [{ threadId: 'original', continuation: { sessionId, loopId: 'loop', finishedAt: 123 } }]);
+  assert.match(context.message, /^Continue the report[\s\S]*Keep the appendix$/);
+});

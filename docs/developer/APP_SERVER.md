@@ -177,8 +177,16 @@ A successful terminal answer can complete the Loop by an exact marker. The gener
 
 `browser/rateLimits` returns the configured browser read and write windows, recent counts, the queue wait limit and active upstream retry times. `browser.rate_limit` notifications identify affected operations and include suggested operator actions. See [browser operation budgets](../LOOP_BROWSER_RATE_LIMITS.md).
 
-`thread/history/refresh` takes `{ threadId, sourceClientId?, background? }`.
+When a saved Loop reports `canContinueHere` after a failed rollover, use
+`loop/continuation/preview` with its `currentThreadId` as `threadId`, `loopId`
+and `finishedAt`. Verify the returned session before submitting a reviewed
+draft through `loop/continue`. Preview does not create a tab or send a prompt.
+
+`thread/history/refresh` takes `{ threadId, sourceClientId?, background?, checkFiles?, includeItems? }`.
 It refreshes an attached conversation without changing local execution records.
+For a Bridge-created chat with a concrete session ID, the first refresh attaches
+only a complete conversation record for that session. Set `checkFiles` for a
+background read when file references may have changed on the same final message.
 Background reads never navigate or scroll. `thread/get` includes the current
 canonical presentation and optional `historyLive` external-generation state.
 When the selected ChatGPT tab receives HTTP 429 on a history read, Bridge

@@ -1,4 +1,4 @@
-export function setupLoopContinuation({ $, rpc, getContext }) {
+export function setupLoopContinuation({ $, rpc, getContext, arm, activeArmed, setPrompt }) {
   const start = $('loopStartFromBeginning');
   const saved = $('loopSavedRun');
   const status = $('loopContinuationStatus');
@@ -57,13 +57,20 @@ export function setupLoopContinuation({ $, rpc, getContext }) {
 
   saved.addEventListener('change', () => render());
 
-  async function prepare() {
-    const loop = candidates.find(item => item.id === saved.value);
+  async function prepare(stillCurrent, loop = candidates.find(item => item.id === saved.value)) {
     if (!loop) throw new Error('Select a saved Loop to continue.');
     const { threadId } = getContext();
     const { id: loopId, finishedAt } = loop;
     const { message, sessionId } = await rpc('loop/continuation/preview', { threadId, loopId, finishedAt });
-    return { message, selection: { threadId, continuation: { loopId, finishedAt, sessionId } } };
+    if (loop.canContinueHere && (threadId !== loop.currentThreadId || sessionId !== loop.sessionId)) {
+      throw new Error('The original conversation changed. Reopen the Loop to check its history.');
+    }
+    if (!stillCurrent() || getContext().threadId !== threadId) return;
+    const existing = activeArmed()?.continuation;
+    const draft = getContext().message.trim();
+    arm({ threadId, continuation: { loopId, finishedAt, sessionId } });
+    if (existing?.loopId === loopId && draft) return;
+    setPrompt?.(draft && !existing ? `${message}\n\nAdditional instructions:\n${draft}` : message);
   }
 
   return { render, reset, prepare, isSelected: () => !start.checked };

@@ -12,6 +12,19 @@ export function savedContinuation(loop) {
   return { completed, iteration };
 }
 
+export function requireSavedContinuation(loop, finishedAt) {
+  const plan = savedContinuation(loop);
+  if (!plan || loop.finishedAt !== finishedAt) throw new Error('This saved Loop changed. Reopen Loop and select it again.');
+  return plan;
+}
+
+export function canContinueAfterRollover(loop) {
+  const pending = loop.pendingRollover;
+  return pending && !pending.target && ['failed', 'interrupted'].includes(loop.status)
+    && pending.fromThreadId === loop.currentThreadId && pending.fromSessionId === loop.sessionId
+    && isConcreteChatSessionId(loop.sessionId) && loop.turnId && savedContinuation(loop)?.completed?.turnId === loop.turnId;
+}
+
 export async function continuationDestination(turnManager, threadId, sessionId) {
   const thread = threadId && await turnManager?.getThread(threadId);
   if (!thread || thread.archived || !isConcreteChatSessionId(thread.sessionId) || (sessionId && sessionId !== thread.sessionId)) {

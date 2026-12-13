@@ -121,7 +121,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
   const perChatLimit = setupNumberMode($('loopMaxTurnsPerChat'), onLimitChange);
   const rolloverLimit = setupNumberMode($('loopRolloverMax'), onLimitChange);
   const runEditor = setupLoopRunEdit({ $, rpc, getContext, selectStepTab, readLimits: readDraftPolicy });
-  const savedRun = setupLoopContinuation({ $, rpc, getContext });
+  const savedRun = setupLoopContinuation({ $, rpc, getContext, arm, activeArmed, setPrompt });
   const openLibrary = setupAttachmentLibrary({ $, rpc, getContext, addAttachment, uploadAttachment,
     onAttachmentsChanged: renderAttachments, formatBytes });
 
@@ -680,6 +680,13 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     if (isManage) syncManageControls();
   }
 
+  async function resumeHere(loop) {
+    try {
+      if (dialog.open) dialog.close();
+      await savedRun.prepare(() => current?.id === loop.id && current.finishedAt === loop.finishedAt, loop);
+    } catch (error) { notify?.(error.message, true); }
+  }
+
   let preparingRollover = false;
   async function resumeInNewChat(loop) {
     if (!loop?.policy || !createNewChat || preparingRollover) return;
@@ -763,7 +770,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
         const lastChat = loop.chats?.at(-1);
-        if (loop.canRecover && recoverLoop && index === 0) {
+        if (loop.canContinueHere && loop.currentThreadId === getContext().threadId && index === 0) {
+          actionsRow.append(button('Continue in this chat', () => resumeHere(loop)));
+        } else if (loop.canRecover && recoverLoop && index === 0) {
           actionsRow.append(button('Resume in this chat', () => { dialog.close(); void recoverLoop(loop); }));
         } else if (loop.status === 'failed' && loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED' && retryLoop) {
           actionsRow.append(button('Continue Loop', () => { dialog.close(); void retryLoop(loop); }));
@@ -1006,14 +1015,8 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     }
     if (savedRun.isSelected()) {
       void perform(async stillOpen => {
-        const { message, selection } = await savedRun.prepare();
-        if (!stillOpen() || getContext().threadId !== selection.threadId) return;
-        const existing = activeArmed()?.continuation;
-        const draft = getContext().message.trim();
-        arm(selection);
-        dialog.close();
-        if (existing?.loopId === selection.continuation.loopId && draft) return;
-        setPrompt?.(draft && !existing ? `${message}\n\nAdditional instructions:\n${draft}` : message);
+        await savedRun.prepare(stillOpen);
+        if (stillOpen()) dialog.close();
       });
       return;
     }
@@ -1141,5 +1144,5 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     const { checkpoint } = await rpc('loop/checkpoint/preview', { threadId, sourceClientId: getContext().sourceClientId, checkpoint: readCheckpoint() });
     if (stillOpen()) setMessage('loopCheckpointResult', checkpointSummary(checkpoint));
   }));
-  return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments, resumeInNewChat, rememberWorkflow };
+  return { open, openLibrary, activeArmed, disarm: () => arm(null), updateRun, renderAttachments, resumeHere, resumeInNewChat, rememberWorkflow };
 }
