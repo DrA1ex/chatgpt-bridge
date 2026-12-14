@@ -5,9 +5,10 @@ import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLo
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
-import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage, restoreRunningLoop } from './promptLoopRecovery.js';
+import { publicLoop, runRecord } from './promptLoopStatus.js';
+import { reconcileInterruptedStep, inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage, restoreRunningLoop } from './promptLoopRecovery.js';
 import {
-  sameChatContinuation, continuationClient, continuationDestination, continuationDraft,
+  continuationClient, continuationDestination, continuationDraft,
   listSavedContinuations, requireSavedContinuation, resumeSavedLoop, turnsSinceChatLimitReset,
 } from './loopContinuation.js';
 
@@ -21,24 +22,6 @@ function turnOptions(params, message, keepAttachmentIds) {
   const { cwd, model, effort, reasoning_effort, autoOpenTab, project, output, outputFormat, metadata } = params;
   return { message, cwd, model, effort, reasoning_effort, autoOpenTab, project, output, outputFormat, metadata,
     ...(keepAttachmentIds ? { attachments: params.attachments || params.fileIds } : {}) };
-}
-
-function runRecord(loop) {
-  const { timer, abort, deadlineTimer, checking, transitions, ...record } = loop;
-  return structuredClone(record);
-}
-
-function publicLoop(loop) {
-  if (!loop) return null;
-  const { params, startKey, continueRequest, checkpointDigests, attempt, pendingRollover, ...status } = runRecord(loop);
-  if (params?.message) status.prompt = params.message;
-  if (['failed', 'interrupted'].includes(loop.status) && isLoopConversationFailure(loop.decision)) status.canRecover = true;
-  Object.assign(status, sameChatContinuation(loop));
-  if (pendingRollover) {
-    const { task, launchToken, ...target } = pendingRollover;
-    status.pendingRollover = target;
-  }
-  return status;
 }
 
 export class PromptLoopController {
@@ -61,6 +44,17 @@ export class PromptLoopController {
       if (!TERMINAL_EVENTS.has(method)) return;
       const loop = [...this.#loops.values()].find(value => value.status === 'running' && value.turnId === params.turnId);
       if (loop) void this.#check(loop);
+      else if (method === 'turn/completed') {
+        void this.ready.then(() => this.#admission.runExclusive(async () => {
+          const saved = [...this.#loops.values()].find(run => run.status === 'interrupted' && run.turnId === params.turnId);
+          if (!saved) return;
+          const updated = await reconcileInterruptedStep(this.turnManager, saved);
+          if (!updated) return;
+          await this.store.saveRun(runRecord(updated));
+          this.#loops.set(updated.id, updated);
+          this.#notify(updated);
+        })).catch(error => log('Could not reconcile interrupted Loop', { message: error.message }));
+      }
     });
   }
 
@@ -70,8 +64,12 @@ export class PromptLoopController {
       if (hadTransportFields) loop.params = turnOptions(loop.params, loop.params.message, !this.files);
       const running = loop.status === 'running';
       if (running) restoreRunningLoop(loop);
-      if ((running && loop.status === 'interrupted') || hadTransportFields) await this.store.saveRun(runRecord(loop));
-      this.#loops.set(loop.id, loop);
+      const updated = await reconcileInterruptedStep(this.turnManager, loop).catch(error => {
+        log('Could not verify interrupted Loop reply', { loopId: loop.id, message: error.message });
+        return null;
+      });
+      if (updated || (running && loop.status === 'interrupted') || hadTransportFields) await this.store.saveRun(runRecord(updated || loop));
+      this.#loops.set(loop.id, updated || loop);
     }
   }
 

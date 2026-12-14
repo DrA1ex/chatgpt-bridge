@@ -44,12 +44,12 @@ export function sameChatContinuation(loop) {
     if (pending.target || pending.fromThreadId !== loop.currentThreadId || pending.fromSessionId !== loop.sessionId) return null;
     return { canContinueHere: true };
   }
-  // A decision can outlive the turn that produced it. Only a saved gap
-  // between turns proves that the next prompt was not already in flight.
-  if (loop.status !== 'interrupted' || !['paused', 'waiting'].includes(loop.phase)
-    || completed !== loop.history.at(-1) || completed.iteration !== loop.iteration
-    || completed.threadId !== loop.currentThreadId || completed.sessionId !== loop.sessionId
-    || !['continue', 'checkpoint'].includes(completed.action)) return null;
+  // A previous decision alone does not establish that the current turn ended.
+  if (loop.status !== 'interrupted' || completed !== loop.history.at(-1) || completed.iteration !== loop.iteration
+    || completed.threadId !== loop.currentThreadId || completed.sessionId !== loop.sessionId) return null;
+  if (loop.phase === 'recovered' && completed.recovered
+    && ['continue', 'checkpoint', 'rollover'].includes(completed.action)) return { canContinueHere: true };
+  if (!['paused', 'waiting'].includes(loop.phase) || !['continue', 'checkpoint'].includes(completed.action)) return null;
   return { canContinueHere: true, reason: 'Bridge restarted between turns. The last response was saved.' };
 }
 

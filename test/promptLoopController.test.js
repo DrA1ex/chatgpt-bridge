@@ -426,3 +426,95 @@ test('unlimited turns loop continues past multiple turns until completion marker
   await until(() => controller.get('thread').status === 'completed');
   assert.equal(controller.get('thread').iteration, 3);
 });
+
+function interruptedFixture() {
+  const manager = new Manager();
+  manager.getTurnEvents = async () => [{ type: 'prompt.sent', data: { submittedUserTurnKey: 'user' } }];
+  const reply = { source: 'conversation-record', recovered: true, requestId: 'first', session: { id: 'original' },
+    userTurnKey: 'user', messageId: 'response', sourceClientId: 'tab', answer: 'First step done' };
+  const turn = { id: 'first', threadId: 'thread', status: 'completed', output: { response: reply },
+    input: { metadata: { promptLoopId: 'loop', promptLoopIteration: 1, promptLoopMarker: 'DONE' } } };
+  manager.turns.push(turn);
+  const loop = { id: 'loop', currentThreadId: 'thread', threadId: 'thread', sessionId: '', iteration: 1, turnId: 'first',
+    status: 'interrupted', phase: 'turn', finishedAt: 123, params: { message: 'Task' }, policy: { rollover: {}, checkpoint: {} },
+    signals: { completion: 'DONE', custom: [] }, sourceClientId: 'tab', completedTurns: 0, noProgress: 0, errors: 0,
+    history: [], chats: [{ threadId: 'thread', sessionId: '', completedTurns: 0 }] };
+  const store = { loadRuns: async () => [structuredClone(loop)], saveRun: async run => Object.assign(loop, run) };
+  const bridge = { health: () => ({ clients: [{ id: 'tab', ready: true, session: { id: 'original' } }] }) };
+  const start = notify => new PromptLoopController({ turnManager: manager, bridge, store, notify });
+  return { manager, loop, start, turn, reply };
+}
+
+test('restart accounts for the recovered first answer once and prepares the next same-chat iteration', async () => {
+  const { manager, loop, start } = interruptedFixture();
+  const controller = start();
+  await controller.ready;
+  const restored = controller.get('thread');
+  assert.equal(restored.canContinueHere, true);
+  assert.equal(restored.status, 'interrupted');
+  assert.equal(restored.sessionId, 'original');
+  assert.equal(restored.chats[0].completedTurns, 1);
+  assert.equal(restored.history[0].turnId, 'first');
+  assert.equal(restored.completedTurns, 1);
+  const restarted = start();
+  await restarted.ready;
+  assert.equal(restarted.get('thread').history.length, 1);
+  const params = { threadId: 'thread', loopId: loop.id, finishedAt: loop.finishedAt };
+  const draft = await restarted.previewContinuation(params);
+  assert.equal(draft.sessionId, 'original');
+  assert.equal(manager.sent.length, 0);
+  const next = await restarted.continueSaved({ ...params, ...draft, sourceClientId: 'tab', idempotencyKey: 'reviewed' });
+  assert.equal(next.loop.iteration, 2);
+  assert.equal(next.loop.chats.length, 1);
+  assert.equal(manager.sent.length, 1);
+  assert.deepEqual(manager.sent[0].options.loopBinding, { sourceClientId: 'tab', sessionId: 'original' });
+  await restarted.stop('thread');
+});
+
+test('a late history repair refreshes the interrupted banner without restarting the Loop', async () => {
+  const { manager, loop, start, turn } = interruptedFixture();
+  loop.status = 'running';
+  turn.status = 'running';
+  const updates = [];
+  const controller = start(value => updates.push(value));
+  await controller.ready;
+  assert.equal(controller.get('thread').canContinueHere, undefined);
+  turn.status = 'completed';
+  for (let i = 0; i < 2; i++) manager.emit('notification', { method: 'turn/completed', params: { turnId: 'first' } });
+  await until(() => updates.length);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].canContinueHere, true);
+  assert.equal(loop.history.length, 1);
+  assert.equal(manager.sent.length, 0);
+});
+
+test('only an exact recovered Loop step can grant continuation and completion and limits still apply', async () => {
+  for (const change of [
+    ({ loop }) => { loop.pendingTurnId = 'possibly-sent'; },
+    ({ loop }) => { loop.pendingRollover = { target: {} }; },
+    ({ manager }) => { manager.sessionId = 'different'; },
+    ({ turn }) => { turn.input.metadata.promptLoopIteration++; },
+    ({ turn }) => { turn.input.metadata.promptLoopId = 'unrelated'; },
+    ({ reply }) => { reply.sourceClientId = 'different-tab'; },
+    ({ reply }) => { reply.requestId = 'different-request'; },
+    ({ manager }) => { manager.getTurnEvents = async () => []; },
+    ({ reply }) => { reply.userTurnKey = 'other'; },
+    ({ reply }) => { reply.recovered = false; },
+  ]) {
+    const fixture = interruptedFixture();
+    change(fixture);
+    const controller = fixture.start();
+    await controller.ready;
+    assert.equal(controller.get('thread').canContinueHere, undefined);
+    assert.equal(fixture.loop.history.length, 0);
+  }
+  for (const outcome of ['completed', 'limit']) {
+    const { loop, reply, start } = interruptedFixture();
+    if (outcome === 'completed') reply.answer = 'Task finished\nDONE';
+    else loop.policy.maxIterations = loop.maxIterations = 1;
+    const controller = start();
+    await controller.ready;
+    assert.equal(controller.get('thread').status, outcome);
+    assert.equal(controller.get('thread').canContinueHere, undefined);
+  }
+});

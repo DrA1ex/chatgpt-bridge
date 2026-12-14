@@ -1,6 +1,8 @@
 import { submittedUserTurn } from './conversationHistoryView.js';
 import { registerHistoryFiles } from './existingChatConnector.js';
-import { CONVERSATION_LIMIT, loopPrompt } from './promptLoopRules.js';
+import { isConcreteChatSessionId } from '../browserLaunch.js';
+import { turnsSinceChatLimitReset } from './loopContinuation.js';
+import { CONVERSATION_LIMIT, evaluateLoopTurn, loopPrompt } from './promptLoopRules.js';
 import { AsyncMutex } from '../mutex.js';
 
 function hasSavedPause(loop) {
@@ -32,6 +34,45 @@ export function restoreRunningLoop(loop) {
   loop.reason = 'Bridge restarted. A pending browser action may require inspection.';
   loop.nextIterationAt = 0;
   loop.finishedAt = Date.now();
+}
+
+// History reconciliation may finish after the Loop was interrupted, or
+// before the next server starts. Account for the exact saved reply once.
+// No browser action or continuation timer is started during restoration.
+export async function reconcileInterruptedStep(turnManager, loop) {
+  if (loop.status !== 'interrupted' || loop.phase !== 'turn' || !loop.turnId || !loop.finishedAt
+    || loop.pendingTurnId || loop.pendingRollover || !loop.signals?.completion || !loop.policy?.rollover
+    || !turnManager?.getTurn || !Array.isArray(loop.history)) return null;
+  const chat = loop.chats?.at(-1);
+  if (!chat || chat.threadId !== loop.currentThreadId || loop.history.some(step =>
+    step.turnId === loop.turnId || (step.turnStatus === 'completed' && step.iteration >= loop.iteration))) return null;
+  const turn = await turnManager.getTurn(loop.turnId);
+  const meta = turn?.input?.metadata;
+  const reply = turn?.output?.response;
+  if (turn?.status !== 'completed' || turn.id !== loop.turnId || turn.threadId !== loop.currentThreadId
+    || meta?.promptLoopId !== loop.id || meta.promptLoopIteration !== loop.iteration
+    || meta.promptLoopMarker !== loop.signals.completion || reply?.recovered !== true || reply.source !== 'conversation-record'
+    || reply.requestId !== turn.id || !reply.userTurnKey || !reply.messageId
+    || typeof reply.answer !== 'string' || !reply.answer.trim()) return null;
+
+  const sessionId = reply.session?.id;
+  const sourceClientId = reply.sourceClientId;
+  if (!isConcreteChatSessionId(sessionId) || !sourceClientId || (loop.sourceClientId && sourceClientId !== loop.sourceClientId)
+    || (loop.sessionId && loop.sessionId !== sessionId) || (chat.sessionId && chat.sessionId !== sessionId)) return null;
+  const thread = await turnManager.getThread(loop.currentThreadId);
+  if (!thread || thread.archived || thread.id !== turn.threadId || thread.sessionId !== sessionId) return null;
+  const { key } = submittedUserTurn(await turnManager.getTurnEvents(turn.id));
+  if (key !== reply.userTurnKey) return null;
+
+  const restored = { ...loop, sessionId, sourceClientId, errors: 0, completedTurns: loop.completedTurns + 1,
+    noProgress: loop.noProgress + 1, chats: [...loop.chats.slice(0, -1), { ...chat, sessionId, completedTurns: chat.completedTurns + 1 }] };
+  const decision = evaluateLoopTurn({ ...restored, turn, answer: reply.answer, completedTurnsInChat: turnsSinceChatLimitReset(restored) });
+  const step = { at: Date.parse(turn.completedAt) || loop.finishedAt, iteration: loop.iteration, turnId: turn.id,
+    threadId: thread.id, sessionId, turnStatus: turn.status, recovered: true, ...decision };
+  const status = decision.action === 'complete' ? 'completed'
+    : ['blocked', 'limit'].includes(decision.action) ? decision.action : 'interrupted';
+  return { ...restored, status, phase: 'recovered', history: [...loop.history, step], decision,
+    reason: status === 'interrupted' ? 'Last reply restored.' : decision.reason };
 }
 
 const CONVERSATION_FAILURES = new Set(['CANONICAL_CONVERSATION_CHANGED', 'LOOP_SOURCE_CHANGED']);
