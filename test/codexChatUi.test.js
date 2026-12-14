@@ -910,8 +910,15 @@ test('the Loop banner distinguishes completed turns here from the global iterati
 });
 
 test('checkpoint feedback exposes absence, ambiguity, integrity and the selected filename', () => {
+  const mismatch = { state: 'none', code: 'CHECKPOINT_NAME_MISMATCH', checkedIteration: 10, message: 'Expected HANDOFF*.zip, saw WORK.zip' };
+  const running = { status: 'running', phase: 'turn', iteration: 11, checkpointStatus: mismatch };
+  assert.match(loopSummary(running), /Turn 10 · Expected HANDOFF.*WORK.zip/);
+  assert.equal(loopSummary({ ...running, status: 'blocked', reason: mismatch.message }).split(mismatch.message).length, 2);
   assert.match(checkpointSummary({ state: 'invalid', code: 'HISTORY_FILE_NOT_FOUND' }), /404.*retry the download/);
   assert.match(checkpointSummary({ state: 'none', message: 'No eligible file' }), /^No match\nNo eligible file$/);
+  for (const code of [undefined, 'CHECKPOINT_NAME_MISMATCH']) {
+    assert.match(checkpointSummary({ state: 'none', code }, true), /Continue in this chat.*Continue in new chat/);
+  }
   assert.match(checkpointSummary({ state: 'ambiguous', candidates: [{ name: 'one.zip' }, { name: 'two.zip' }] }), /Ambiguous · one.zip, two.zip/);
   assert.match(checkpointSummary({ state: 'matched', file: { name: 'snapshot.zip', size: 12, sha256: 'digest' } }), /snapshot.zip · 12 bytes · SHA-256 digest/);
   assert.match(checkpointSummary({ state: 'invalid' }), /^Verification failed$/);
@@ -1034,6 +1041,66 @@ test('continuing after a rollover failure prepares a reviewable draft only for t
   await continuation.prepare(() => true, loop);
   assert.deepEqual(selections, [{ threadId: 'original', continuation: { sessionId, loopId: 'loop', finishedAt: 123 } }]);
   assert.match(context.message, /^Continue the report[\s\S]*Keep the appendix$/);
+});
+
+test('manual rollover confirms a different checkpoint once and opens only a verified draft', async t => {
+  const { setupManualRollover } = await import('../tools/codex-chat-ui/loop-continuation-ui.js');
+  const policy = { checkpoint: { selector: 'glob', filename: 'HANDOFF_v*.*' }, rollover: { checkpoint: 'required' } };
+  const loop = { id: 'loop', currentThreadId: 'original', finishedAt: 123, policy, workflowAttachments: [{ id: 'rules' }] };
+  const request = { threadId: 'original', sourceClientId: 'tab', loopId: loop.id, finishedAt: loop.finishedAt };
+  const alternative = { artifactId: 'artifact', turnId: 'turn', name: 'WORK_v5.tar.xz' };
+  const checkpoint = { ...alternative, id: 'verified' };
+  const draft = { opener: 'Continue the report', attachments: [...loop.workflowAttachments, checkpoint], checkpoint };
+
+  for (const outcome of ['accept', 'decline', 'chat changed', 'tab changed', 'file changed', 'ordinary draft']) {
+    await t.test(outcome, async () => {
+      const context = { threadId: request.threadId, sourceClientId: request.sourceClientId, title: 'Report' };
+      const calls = [], questions = [], effects = [], errors = [];
+      const resume = setupManualRollover({
+        dialog: { open: false },
+        getContext: () => context,
+        rpc: async (method, params) => {
+          calls.push([method, params]);
+          if (outcome === 'ordinary draft') return draft;
+          if (params.offerAlternative) {
+            if (outcome === 'chat changed') context.threadId = 'elsewhere';
+            return { alternative };
+          }
+          if (outcome === 'tab changed') context.sourceClientId = 'other-tab';
+          if (outcome === 'file changed') return { ...draft, checkpoint: { ...checkpoint, turnId: 'other' } };
+          return draft;
+        },
+        confirmFile: prompt => { questions.push(prompt); return outcome !== 'decline'; },
+        createNewChat: async options => {
+          effects.push(options);
+          context.threadId = 'next';
+          return { id: 'next' };
+        },
+        replaceAttachments: files => effects.push(files),
+        setPrompt: message => effects.push(message),
+        arm: selection => effects.push(selection),
+        notify: (message, error) => { if (error) errors.push(message); },
+      });
+      await Promise.all([resume(loop), resume(loop)]);
+      const offered = !['chat changed', 'ordinary draft'].includes(outcome);
+      assert.equal(questions.length, offered ? 1 : 0);
+      if (offered) {
+        assert.ok(questions[0].includes('HANDOFF_v*.*'));
+        assert.ok(questions[0].includes(alternative.name));
+        assert.match(questions[0], /only.*saved rules/);
+      }
+      const expected = [['loop/rollover/prepare', { ...request, offerAlternative: true }]];
+      if (offered && outcome !== 'decline') expected.push(['loop/rollover/prepare', { ...request, confirmedAlternative: alternative }]);
+      assert.deepEqual(calls, expected);
+      if (outcome === 'file changed') assert.match(errors[0], /checkpoint changed/);
+      else assert.deepEqual(errors, []);
+      assert.deepEqual(effects, ['accept', 'ordinary draft'].includes(outcome) ? [
+        { title: 'Report · Continued' }, draft.attachments, draft.opener,
+        { threadId: 'next', scenarioId: '', rules: policy, workflowFiles: loop.workflowAttachments },
+      ] : []);
+      assert.equal(policy.checkpoint.filename, 'HANDOFF_v*.*');
+    });
+  }
 });
 
 test('Loop banner keeps the primary action beside wrapped text and moves it into More only when needed', async () => {

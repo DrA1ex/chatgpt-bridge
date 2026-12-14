@@ -1,6 +1,7 @@
 import { browserLaunchMetadataFromUrl, safeChatGptUrl } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 import { renderRolloverOpener } from './promptLoopRules.js';
+import { missingRolloverFile } from './loopContinuation.js';
 
 export function planLoopRollover(policy, { attachments = [], workflowAttachments = [], prompt, sessionId, checkpoint }) {
   const mode = policy.rollover.checkpoint;
@@ -22,17 +23,25 @@ function rolloverCheckpointClient(bridge, sessionId, ...preferredIds) {
   return preferredIds.find(id => clients.some(client => client.id === id)) || (clients.length === 1 ? clients[0].id : '');
 }
 
-export async function prepareLoopRollover(loop, sourceClientId, { turnManager, bridge, files, checkpoints }) {
+export async function prepareLoopRollover(loop, request, { turnManager, bridge, files, checkpoints }) {
   const { policy, currentThreadId, sessionId } = loop;
+  const { sourceClientId, offerAlternative, confirmedAlternative } = request;
   const thread = await turnManager.getThread(currentThreadId);
   if (!thread || thread.archived || (sessionId && thread.sessionId !== sessionId)) {
     throw new Error('The saved Loop source conversation is unavailable.');
   }
+  const mayChoose = missingRolloverFile(loop) && loop.checkpointStatus.state === 'none'
+    && request.threadId === currentThreadId && policy.checkpoint.enabled && policy.checkpoint.selector !== 'sole';
+  if (confirmedAlternative !== undefined && !mayChoose) throw new Error('This Loop cannot use a different checkpoint.');
   let checkpoint = null;
   if (policy.rollover.checkpoint !== 'none') {
     if (!checkpoints) throw new Error('Checkpoint storage is unavailable');
+    const manualChoice = mayChoose && (offerAlternative === true || confirmedAlternative !== undefined)
+      ? { turnId: loop.turnId, loopId: loop.id, confirmed: confirmedAlternative } : null;
     checkpoint = await checkpoints.select(currentThreadId, policy.checkpoint, { retain: true, requireFresh: true,
+      manualChoice,
       sourceClientId: rolloverCheckpointClient(bridge, thread.sessionId, sourceClientId, loop.sourceClientId) });
+    if (checkpoint.alternative) return { alternative: checkpoint.alternative, message: checkpoint.message };
   }
   const { opener, effectiveAttachments, blockedReason } = planLoopRollover(policy, {
     ...loop, prompt: loop.params.message, sessionId: thread.sessionId || '', checkpoint,

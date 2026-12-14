@@ -1539,3 +1539,155 @@ test('a missing rollover file blocks the tab but allows an explicit same-chat co
   assert.equal(controller.get('target').checkpointFailures.length, 1);
   await controller.stop(manager.sends[2].input.threadId);
 });
+
+test('Loop gives the model the checkpoint rule and schedules snapshots by completed turns, even after a retry', async () => {
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5, continuationDelayMs: 2 });
+  const start = rules => controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Keep working', rules });
+  await assert.rejects(start({ checkpoint: { enabled: true, selector: 'exact', filename: 'a\nb.txt' } }), /safe checkpoint/);
+  assert.equal(manager.sends.length, 0);
+  const { loop } = await start({ maxErrors: 2, maxNoProgress: 0,
+    checkpoint: { enabled: true, selector: 'glob', filename: String.raw`HANDOFF\_v\*.\*`, every: 2 },
+    rollover: { maxTurnsPerChat: 3, checkpoint: 'required' },
+  });
+  const prompt = () => manager.sends.at(-1).input.message;
+  assert.ok(prompt().includes('HANDOFF_v*.*'));
+  assert.doesNotMatch(prompt(), /scheduled checkpoint|last planned turn/i);
+  manager.finish({ status: 'completed', output: { answer: 'First step' } });
+  await until(() => manager.sends.length === 2);
+  const interval = prompt();
+  assert.match(interval, /scheduled checkpoint/i);
+  assert.match(interval, /downloadable/i);
+  assert.ok(interval.includes(loop.signals.completion));
+  manager.finish({ status: 'failed', error: { delivery: 'proved_not_started', message: 'Transient failure' } });
+  await until(() => manager.sends.length === 3);
+  assert.equal(prompt(), interval);
+  manager.finish({ status: 'completed', output: { answer: 'Second step' } });
+  await until(() => manager.sends.length === 4);
+  assert.match(prompt(), /last planned turn/i);
+  assert.ok(prompt().includes('HANDOFF_v*.*'));
+  assert.doesNotMatch(prompt(), /scheduled checkpoint/i);
+  await controller.stop('target');
+});
+
+test('a blocked filename mismatch survives restart and offers the exact last file only for a confirmed manual draft', async t => {
+  const { root, fileStore } = await makeStore(t);
+  const manager = new Manager();
+  const store = new PromptLoopStore(root);
+  const name = 'WORK_v15.tar.xz';
+  const file = { name, url: 'sandbox:/mnt/data/' + name };
+  const last = { id: 'answer-15', role: 'assistant', historyFiles: [file] };
+  const record = { status: 'available', source: 'conversation-record', messages: [last] };
+  const downloads = [];
+  const bridge = {
+    health: () => ({ clients: [{ id: 'source', session: { id: 'original' }, ready: true }] }),
+    readConversationHistory: async () => record,
+    async fetchArtifact(id, options) {
+      options.validateDispatch('source');
+      downloads.push(options.expectedArtifact);
+      return fileStore.putArtifact({ artifactId: id, name, content: 'verified checkpoint bytes' });
+    },
+  };
+  const files = new LoopFiles({ metadataStore: manager, turnManager: manager, fileStore,
+    existingChats: { historyView: async () => ({ items: [] }) } });
+  const checkpoints = new LoopCheckpoints({ bridge, files, turnManager: manager, metadataStore: manager, fileStore });
+  const create = () => new PromptLoopController({ turnManager: manager, files, checkpoints, bridge, store, checkIntervalMs: 5,
+    rollover: { open: () => assert.fail('No automatic transfer of a different file') } });
+  const first = create();
+  const rules = { maxNoProgress: 0, checkpoint: { enabled: true, selector: 'glob', filename: 'HANDOFF_v*.*', every: 10 },
+    rollover: { checkpoint: 'required', maxTurnsPerChat: 1, openerMode: 'template', template: 'Resume from {{checkpointName}}' } };
+  const { loop } = await first.start({ threadId: 'target', sourceClientId: 'source', message: 'Build the archive', rules });
+  manager.finish({ status: 'completed', input: manager.sends[0].input, output: { answer: 'Checkpoint', artifacts: [],
+    response: { session: { id: 'original' }, sourceClientId: 'source', messageId: last.id } } });
+  await until(() => first.get('target').status === 'blocked');
+  const blocked = first.get('target');
+  assert.equal(blocked.checkpointStatus.code, 'CHECKPOINT_NAME_MISMATCH');
+  assert.ok(blocked.reason.includes(name));
+  assert.equal(blocked.canContinueHere, true);
+  assert.deepEqual(downloads, []);
+
+  // The actual saved run predates structured mismatch codes.
+  const [saved] = await store.loadRuns();
+  saved.checkpointStatus = { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
+  await store.saveRun(saved);
+  const restored = create();
+  await restored.ready;
+  assert.equal(restored.get('target').canContinueHere, true);
+  const request = { threadId: 'target', loopId: loop.id, finishedAt: saved.finishedAt, sourceClientId: 'source' };
+  const continuation = await restored.previewContinuation(request);
+  assert.ok(continuation.message.includes('HANDOFF_v*.*'));
+  await assert.rejects(restored.prepareRollover(request), /No eligible checkpoint matched/);
+  const offered = await restored.prepareRollover({ ...request, offerAlternative: true });
+  assert.equal(offered.alternative.name, name);
+  assert.equal(offered.attachments, undefined);
+  const confirm = () => restored.prepareRollover({ ...request, confirmedAlternative: offered.alternative });
+  await assert.rejects(restored.prepareRollover({ ...request, confirmedAlternative: { ...offered.alternative, name: 'other' } }));
+  record.messages = [{ ...last, id: 'other' }];
+  await assert.rejects(confirm());
+  record.messages = [last, { id: 'next', role: 'user' }];
+  await assert.rejects(confirm());
+  record.messages = [last];
+  last.historyFiles.push({ name: 'extra.csv', url: 'sandbox:/mnt/data/extra.csv' });
+  await assert.rejects(confirm());
+  last.historyFiles.pop();
+  last.historyFiles[0] = { ...file, url: 'sandbox:/mnt/data/another/' + name };
+  await assert.rejects(confirm());
+  last.historyFiles[0] = file;
+  record.partial = true;
+  await assert.rejects(confirm());
+  record.partial = false;
+  assert.deepEqual(downloads, []);
+  const draft = await confirm();
+  assert.equal(draft.opener, 'Resume from ' + name);
+  assert.equal(draft.checkpoint.artifactId, offered.alternative.artifactId);
+  assert.equal(draft.checkpoint.turnId, offered.alternative.turnId);
+  assert.equal(draft.attachments[0].name, name);
+  assert.equal((await fileStore.get(draft.checkpoint.id)).sha256, draft.checkpoint.sha256);
+  assert.deepEqual(downloads, [{ name, url: file.url, historySource: { sessionId: 'original', messageId: last.id } }]);
+  assert.deepEqual((await store.loadRuns())[0], saved);
+  assert.equal(manager.threads.size, 1);
+  assert.equal(manager.sends.length, 1);
+  const resumed = await restored.continueSaved({ ...request, ...continuation, idempotencyKey: 'same-chat' });
+  assert.equal(resumed.loop.id, loop.id);
+  assert.equal(resumed.loop.iteration, 2);
+  assert.equal(manager.sends[1].input.sessionId, 'original');
+  assert.equal(resumed.loop.policy.checkpoint.filename, rules.checkpoint.filename);
+  await restored.stop('target');
+});
+
+test('Loop corrects a missed name on the next prompt and counts a history-only file without saving a snapshot', async t => {
+  const { fileStore } = await makeStore(t);
+  const manager = new Manager();
+  const messages = [];
+  const bridge = {
+    health: () => ({ clients: [{ id: 'source', session: { id: 'original' }, ready: true }] }),
+    readConversationHistory: async () => ({ status: 'available', source: 'conversation-record', messages }),
+    async fetchArtifact(id, { expectedArtifact }) {
+      assert.equal(expectedArtifact.historySource.messageId, 'second');
+      return fileStore.putArtifact({ artifactId: id, name: expectedArtifact.name, content: 'updated work' });
+    },
+  };
+  const checkpoints = new LoopCheckpoints({ bridge, turnManager: manager, metadataStore: manager, fileStore });
+  const controller = new PromptLoopController({ turnManager: manager, checkpoints, bridge, continuationDelayMs: 1 });
+  const finish = (messageId, name) => {
+    messages.push({ role: 'assistant', id: messageId, historyFiles: [{ name, url: 'sandbox:/mnt/data/' + name }] });
+    manager.finish({ status: 'completed', output: { answer: 'Progress', artifacts: [],
+      response: { session: { id: 'original' }, sourceClientId: 'source', messageId } } });
+  };
+  await controller.start({ threadId: 'target', message: 'Keep working', rules: {
+    maxNoProgress: 2, checkpoint: { enabled: true, selector: 'exact', filename: 'state.txt', every: 0 },
+  } });
+  const unexpected = 'Do something unrelated.txt';
+  finish('first', unexpected);
+  await until(() => manager.sends.length === 2);
+  assert.match(manager.sends[1].input.message, /did not match.*exact filename "state.txt"/);
+  assert.ok(!manager.sends[1].input.message.includes(unexpected));
+  finish('second', 'state.txt');
+  await until(() => manager.sends.length === 3);
+  assert.doesNotMatch(manager.sends[2].input.message, /did not match/);
+  const active = controller.get('target');
+  assert.equal(active.noProgress, 0);
+  assert.equal(active.checkpointStatus.state, 'matched');
+  assert.deepEqual(active.checkpoints, []);
+  await controller.stop('target');
+});

@@ -87,7 +87,7 @@ export function isLoopConversationFailure(decision) {
 }
 
 export function loopAttemptMessage(loop, attempt) {
-  return attempt.effective?.message || loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom);
+  return attempt.effective?.message || loopPrompt(attempt.task, loop.signals.completion, 1, loop.signals.custom, attempt.checkpointInstruction);
 }
 
 function isEarlierCompletedStep(loop, entry) {

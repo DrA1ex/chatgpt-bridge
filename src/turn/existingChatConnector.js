@@ -112,7 +112,7 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
   });
 }
 
-function historyFileArtifact(sessionId, messageId, file) {
+export function historyFileArtifact(sessionId, messageId, file) {
   const hash = createHash('sha256').update(JSON.stringify([sessionId, messageId, file.url])).digest('hex');
   return { id: `history_${hash}`, kind: 'file', name: file.name, url: file.url,
     phase: 'READY', downloadable: true, fromHistory: true };

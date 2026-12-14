@@ -1,9 +1,9 @@
 import { browserRateNoticeText } from './ui-core.js';
 import { setupNumberMode } from './number-mode.js';
 import { setupAttachmentLibrary } from './attachment-library.js';
-import { setupLoopContinuation } from './loop-continuation-ui.js';
+import { setupLoopContinuation, setupManualRollover } from './loop-continuation-ui.js';
 import { LOOP_PRESETS, isRolloverActive, detectLoopPreset, describeLoopPolicy, validateLoopDependencies,
-  continuationChatTitle, describeLoopEdit, loopPauseAction, setupLoopRunEdit } from './loop-policy.js';
+  describeLoopEdit, loopPauseAction, setupLoopRunEdit } from './loop-policy.js';
 
 const outcomes = {
   running: 'Running', completed: 'Task completed', blocked: 'Unable to continue', limit: 'Turn limit reached',
@@ -71,21 +71,28 @@ export function loopSummary(loop) {
   const turnText = loop.maxIterations > 0 ? `Turn ${loop.iteration} of ${loop.maxIterations}` : `Turn ${loop.iteration} (unlimited)`;
   const decision = loop.status === 'interrupted' ? null : loop.decision;
   const needsTab = decision?.errorCode === 'CLIENT_SELECTION_REQUIRED';
+  const check = loop.checkpointStatus;
+  const mismatch = check?.code === 'CHECKPOINT_NAME_MISMATCH' && loop.reason !== check.message
+    && (loop.status === 'running' || decision?.rule === 'No-progress limit');
   return [detail, turnText, needsTab ? '' : decision?.rule,
-    needsTab ? 'Choose a ChatGPT tab to continue this Loop.' : loop.reason, rollover, pending?.openError]
+    needsTab ? 'Choose a ChatGPT tab to continue this Loop.' : loop.reason, rollover, pending?.openError,
+    mismatch && `Turn ${check.checkedIteration} · ${check.message}`]
     .filter((entry, index, entries) => entry && entries.indexOf(entry) === index).join(' · ');
 }
 
-export function checkpointSummary(result) {
+export function checkpointSummary(result, canContinueHere = false) {
   if (!result) return '';
   const state = { none: 'No match', ambiguous: 'Ambiguous', matched: 'Matched', invalid: 'Verification failed' }[result.state] || result.state;
   const names = result.file ? [fileDescription(result.file)] : (result.candidates || []).map(candidate => candidate.name);
   const message = result.rateLimit ? browserRateNoticeText(result.rateLimit) : result.message;
-  return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, message, checkpointRecoveryHint(result)].filter(Boolean).join('\n');
+  return [`${state}${names.length ? ` · ${names.join(', ')}` : ''}`, message, checkpointRecoveryHint(result, canContinueHere)].filter(Boolean).join('\n');
 }
 
-export function checkpointRecoveryHint(result) {
+export function checkpointRecoveryHint(result, canContinueHere = false) {
   if (!result) return '';
+  if (canContinueHere && result.state === 'none') {
+    return 'Choose “Continue in this chat” to request a matching file or “Continue in new chat…” to check the latest reply.';
+  }
   if (/ZIP_VALIDATION_FAILED: invalid entry count \d+/i.test(result.message || '')) {
     return 'An earlier Bridge version rejected this ZIP by entry count. Try again on the current version with “Enforce ZIP limits for checkpoints” off.';
   }
@@ -701,32 +708,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
     } catch (error) { notify?.(error.message, true); }
   }
 
-  let preparingRollover = false;
-  async function resumeInNewChat(loop) {
-    if (!loop?.policy || !createNewChat || preparingRollover) return;
-    const { threadId, title, sourceClientId } = getContext();
-    preparingRollover = true;
-    try {
-      if (dialog.open) dialog.close();
-      notify?.('Preparing the continuation using the Loop rollover rules…');
-      const { opener, attachments, checkpoint } = await rpc('loop/rollover/prepare', {
-        threadId, sourceClientId, loopId: loop.id, finishedAt: loop.finishedAt,
-      });
-      if (getContext().threadId !== threadId) return;
-      const destination = await createNewChat({ title: continuationChatTitle(title, loop.prompt) });
-      if (!destination || getContext().threadId !== destination.id) return;
-      replaceAttachments?.(attachments);
-      setPrompt?.(opener);
-      arm({ threadId: destination.id, scenarioId: '', rules: loop.policy,
-        ...(loop.workflowAttachments?.length ? { workflowFiles: loop.workflowAttachments } : {}) });
-      notify?.(checkpoint ? 'Checkpoint attached. Review the prompt and press Start Loop.'
-        : 'Review the prompt and press Start Loop.');
-    } catch (error) {
-      notify?.(error.message, true);
-    } finally {
-      preparingRollover = false;
-    }
-  }
+  const resumeInNewChat = setupManualRollover({ dialog, rpc, getContext, createNewChat, replaceAttachments, setPrompt, arm, notify });
 
   function renderHistory(loops) {
     const badge = $('loopHistoryBadge');
@@ -777,6 +759,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
       const topbar = element('div', '', 'loop-run-topbar');
       if (loop.startedAt) topbar.append(element('span', `Started ${new Date(loop.startedAt).toLocaleString()}`, 'loop-run-time'));
       const actionsRow = element('div', '', 'loop-row-actions');
+      const continueHere = loop.canContinueHere && loop.currentThreadId === threadId && index === 0;
       if (!loopOwnsThread(loop, threadId)) {
         const chat = loop.chats?.at(-1);
         if (chat && navigate) actionsRow.append(button('Open current chat', () => { dialog.close(); navigate(chat); }));
@@ -788,7 +771,6 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
         const lastChat = loop.chats?.at(-1);
-        const continueHere = loop.canContinueHere && loop.currentThreadId === getContext().threadId && index === 0;
         if (continueHere) {
           const btn = button('Continue in this chat', () => resumeHere(loop));
           btn.classList.add('loop-btn-accent');
@@ -811,7 +793,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
           actionsRow.append(btn);
         }
         if (createNewChat) {
-          const btn = button('Resume in new chat', () => resumeInNewChat(loop));
+          const btn = button('Continue in new chat…', () => resumeInNewChat(loop));
           if (!continueHere) btn.classList.add('loop-btn-accent');
           actionsRow.append(btn);
         }
@@ -857,7 +839,9 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         for (const file of loop.attachments) list.append(runFileRow(file));
         body.append(runSection('Starting attachments', list));
       }
-      if (loop.checkpointStatus && (loop.checkpointStatus.state !== 'invalid' || !loop.checkpointFailures?.length)) body.append(element('p', checkpointSummary(loop.checkpointStatus)));
+      if (loop.checkpointStatus && (loop.checkpointStatus.state !== 'invalid' || !loop.checkpointFailures?.length)) {
+        body.append(element('p', checkpointSummary(loop.checkpointStatus, continueHere)));
+      }
       if (loop.checkpointFailures?.length) body.append(runLog('Checkpoint failures', loop.checkpointFailures.map(r => [r.iteration, checkpointSummary(r), 'warn'])));
       if (loop.checkpoints?.length) {
         const list = element('ul', '', 'loop-run-list');

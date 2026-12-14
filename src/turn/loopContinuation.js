@@ -1,12 +1,16 @@
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
+import { checkpointNamingRule } from './checkpointNames.js';
 
 const resumableStatuses = new Set(['failed', 'interrupted', 'stopped']);
 
-function missingRolloverFile(loop) {
+export function missingRolloverFile(loop) {
   const last = loop?.history?.at(-1);
+  const checkpoint = loop?.checkpointStatus;
+  const missing = checkpoint?.code === 'HISTORY_FILE_NOT_FOUND' || checkpoint?.code === 'CHECKPOINT_HISTORY_UNAVAILABLE'
+    || (checkpoint?.state === 'none' && loop.policy?.rollover?.checkpoint === 'required');
   return loop?.status === 'blocked' && loop.phase === 'verifying_checkpoint'
-    && loop.checkpointStatus?.code === 'HISTORY_FILE_NOT_FOUND' && !loop.pendingRollover && !loop.pendingTurnId
+    && missing && !loop.pendingRollover && !loop.pendingTurnId
     && loop.decision?.action === 'rollover' && last?.action === 'rollover' && last.turnStatus === 'completed'
     && last.turnId === loop.turnId && last.iteration === loop.iteration
     && last.threadId === loop.currentThreadId && last.sessionId === loop.sessionId;
@@ -112,6 +116,9 @@ export async function continuationDraft(turnManager, loop, completed, sessionId)
   const goal = loop.params.message;
   const parts = ['Continue the original task from the remaining work. Use the context already available in this chat.',
     `Original task:\n${goal}`];
+  if (missingRolloverFile(loop) && loop.sessionId === sessionId && loop.policy.checkpoint?.enabled) {
+    parts.push(`Please create a fresh checkpoint of the current work and include its download link in this reply. ${checkpointNamingRule(loop.policy.checkpoint)}`);
+  }
   if (completed?.turnId && loop.sessionId !== sessionId) {
     const turn = await turnManager.getTurn(completed.turnId);
     const output = turn?.output;

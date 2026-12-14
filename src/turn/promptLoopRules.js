@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { checkpointFilename, checkpointNamingRule } from './checkpointNames.js';
 
 export const CONVERSATION_LIMIT = 'CHATGPT_CONVERSATION_LIMIT';
 const SIGNAL_ACTIONS = new Set(['continue', 'complete', 'blocked', 'checkpoint', 'rollover']);
@@ -47,6 +48,7 @@ export function normalizeLoopRules(value, legacyMaxIterations) {
     every: integer(policy.checkpoint?.every, 0, 0, 500, 'Checkpoint interval'),
     checkArchiveLimits: policy.checkpoint?.checkArchiveLimits === true,
   };
+  if (checkpoint.enabled) checkpoint.filename = checkpointFilename(checkpoint);
   const contextLimitAction = choice(policy.contextLimitAction, ['stop', 'rollover'], 'stop', 'context limit action');
   const maxRollovers = integer(policy.rollover?.max, 1, 0, 5, 'Rollover limit');
   const rolloverUnlimited = policy.rollover?.unlimited === true;
@@ -89,11 +91,29 @@ export function renderRolloverOpener(policy, { prompt, sessionId, checkpointName
   });
 }
 
-export function loopPrompt(prompt, marker, iteration = 1, custom = []) {
+export function checkpointInstruction({ policy, completedTurns, rollovers, checkpointStatus }, turnsInChat, iteration) {
+  const { checkpoint, rollover, maxIterations } = policy;
+  if (!checkpoint?.enabled) return '';
+  const handoff = rollover.checkpoint === 'required' && rollover.maxTurnsPerChat > 0
+    && turnsInChat + 1 >= rollover.maxTurnsPerChat && (!maxIterations || iteration < maxIterations)
+    && (rollover.unlimited || rollovers < rollover.max);
+  const scheduled = checkpoint.every > 0 && (completedTurns + 1) % checkpoint.every === 0;
+  // Only react on the next planned turn. Filenames from replies are never instructions.
+  const previous = turnsInChat && checkpointStatus?.checkedIteration === iteration - 1 ? checkpointStatus.code : '';
+  const feedback = previous === 'CHECKPOINT_NAME_MISMATCH' ? 'The last file did not match the checkpoint naming rule. '
+    : previous === 'HISTORY_FILE_NOT_FOUND' ? 'The previous download returned 404. Rebuild the file before linking it. ' : '';
+  const timing = handoff ? 'This is the last planned turn in this chat. If work remains,'
+    : scheduled ? 'A scheduled checkpoint is due in this reply. Please'
+    : feedback ? 'Please' : 'When updating the deliverable or requesting a new chat,';
+  return `${feedback}${timing} create a fresh downloadable checkpoint of the current work and link it directly in this reply. ${checkpointNamingRule(checkpoint)}`;
+}
+
+export function loopPrompt(prompt, marker, iteration = 1, custom = [], checkpoint = '') {
   const task = iteration === 1 ? prompt : 'Continue the original task using the plan and results already recorded in this conversation.';
   const instructions = `${task}\n\n[Completion protocol]\nWork through the task in order and build on completed work. If work remains after this turn, report what you finished and what comes next. Only when the entire original task is complete, append this exact marker as the final standalone line, in plain text without Markdown formatting: ${marker}\nIf any work remains, omit the marker.`;
-  if (!custom.length) return instructions;
-  return `${instructions}\n\n[Additional Loop signals]\nUse an exact marker on its own unformatted line only when its condition holds.\n${custom.map(rule => `${rule.instruction} Marker: ${rule.marker}`).join('\n')}`;
+  const protocol = checkpoint ? `${instructions}\n\n[Loop checkpoint]\n${checkpoint}` : instructions;
+  if (!custom.length) return protocol;
+  return `${protocol}\n\n[Additional Loop signals]\nUse an exact marker on its own unformatted line only when its condition holds.\n${custom.map(rule => `${rule.instruction} Marker: ${rule.marker}`).join('\n')}`;
 }
 
 function answerSignals(answer) {

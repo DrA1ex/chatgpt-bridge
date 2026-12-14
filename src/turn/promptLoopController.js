@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { AsyncMutex } from '../mutex.js';
 import { log } from '../logger.js';
-import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
+import { checkpointInstruction, CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
@@ -290,13 +290,14 @@ export class PromptLoopController {
     return { attachments, workflowAttachments: workflow, checkpoint, ...plan };
   }
 
-  async prepareRollover({ threadId, loopId, finishedAt, sourceClientId }) {
+  async prepareRollover(request) {
     await this.ready;
+    const { threadId, loopId, finishedAt } = request;
     const loop = this.#loops.get(loopId);
     if (!this.#forThread(threadId).includes(loop) || loop.status === 'running' || loop.finishedAt !== finishedAt) {
       throw new Error('This saved Loop changed. Reopen Loop and select it again.');
     }
-    const draft = await prepareLoopRollover(loop, sourceClientId, this);
+    const draft = await prepareLoopRollover(loop, request, this);
     if (this.#loops.get(loopId) !== loop || loop.status === 'running' || loop.finishedAt !== finishedAt) {
       throw new Error('This saved Loop changed. Reopen Loop and select it again.');
     }
@@ -431,7 +432,8 @@ export class PromptLoopController {
         params: structuredClone(turnOptions(params, prompt, !this.files)),
       };
       loop.deadlineAt = loopDeadline(policy, startedAt);
-      return this.#begin(loop, this.#initialAttempt(loop));
+      const attachmentIds = this.files ? attachments.map(file => file.id) : loop.params.attachments;
+      return this.#begin(loop, { task: prompt, attachments: attachmentIds, project: loop.params.project });
     });
   }
 
@@ -450,10 +452,6 @@ export class PromptLoopController {
     } finally { this.#scheduleCheck(loop); }
   }
 
-  #initialAttempt(loop) {
-    return { task: loop.params.message, attachments: this.files ? loop.attachments.map(file => file.id) : loop.params.attachments, project: loop.params.project };
-  }
-
   async #submit(loop, attempt = { task: continuation, attachments: [], project: null },
     { retry = false, replacesTurn = '', iteration = replacesTurn ? loop.iteration : loop.iteration + 1, attemptKey = replacesTurn } = {}) {
     const { signal } = loop.abort;
@@ -468,6 +466,7 @@ export class PromptLoopController {
     signal.throwIfAborted();
     const instruction = !retry && iteration > 1 ? loop.instruction : null;
     if (instruction) attempt = { ...attempt, task: `${attempt.task}\n\n${instruction.text}` };
+    if (!retry) attempt.checkpointInstruction = checkpointInstruction(loop, turnsSinceChatLimitReset(loop), iteration);
     const effective = attempt.effective;
     const message = loopAttemptMessage(loop, attempt);
     loop.phase = 'submitting';
@@ -688,7 +687,8 @@ export class PromptLoopController {
   }
 
   async #checkProgress(loop, turn, save) {
-    const selected = await this.#selectCheckpoint(loop, { turnId: turn.id, retain: save });
+    const sourceClientId = loop.sourceClientId || turn.output?.response?.sourceClientId || turn.output?.sourceClientId;
+    const selected = await this.#selectCheckpoint(loop, { turnId: turn.id, retain: save, sourceClientId });
     if (selected.state !== 'matched') return;
     if (!loop.checkpointDigests.includes(selected.progressDigest)) {
       loop.checkpointDigests.push(selected.progressDigest);
@@ -717,7 +717,7 @@ export class PromptLoopController {
       sourceClientId: loop.sourceClientId, signal, previousFailures, ...options,
     });
     signal.throwIfAborted();
-    loop.checkpointStatus = selected;
+    loop.checkpointStatus = { ...selected, checkedIteration: loop.iteration };
     for (const failure of [...missingReferences, selected]) {
       if (failure.state !== 'invalid' || !failure.file) continue;
       if (previousFailures.some(({ file }) => file.artifactId === failure.file.artifactId

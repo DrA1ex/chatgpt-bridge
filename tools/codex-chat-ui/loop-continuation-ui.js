@@ -1,3 +1,5 @@
+import { continuationChatTitle } from './loop-policy.js';
+
 export function setupLoopContinuation({ $, rpc, getContext, arm, activeArmed, setPrompt }) {
   const start = $('loopStartFromBeginning');
   const saved = $('loopSavedRun');
@@ -74,6 +76,54 @@ export function setupLoopContinuation({ $, rpc, getContext, arm, activeArmed, se
   }
 
   return { render, reset, prepare, isSelected: () => !start.checked };
+}
+
+export function setupManualRollover({ dialog, rpc, getContext, createNewChat, replaceAttachments, setPrompt, arm, notify,
+  confirmFile = message => globalThis.window.confirm(message) }) {
+  let preparing = false;
+  return async function resumeInNewChat(loop) {
+    if (!loop?.policy || !createNewChat || preparing) return;
+    const { threadId, title, sourceClientId } = getContext();
+    if (!threadId || (loop.currentThreadId || loop.threadId) !== threadId) return;
+    const request = { threadId, sourceClientId, loopId: loop.id, finishedAt: loop.finishedAt };
+    const stillHere = () => {
+      const current = getContext();
+      return current.threadId === threadId && current.sourceClientId === sourceClientId;
+    };
+    preparing = true;
+    try {
+      if (dialog.open) dialog.close();
+      notify?.('Preparing the continuation using the Loop rollover rules…');
+      let prepared = await rpc('loop/rollover/prepare', { ...request, offerAlternative: true });
+      if (!stillHere()) return;
+      if (prepared.alternative) {
+        const { artifactId, turnId, name } = prepared.alternative;
+        const expected = loop.policy.checkpoint.filename;
+        const question = `The file “${name}” in the latest reply does not match “${expected}”.\n\n`
+          + 'Use it as the checkpoint for the new chat only? Your saved rules will stay the same.';
+        if (!confirmFile(question) || !stillHere()) return;
+        prepared = await rpc('loop/rollover/prepare', { ...request, confirmedAlternative: { artifactId, turnId, name } });
+        if (!stillHere()) return;
+        const file = prepared.checkpoint;
+        if (prepared.alternative || !file?.id || file.artifactId !== artifactId || file.turnId !== turnId || file.name !== name) {
+          throw new Error('The checkpoint changed. Review the latest reply and try again.');
+        }
+      }
+      const { opener, attachments, checkpoint } = prepared;
+      const destination = await createNewChat({ title: continuationChatTitle(title, loop.prompt) });
+      if (!destination || getContext().threadId !== destination.id) return;
+      replaceAttachments?.(attachments);
+      setPrompt?.(opener);
+      arm({ threadId: destination.id, scenarioId: '', rules: loop.policy,
+        ...(loop.workflowAttachments?.length ? { workflowFiles: loop.workflowAttachments } : {}) });
+      notify?.(checkpoint ? 'Checkpoint attached. Review the prompt and press Start Loop.'
+        : 'Review the prompt and press Start Loop.');
+    } catch (error) {
+      notify?.(error.message, true);
+    } finally {
+      preparing = false;
+    }
+  };
 }
 
 // Measure the actual labels, including the turn counters and dismiss button.

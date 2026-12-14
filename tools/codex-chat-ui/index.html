@@ -2679,7 +2679,7 @@ import katex from './vendor/katex.mjs';
         : canRecover ? [currentLoop.recovery?.message || 'The tab switched to another ChatGPT conversation.']
         : currentLoop.status === 'running' ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2);
       if (currentLoop.status === 'blocked') {
-        detail.push(checkpointRecoveryHint(currentLoop.checkpointStatus || { message: currentLoop.reason }));
+        detail.push(checkpointRecoveryHint(currentLoop.checkpointStatus || { message: currentLoop.reason }, continueHere));
       }
       const detailText = detail.filter(Boolean).join(' · ');
       if (detailText) {

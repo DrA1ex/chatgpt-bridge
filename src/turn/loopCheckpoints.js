@@ -1,44 +1,11 @@
-import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 import { validateZipFile } from '../zipUtils.js';
+import { matchesName, safeName } from './checkpointNames.js';
+import { historyFileArtifact } from './existingChatConnector.js';
 
-const safeName = name => typeof name === 'string' && name.trim() === name && name.length > 0 && name.length <= 180
-  && name !== '.' && name !== '..' && !/[\\/:\x00-\x1f\x7f]/.test(name);
 const MAX_BYTES = 100 * 1024 * 1024;
-const globPattern = /^[^/\\:\x00-\x1f\x7f]+$/u;
-
-function matchesName(policy) {
-  if (policy.selector === 'sole') return () => true;
-  if (policy.selector === 'exact') {
-    if (!safeName(policy.filename)) throw new Error('Choose a single safe checkpoint filename');
-    return name => name === policy.filename;
-  }
-  if (policy.selector !== 'glob' || typeof policy.filename !== 'string') throw new Error('Invalid checkpoint filename glob');
-  // Pasted Markdown can carry escapes and invisible separators around the glob.
-  const filename = policy.filename.replace(/^[\s\u200b\u2060]+|[\s\u200b\u2060]+$/gu, '').replace(/\\([*?_])/g, '$1');
-  if (!globPattern.test(filename) || filename.length > 180) throw new Error('Invalid checkpoint filename glob');
-  // Match a basename using only * and ?. Keep regex metacharacters literal.
-  const pattern = filename.replace(/\*+/g, '*');
-  const tokens = [...pattern];
-  return name => {
-    const chars = [...name];
-    let reachable = Array(chars.length + 1).fill(false);
-    reachable[0] = true;
-    for (const token of tokens) {
-      const next = Array(chars.length + 1).fill(false);
-      if (token === '*') {
-        next[0] = reachable[0];
-        for (let i = 1; i <= chars.length; i++) next[i] = reachable[i] || next[i - 1];
-      } else {
-        for (let i = 1; i <= chars.length; i++) next[i] = reachable[i - 1] && (token === '?' || token === chars[i - 1]);
-      }
-      reachable = next;
-    }
-    return reachable[chars.length];
-  };
-}
 
 function eligible(artifact) {
   if (!artifact?.id || artifact.phase !== 'READY' || artifact.downloadable === false || !safeName(artifact.name)) return false;
@@ -81,6 +48,34 @@ function matchingCandidates(group, match) {
   })).values()];
 }
 
+function noMatch(policy, candidates = []) {
+  if (!candidates.length) return { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
+  const names = [...new Set(candidates.map(({ artifact }) => artifact.name))].slice(0, 3);
+  return { state: 'none', code: 'CHECKPOINT_NAME_MISMATCH',
+    message: `No eligible checkpoint matched “${policy.filename}”. The latest reply with files includes ${names.map(name => `“${name}”`).join(', ')}.` };
+}
+
+function historyUnavailable(live) {
+  return { state: 'invalid', code: 'CHECKPOINT_HISTORY_UNAVAILABLE',
+    message: 'Could not refresh the source chat to verify its latest checkpoint.',
+    ...(live?.rateLimit ? { rateLimit: live.rateLimit } : {}) };
+}
+
+// A manual exception can only be offered for the exact last reply that
+// blocked rollover. Never infer the user's choice from the filename alone.
+function latestAlternative(thread, turns, live, onBranch, choice) {
+  const turn = turns.find(candidate => candidate.id === choice.turnId);
+  const source = completedSource(thread, turn);
+  if (!source?.messageId || source.messageId !== live.lastReplyId
+    || turn.input?.metadata?.promptLoopId !== choice.loopId) return null;
+  const latest = live.groups[0];
+  if (latest?.length !== 1 || latest[0].messageId !== source.messageId) return null;
+  const [candidate] = latest;
+  if (onBranch.some(group => group[0].messageId === source.messageId
+    && group.some(item => item.artifact.id !== candidate.artifact.id))) return null;
+  return candidate;
+}
+
 // A later reply may repeat a sandbox link whose bytes are only served for
 // the original message. Each read keeps its own verified message identity.
 async function selectHistoryReference(groups, clientId, select) {
@@ -104,56 +99,67 @@ export class LoopCheckpoints {
   }
 
   async select(threadId, policy, {
-    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [], requireFresh = false,
+    turnId, sourceClientId = '', signal, preview = false, retain = false, previousFailures = [], requireFresh = false, manualChoice,
   } = {}) {
     const match = matchesName(policy);
     const select = (candidates, clientId = sourceClientId) => this.#selectCandidate(threadId, candidates, {
       sourceClientId: clientId, signal, preview, retain, previousFailures, checkArchiveLimits: policy.checkArchiveLimits === true,
     });
-    const noMatch = { state: 'none', message: 'No eligible checkpoint matched in a completed turn' };
     const matchingGroups = groups => groups.map(group => matchingCandidates(group, match)).filter(group => group.length);
     if (turnId) {
       const thread = await this.metadataStore?.getThread?.(threadId);
       const turn = await this.turnManager.getTurn(turnId);
       const source = completedSource(thread, turn);
-      const matches = matchingCandidates(localCandidates(thread, turn, source), match);
+      const local = localCandidates(thread, turn, source);
+      const matches = matchingCandidates(local, match);
       if (matches.length) return select(matches);
-      // A scheduled snapshot can have a named history link with no DOM artifact.
-      // Scope the lookup to the completed message, never another turn's progress.
-      if (!retain || !source?.messageId || source.sourceClientId !== sourceClientId) return noMatch;
-      const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
-      if (!live?.positions) return noMatch;
-      const groups = matchingGroups(live.groups);
-      const start = groups.findIndex(group => group[0].messageId === source.messageId);
-      return start < 0 ? noMatch : selectHistoryReference(groups.slice(start), live.clientId, select);
+      // Progress and interval snapshots share the same exact message boundary.
+      // Retention only determines whether to save a copy of the verified bytes.
+      if (!source?.messageId || source.sourceClientId !== sourceClientId) return noMatch(policy, local);
+      const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal, filesOnly: true });
+      if (!live?.positions) return live ? historyUnavailable(live) : noMatch(policy, local);
+      const start = live.groups.findIndex(group => group[0].messageId === source.messageId);
+      if (start < 0) return noMatch(policy, local);
+      const current = matchingCandidates(live.groups[start], match);
+      if (!current.length) return noMatch(policy, live.groups[start]);
+      return selectHistoryReference([current, ...matchingGroups(live.groups.slice(start + 1))], live.clientId, select);
     }
 
     const { thread, turns, items } = await this.files.threadHistory(threadId);
-    if (!isConcreteChatSessionId(thread.sessionId)) return noMatch;
-    const savedGroups = matchingGroups(this.#chatCandidates(thread, turns, items));
-    const saved = savedGroups[0];
+    if (!isConcreteChatSessionId(thread.sessionId)) return noMatch(policy);
+    const savedGroups = this.#chatCandidates(thread, turns, items).filter(group => group.length);
 
     const live = await this.#liveHistoryCandidates(thread, sourceClientId, { preview, signal });
     if (live?.positions) {
       // Keep one group per current-branch message. Live history takes precedence
       // over a saved copy of the same reference.
+      const onBranch = savedGroups.filter(group => live.positions.has(group[0].messageId));
+      const newestFirst = (a, b) => live.positions.get(b[0].messageId) - live.positions.get(a[0].messageId);
       const groups = matchingGroups(live.groups);
       const liveIds = new Set(groups.map(group => group[0].messageId));
-      for (const group of savedGroups) {
-        const { messageId } = group[0];
-        if (live.positions.has(messageId) && !liveIds.has(messageId)) groups.push(group);
+      for (const group of matchingGroups(onBranch)) {
+        if (!liveIds.has(group[0].messageId)) groups.push(group);
       }
-      groups.sort((a, b) => live.positions.get(b[0].messageId) - live.positions.get(a[0].messageId));
-      return groups.length ? selectHistoryReference(groups, live.clientId, select) : noMatch;
+      if (manualChoice) {
+        const candidate = !groups.length && latestAlternative(thread, turns, live, onBranch, manualChoice);
+        const confirmed = manualChoice.confirmed;
+        if (confirmed !== undefined) {
+          if (!candidate || candidate.artifact.id !== confirmed?.artifactId
+            || candidate.turnId !== confirmed.turnId || candidate.artifact.name !== confirmed.name) {
+            throw new Error('The checkpoint selection changed. Review the latest reply before continuing.');
+          }
+          return select([candidate], live.clientId);
+        }
+        if (candidate) return { ...noMatch(policy, [candidate]), alternative: descriptor(candidate) };
+      }
+      if (!groups.length) return noMatch(policy, [...live.groups, ...onBranch].sort(newestFirst)[0]);
+      return selectHistoryReference(groups.sort(newestFirst), live.clientId, select);
     }
+    const [saved] = matchingGroups(savedGroups);
     const latestTurn = turns.find(turn => turn.status === 'completed');
     const fromLatestTurn = saved?.[0].owner.requestId && saved[0].turnId === latestTurn?.id;
-    if (saved && requireFresh && live && !fromLatestTurn) {
-      return { state: 'invalid', code: 'CHECKPOINT_HISTORY_UNAVAILABLE',
-        message: 'Could not refresh the source chat to verify its latest checkpoint.',
-        ...(live.rateLimit ? { rateLimit: live.rateLimit } : {}) };
-    }
-    return saved ? select(saved) : noMatch;
+    if (manualChoice?.confirmed !== undefined || (requireFresh && !fromLatestTurn)) return historyUnavailable(live);
+    return saved ? select(saved) : noMatch(policy, savedGroups[0]);
   }
 
   async #selectCandidate(threadId, candidates, { sourceClientId, signal, preview, retain, previousFailures, checkArchiveLimits }) {
@@ -211,7 +217,7 @@ export class LoopCheckpoints {
     }
   }
 
-  async #liveHistoryCandidates(thread, sourceClientId, { preview = false, signal } = {}) {
+  async #liveHistoryCandidates(thread, sourceClientId, { preview = false, signal, filesOnly = false } = {}) {
     if (typeof this.bridge?.readConversationHistory !== 'function') return null;
     signal?.throwIfAborted();
     const eligibleClients = (this.bridge.health?.()?.clients || []).filter(client => client.id && client.ready
@@ -224,7 +230,7 @@ export class LoopCheckpoints {
     let history;
     try {
       history = await this.bridge.readConversationHistory(thread.sessionId, {
-        sourceClientId: client.id, background: true, requireCurrentSession: true, signal,
+        sourceClientId: client.id, background: true, requireCurrentSession: true, signal, filesOnly,
       });
     } catch (error) {
       signal?.throwIfAborted();
@@ -248,12 +254,7 @@ export class LoopCheckpoints {
         if (typeof file?.name !== 'string' || typeof file.url !== 'string' || !file.url.startsWith('sandbox:/mnt/data/')
           || !safeName(file.name) || seen.has(file.url)) continue;
         seen.add(file.url);
-        const hash = createHash('sha256').update(JSON.stringify([thread.sessionId, message.id, file.url])).digest('hex');
-        const artifact = {
-          id: `history_${hash}`, kind: 'file', name: file.name, url: file.url,
-          phase: 'READY', downloadable: true, fromHistory: true,
-        };
-        if (!eligible(artifact)) continue;
+        const artifact = historyFileArtifact(thread.sessionId, message.id, file);
         registered.push({ ...artifact, historySource: { sessionId: thread.sessionId, messageId: message.id } });
         candidates.push({
           artifact,
@@ -266,7 +267,10 @@ export class LoopCheckpoints {
       if (candidates.length) groups.push(candidates);
     }
     if (registered.length) this.bridge.registerObservedArtifacts?.(registered, { sessionId: thread.sessionId });
-    return { clientId: client.id, groups, positions };
+    const last = history.messages.at(-1);
+    const lastReplyId = !history.partial && !history.sourceGenerating && !history.sourceRequestActive
+      && last?.role === 'assistant' && positions.has(last.id) ? last.id : '';
+    return { clientId: client.id, groups, positions, lastReplyId };
   }
 
   #chatCandidates(thread, turns, items) {
