@@ -36,6 +36,28 @@
       return await globalThis.ChatGptConversationReconciliation.read(expected, snapshot?.answer, { signal: payload.signal });
     }
 
+    async function readStoppedLoopReply(payload, request, status, snapshot) {
+      const sessionId = payload.recoverLoopReply;
+      const key = payload.submittedUserTurnKey;
+      if (!sessionId || !key || status?.submittedUserTurnKey !== key
+        || snapshot?.hasError || snapshot?.needsConfirmation || snapshot?.needsContinue
+        || (snapshot?.userTurnKey && snapshot.userTurnKey !== key)
+        || getCurrentSession().id !== sessionId) return;
+      const reply = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, {
+        submittedUserTurnKey: key, requireCurrentSession: true, signal: payload.signal,
+      });
+      if (getActiveRequest() !== request || request.submittedUserTurnKey !== key
+        || request.responseEpoch !== status.responseEpoch || getCurrentSession().id !== sessionId
+        || request.leaseId !== status.leaseId || request.ownerServerInstanceId !== status.ownerServerInstanceId
+        || isGenerating() || (snapshot?.messageId && snapshot.messageId !== reply.assistantMessageId)) return;
+      const current = readAssistantSnapshot(request);
+      if (current.stopVisible || current.streamingVisible || current.hasActiveTool || current.hasError
+        || current.needsConfirmation || current.needsContinue || REQUEST_SNAPSHOT_POLICY.snapshotHasResponse(current)
+        || (current.userTurnKey && current.userTurnKey !== key)
+        || (current.messageId && current.messageId !== reply.assistantMessageId)) return;
+      return reply;
+    }
+
     async function handleResponseSnapshotRequest(payload) {
       const activeRequest = getActiveRequest();
       const commandId = payload.commandId;
@@ -98,8 +120,11 @@
   
         const hasContent = Boolean(snapshot && (snapshot.answer || snapshot.thinking || snapshot.progress || snapshot.artifacts.length));
         if (!snapshot || !hasContent) {
+          const loopReply = active && !generating && payload.recoverLoopReply
+            ? await readStoppedLoopReply(payload, activeRequest, status, snapshot) : undefined;
           send({
             type: 'request.snapshot', commandId, requestId: expectedRequestId, active, generating,
+            ...(loopReply ? { loopReply } : {}),
             activeRequest: status, phase, artifacts: [], answer: '', thinking: '', progress: '',
             turnKey: snapshot?.turnKey || '', userTurnKey: snapshot?.userTurnKey || '',
             domPhase: snapshot?.phase || '', url: location.href, title: document.title,

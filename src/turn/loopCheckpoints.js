@@ -3,7 +3,7 @@ import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { clientMatchesSession } from '../bridge/clientSelection.js';
 import { validateZipFile } from '../zipUtils.js';
 import { matchesName, safeName } from './checkpointNames.js';
-import { historyFileArtifact } from './existingChatConnector.js';
+import { historyFileArtifact } from '../bridge/artifacts/historyFiles.js';
 
 const MAX_BYTES = 100 * 1024 * 1024;
 

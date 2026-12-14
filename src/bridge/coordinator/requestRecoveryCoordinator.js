@@ -1,4 +1,7 @@
 import { config } from '../../config.js';
+import { isConcreteChatSessionId } from '../../browserLaunch.js';
+import { historyReplyArtifacts } from '../artifacts/historyFiles.js';
+import { sameLeaseIdentity } from '../leaseIdentity.js';
 import { appendOnlyDelta } from '../../protocol.js';
 import {
   artifactSnapshotSignature,
@@ -13,10 +16,50 @@ import {
   RequestDeadlineKind,
   RequestEventType,
   RequestLifecycle,
+  RequestBlocker,
   SourceConnection,
+  SubmissionState,
   createRequestEvent,
 } from '../state/requestEvents.js';
-import { canonicalGenerationActive, isRequestRuntimeFinished } from './requestRuntimeProjection.js';
+import { canonicalGenerationActive, isCancellationRequested, isRequestRuntimeFinished } from './requestRuntimeProjection.js';
+
+function stalledLoopSession(state, canonical, reason) {
+  const sessionId = canonical?.source?.conversationId;
+  return reason === 'watchdog.meaningful_progress_stalled' && state.promptPayload?.options?.loopTarget
+    && isConcreteChatSessionId(sessionId) && canonical.source.connection === SourceConnection.CONNECTED
+    && canonical.submission === SubmissionState.SUBMITTED && canonical.response.userTurnKey
+    && !canonicalGenerationActive(canonical) && canonical.blocker === RequestBlocker.NONE
+    && !canonical.effect.browser.activeId && canonical.responseRetry.status === 'idle'
+    && !canonical.completion.pending && !state.artifacts.length && !isCancellationRequested(state)
+    ? sessionId : '';
+}
+
+function verifiedLoopReply(state, canonical, response, identity, anchors, sessionId) {
+  const proof = response?.loopReply;
+  const message = proof?.message;
+  const key = anchors.submittedUserTurnKey;
+  const observed = canonical.lastObservation?.data?.observation?.turn;
+  const activeKey = response?.activeRequest?.assistantTurnKey;
+  if (!message || proof.source !== 'conversation-record' || proof.status !== 'matched_complete'
+    || proof.backendStatus !== 'finished_successfully' || proof.endTurn !== true
+    || proof.conversationId !== sessionId || proof.userMessageId !== key || canonical.response.userTurnKey !== key
+    || message.role !== 'assistant' || typeof message.id !== 'string' || !message.id || message.id !== proof.assistantMessageId
+    || (message.historyFiles !== undefined && !Array.isArray(message.historyFiles))
+    || typeof message.text !== 'string' || !message.text.trim() || responseHasVisibleOutput(response)
+    || (anchors.assistantTurnKey && activeKey && activeKey !== anchors.assistantTurnKey)
+    || (anchors.assistantTurnKey && response.turnKey && response.turnKey !== anchors.assistantTurnKey)
+    || (observed?.userKey && observed.userKey !== key) || (observed?.messageId && observed.messageId !== message.id)
+    || (response.userTurnKey && response.userTurnKey !== key) || !sameLeaseIdentity(response.activeRequest, identity)
+    || !authoritativeInactiveSnapshot(state, response, { submittedUserTurnKey: key }, identity, sessionId)) return null;
+
+  // The DOM key can be a synthetic user::assistant placeholder. The record
+  // supplies the native message ID and the complete text, including files.
+  const turnKey = response.turnKey || message.id;
+  const artifacts = historyReplyArtifacts(sessionId, message, { requestId: state.requestId, sourceClientId: state.clientId, turnKey });
+  return { answer: message.text, turnKey, messageId: message.id, userTurnKey: key,
+    session: response.session, url: response.url, title: response.title, artifacts, format: 'markdown',
+    responseBlocks: [], codeBlocks: [], codeBlockDiagnostics: [], finishReason: 'verified_loop_reply' };
+}
 
 function authoritativeInactiveSnapshot(state, response, anchors, identity, expectedConversationId) {
   const activeRequest = response?.activeRequest || {};
@@ -53,8 +96,8 @@ function authoritativeInactiveSnapshot(state, response, anchors, identity, expec
 
 /**
  * Owns request recovery evidence, deadline diagnostics, and read-only source
- * reconciliation. Forced snapshots may reconcile exact source state, but they
- * never materialize a terminal outcome or repeat writes.
+ * reconciliation. An empty snapshot alone cannot complete a request. A
+ * verified record goes through the normal canonical completion guard.
  */
 export class RequestRecoveryCoordinator {
   constructor(owner) {
@@ -162,7 +205,9 @@ export class RequestRecoveryCoordinator {
 
     const anchors = this.sourceObservationAnchors(state);
     const identity = owner.requestIdentity(state);
-    const previousObservation = owner.getState(state.requestId)?.lastObservation;
+    const before = owner.getState(state.requestId);
+    const previousObservation = before?.lastObservation;
+    const sessionId = stalledLoopSession(state, before, reason);
     state.forcedSnapshotInFlight = true;
     state.lastForcedSnapshotAt = Date.now();
     state.forcedSnapshotCount = (state.forcedSnapshotCount || 0) + 1;
@@ -178,6 +223,7 @@ export class RequestRecoveryCoordinator {
     try {
       const response = await owner.sendCommand('response.snapshot.request', {
         requestId: state.requestId,
+        ...(sessionId ? { recoverLoopReply: sessionId } : {}),
         turnKey: anchors.assistantTurnKey,
         assistantTurnKey: anchors.assistantTurnKey,
         submittedUserTurnKey: anchors.submittedUserTurnKey,
@@ -198,7 +244,11 @@ export class RequestRecoveryCoordinator {
         }), { canonical: false });
         return null;
       }
-      this.ingestForcedSnapshot(state, response || {}, reason);
+      const reply = sessionId && sessionId === stalledLoopSession(state, current, reason)
+        && before.source.observationEpoch === current.source.observationEpoch
+        && verifiedLoopReply(state, current, response, identity, anchors, sessionId);
+      this.ingestForcedSnapshot(state, reply ? { ...response, ...reply } : response || {}, reason);
+      if (reply) owner.ingestTerminalPayload(state, state.clientId, reply, 'conversation_record');
       return response;
     } finally {
       if (state) state.forcedSnapshotInFlight = false;

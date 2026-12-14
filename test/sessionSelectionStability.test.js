@@ -133,7 +133,7 @@ test('new Loop can prepare a tar.xz beside its restored Library draft but preser
   const parser = await createAssistantFixtureParser();
   const fixture = await fs.readFile(new URL('./fixtures/chat-dom/new-chat-restored-loop.html', import.meta.url), 'utf8');
   const { message, references } = JSON.parse(await fs.readFile(new URL('./fixtures/chat-dom/library-composer-readiness.json', import.meta.url)));
-  const prompt = { message: loopPrompt(message, 'BRIDGEDONE-' + 'b'.repeat(48)),
+  const prompt = { message: loopPrompt(message, 'BRIDGEDONE-' + 'b'.repeat(48), 1, [], 'Save checkpoint.zip.'),
     attachments: [...references, { name: 'archive.tar.xz', size: 45_525_464 }] };
   let now = 0;
   let clicks = 0;
@@ -154,8 +154,10 @@ test('new Loop can prepare a tar.xz beside its restored Library draft but preser
     CONFIG: config, emitChatEvent() {}, openNewSession: sessions.openNewSession,
   });
   const prepare = () => preparation.applySessionOptions({ newSession: true, loopTarget: 'new' }, {}, prompt);
-  const restored = [loopPrompt(message, 'BRIDGEDONE-' + 'a'.repeat(48)), ...references.map(item => item.name)].join('\n\n');
-  for (const scenario of ['matching', 'different text', 'different library', 'different file', 'old upload', 'matching on home']) {
+  const draft = checkpoint => [loopPrompt(message, 'BRIDGEDONE-' + 'a'.repeat(48), 1, [], checkpoint),
+    ...references.map(item => item.name)].join('\n\n');
+  const restored = draft('Save checkpoint.zip.');
+  for (const scenario of ['matching', 'matching legacy', 'different checkpoint', 'different text', 'different library', 'different file', 'old upload', 'matching on home']) {
     sandbox.location.pathname = scenario.endsWith('on home') ? '/' : '/c/previous';
     let html = fixture;
     if (scenario === 'different library') html = html.replace('libfile_000000000002', 'libfile_000000000099');
@@ -163,7 +165,9 @@ test('new Loop can prepare a tar.xz beside its restored Library draft but preser
     if (scenario === 'old upload') html = html.replace('data-composer-attachments>', 'data-composer-attachments><button>other.zip</button>');
     const root = parser.mount(html);
     composer = root.querySelector('[role="main"] .ProseMirror');
-    const text = scenario === 'different text' ? 'My own draft' : restored;
+    const text = scenario === 'matching legacy' ? draft('')
+      : scenario === 'different checkpoint' ? draft('Save another.zip.')
+      : scenario === 'different text' ? 'My own draft' : restored;
     Object.defineProperty(composer, 'innerText', { value: text });
     const before = clicks;
     if (scenario.startsWith('matching')) await prepare();

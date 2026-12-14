@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { historyFileArtifact, historyFileReferences, historyReplyArtifacts } from '../bridge/artifacts/historyFiles.js';
 import { safeChatGptUrl } from '../browserLaunch.js';
 import { AsyncMutex } from '../mutex.js';
 import { publicThread } from './turnManagerSupport.js';
@@ -112,24 +113,8 @@ function addHistoryFiles(thread, items, bridge, includeAttachmentIndex) {
   });
 }
 
-export function historyFileArtifact(sessionId, messageId, file) {
-  const hash = createHash('sha256').update(JSON.stringify([sessionId, messageId, file.url])).digest('hex');
-  return { id: `history_${hash}`, kind: 'file', name: file.name, url: file.url,
-    phase: 'READY', downloadable: true, fromHistory: true };
-}
-
-export function registerHistoryFiles(bridge, sessionId, message, { requestId, sourceClientId, turnKey }) {
-  const files = historyFileReferences(message.historyFiles || []);
-  return bridge.registerObservedArtifacts(files.map(file => ({
-    ...historyFileArtifact(sessionId, message.id, file), requestId, sourceClientId, sourceTurnKey: turnKey,
-    historySource: { sessionId, messageId: message.id },
-  })), { sessionId });
-}
-
-function historyFileReferences(files) {
-  return [...new Map(files.filter(file => typeof file?.name === 'string' && file.name.length > 0
-    && file.name.length <= 255 && typeof file.url === 'string' && file.url.startsWith('sandbox:/mnt/data/'))
-    .map(({ name, url }) => [url, { name, url }])).values()];
+export function registerHistoryFiles(bridge, sessionId, message, owner) {
+  return bridge.registerObservedArtifacts(historyReplyArtifacts(sessionId, message, owner), { sessionId });
 }
 
 export function libraryUploadItems(sessionId, messages, bridge) {

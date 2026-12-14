@@ -794,3 +794,59 @@ test('required ZIP output ignores a non-ZIP artifact and uses bounded probe sche
   assert.ok(events.some((event) => event.type === 'artifact.required_wait_satisfied'));
   await bridge.close();
 });
+
+test('a stalled Loop uses only a verified final reply for the current submission and releases once', async () => {
+  const hub = new FakeHub();
+  const bridge = new BrowserBridge(hub);
+  const { promise, prompt } = await startRequest(bridge, hub, { message: 'Continue', loopTarget: 'existing', sourceClientId: 'client-1', sessionId: 'conversation-1' });
+  promise.catch(() => {});
+  try {
+    const requestId = prompt.requestId;
+    const assistantTurnKey = 'user-1::assistant';
+    emitTabObservation(hub, { requestId, assistantTurnKey, generation: 'active', answer: 'Streaming prefix' });
+    emitTabObservation(hub, { requestId, assistantTurnKey, generation: 'stopped', outputState: 'none', finalMessage: false });
+    const canonical = bridge.requestStateDiagnostics(requestId).state;
+    const activeRequest = { requestId, leaseId: canonical.source.leaseId,
+      ownerServerInstanceId: canonical.source.ownerServerInstanceId, responseEpoch: 0,
+      submittedUserTurnKey: 'user-1', assistantTurnKey: '' };
+    const loopReply = {
+      source: 'conversation-record', status: 'matched_complete', conversationId: 'conversation-1',
+      userMessageId: 'user-1', assistantMessageId: 'assistant-final', backendStatus: 'finished_successfully', endTurn: true,
+      message: { role: 'assistant', id: 'assistant-final', text: 'Complete answer from history',
+        historyFiles: [{ name: 'checkpoint.zip', url: 'sandbox:/mnt/data/checkpoint.zip' }] },
+    };
+    async function probe(patch = {}) {
+      const pending = bridge.requestForcedSnapshot(requestId, { reason: 'watchdog.meaningful_progress_stalled' });
+      await nextTick();
+      const command = hub.sent.findLast(entry => entry.payload.type === 'response.snapshot.request');
+      assert.equal(command.payload.recoverLoopReply, 'conversation-1');
+      sendCommandResult(hub, command, 'request.snapshot', {
+        requestId, active: true, activeRequest, session: { id: 'conversation-1' }, generating: false,
+        answer: '', artifacts: [], turnKey: assistantTurnKey, phase: 'waiting_for_assistant_turn', loopReply, ...patch,
+      });
+      await pending;
+    }
+    for (const patch of [
+      { loopReply: undefined }, { loopReply: { ...loopReply, status: 'matched_incomplete' } },
+      { loopReply: { ...loopReply, userMessageId: 'previous' } }, { loopReply: { ...loopReply, assistantMessageId: 'other' } },
+      { loopReply: { ...loopReply, conversationId: 'different' } }, { activeRequest: { ...activeRequest, leaseId: 'different' } },
+      { activeRequest: { ...activeRequest, responseEpoch: 1 } }, { generating: true },
+      { turnKey: 'other-assistant' }, { activeRequest: { ...activeRequest, assistantTurnKey: 'other' } },
+      { userTurnKey: 'other' }, { session: { id: 'other' } },
+    ]) {
+      await probe(patch);
+      assert.equal(bridge.requestStateDiagnostics(requestId).state.terminal, null);
+    }
+    await probe();
+    assert.equal(bridge.requestStateDiagnostics(requestId).state.terminal?.code, 'completed');
+    const result = await promise;
+    assert.equal(result.answer, loopReply.message.text);
+    assert.equal(result.userTurnKey, 'user-1');
+    assert.equal(result.messageId, 'assistant-final');
+    assert.equal(result.finishReason, 'verified_loop_reply');
+    assert.deepEqual(result.artifacts[0].historySource, { sessionId: 'conversation-1', messageId: 'assistant-final' });
+    await nextTick();
+    assert.equal(hub.sent.filter(entry => entry.payload.type === 'prompt.send').length, 1);
+    assert.equal(hub.sent.filter(entry => entry.payload.type === 'request.release').length, 1);
+  } finally { await bridge.close(); }
+});

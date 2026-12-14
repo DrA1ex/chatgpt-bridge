@@ -518,6 +518,21 @@
         return { ...result, fileReferenced };
       }
       if (history) {
+        if (deps.submittedUserTurnKey) {
+          // Check the unfiltered branch before projecting a single reply. A
+          // hidden or unfinished successor must not expose an older answer.
+          const tip = currentBranch(record)?.find(({ message }) =>
+            ['user', 'assistant'].includes(message?.author?.role))?.message;
+          const boundary = { conversationId: expected.conversationId,
+            userMessageId: deps.submittedUserTurnKey, assistantMessageId: tip?.id };
+          const proof = reconcile(record, boundary);
+          if (proof.status !== 'matched_complete') return proof;
+          const [message] = await projectHistory(record, expected.conversationId, tip.id);
+          if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
+          controller.signal.throwIfAborted();
+          if (!message?.text?.trim() || JSON.stringify(message).length > 500_000) return unavailable('unsupported_reply');
+          return { ...proof, message };
+        }
         const messages = await projectHistory(record, expected.conversationId, expected.sourceMessageId, deps);
         if (!deps.url && location.href !== page.href) return unavailable('page_conversation_changed');
         controller.signal.throwIfAborted();

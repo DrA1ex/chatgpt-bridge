@@ -955,3 +955,59 @@ test('cancellation stops a pending file retry and other command failures are nev
   await assert.rejects(operations.fetchArtifact(artifact.id), { code });
   assert.deepEqual(calls, ['artifact.history.read', 'artifact.history.read', 'artifact.history.read', 'artifact.fetch']);
 });
+
+test('empty stopped Loop snapshots recover only the exact completed branch tip and recheck generation', async () => {
+  const sent = [];
+  let data = record();
+  let generating = false;
+  let resume = false;
+  let fetches = 0;
+  const sandbox = vm.createContext({ location: new URL(url), document: { title: 'Chat' }, URL, AbortController,
+    setTimeout, clearTimeout, fetch: async () => {
+      fetches++;
+      if (resume) generating = true;
+      return Response.json(data);
+    } });
+  for (const file of ['conversationReconciliation', 'responseRecovery']) {
+    vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/content/${file}.js`, 'utf8'), sandbox);
+  }
+  const request = { requestId: 'loop', submittedUserTurnKey: 'user', responseEpoch: 0, phase: 'waiting_for_assistant_turn' };
+  const api = sandbox.ChatGptResponseRecovery.createResponseRecovery({
+    getActiveRequest: () => request, publicRequestStatus: value => ({ ...value }), refreshRequestTurnAnchors() {},
+    readAssistantSnapshot: () => ({ turnKey: 'user::assistant', answer: '', artifacts: [] }),
+    readRecentAssistantSnapshots: () => [], isGenerating: () => generating, getCurrentSession: () => ({ id: 'conversation' }),
+    REQUEST_SNAPSHOT_POLICY: { snapshotHasResponse: () => false, resolveRequestSnapshot: (_, snapshot) => ({ snapshot, source: 'empty' }) },
+    diagnostic() {}, send: payload => sent.push(payload),
+  });
+  async function snapshot(patch = {}) {
+    await api.handleResponseSnapshotRequest({ requestId: 'loop', commandId: 'watchdog', submittedUserTurnKey: 'user',
+      recoverLoopReply: 'conversation', ...patch });
+    assert.equal(sent.at(-1).type, 'request.snapshot', sent.at(-1).message);
+    return sent.at(-1).loopReply;
+  }
+  await snapshot({ recoverLoopReply: undefined });
+  await snapshot({ submittedUserTurnKey: 'different' });
+  generating = true;
+  await snapshot();
+  assert.equal(fetches, 0);
+  generating = false;
+  const reply = await snapshot();
+  assert.equal(reply.status, 'matched_complete');
+  assert.equal(reply.message.text, 'Answer');
+  assert.equal(reply.userMessageId, 'user');
+  assert.equal(reply.assistantMessageId, 'assistant');
+  for (const next of [
+    { author: { role: 'user' }, id: 'other' },
+    { author: { role: 'assistant' }, id: 'next', status: 'in_progress' },
+    { author: { role: 'assistant' }, id: 'hidden', metadata: { is_visually_hidden_from_conversation: true },
+      end_turn: true, status: 'finished_successfully' },
+  ]) {
+    data = record();
+    data.mapping.next = { parent: data.current_node, message: next };
+    data.current_node = 'next';
+    assert.equal((await snapshot())?.message, undefined);
+  }
+  data = record();
+  resume = true;
+  assert.equal((await snapshot())?.message, undefined);
+});

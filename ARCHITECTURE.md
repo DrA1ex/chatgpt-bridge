@@ -7,8 +7,8 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 Candidate source versions for this checkout (not a deployment claim):
 
 - bridge package: `6.6.3`;
-- extension package: `2.9.53`;
-- content runtime: `4.9.53`;
+- extension package: `2.9.54`;
+- content runtime: `4.9.54`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
@@ -289,6 +289,8 @@ On content reload:
 7. the server uses effect-specific evidence and a recovery deadline to continue or fail recoverably.
 
 A malformed content recovery projection degrades the hello with a recovery error but does not suppress protocol registration. The server can then diagnose the tab instead of observing an unexplained socket.
+
+For a submitted Loop whose generation has stopped and whose progress has stalled, the watchdog can request a conversation record check with its next empty snapshot. The extension verifies the latest assistant and its parent user on the unfiltered selected branch and returns only the completed reply. The server rechecks the lease, response epoch, conversation, submitted user, generation and any visible message ID. Only a matching final record enters the normal canonical completion path with its own text and file references. Empty snapshots, cached fragments and incomplete history cannot advance a Loop.
 
 After a Bridge restart, a fresh stable idle observation can identify a lease held by the previous server. For a known turn, the Bridge checks the saved submission ID against the latest user and completed assistant on the current conversation branch. It rechecks the document and exact lease before requesting stale lease cleanup. A confirmed release permits a second history read because the extension marks history under a lease as partial. Only a complete record with the same reply ID may bind an unbound thread and repair its running text turn. This does not resume a Loop or send a prompt. Ambiguous cleanup cannot be repeated by subsequent observations.
 

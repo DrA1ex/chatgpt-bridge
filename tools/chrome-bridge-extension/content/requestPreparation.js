@@ -117,16 +117,19 @@
       const expected = [message, ...references.map(file => file.name)].join('\n');
       // A new run generates a fresh completion marker. Only ignore that
       // token in the protocol, never in the task or the attachment names.
-      function comparable(text) {
+      function comparable(text, legacy = false) {
         const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         const protocol = lines.lastIndexOf('[Completion protocol]');
         if (protocol < 0 || !/\bBRIDGEDONE-[a-f0-9]{48}$/.test(lines[protocol + 1])) return '';
         lines[protocol + 1] = lines[protocol + 1].replace(/BRIDGEDONE-[a-f0-9]{48}$/, 'BRIDGEDONE');
+        // Derive the pre-checkpoint opener from the outgoing prompt only.
+        // Never strip a differing instruction from the restored draft.
+        if (legacy && lines[protocol + 2] === 'If any work remains, omit the marker.'
+          && lines[protocol + 3] === '[Loop checkpoint]') lines.splice(protocol + 3, 2);
         return lines.join('\n');
       }
-      const target = comparable(expected);
-      return composer => Boolean(target && comparable(composer.innerText || '') === target
-        && library.matches(composer, references));
+      const targets = new Set([comparable(expected), comparable(expected, true)].filter(Boolean));
+      return composer => targets.has(comparable(composer.innerText || '')) && library.matches(composer, references);
     }
 
     async function applySessionOptions(options, request, prompt = {}) {
