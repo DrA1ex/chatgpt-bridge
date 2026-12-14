@@ -557,6 +557,19 @@ export function reconcileChildren(parent, children, beforeChange) {
   }
 }
 
+export function setupScrollIndicators(root) {
+  const timers = new WeakMap();
+  root.addEventListener('scroll', ({ target }) => {
+    if (!target.dataset) return;
+    if (timers.has(target)) clearTimeout(timers.get(target));
+    else target.dataset.scrolling = '';
+    timers.set(target, setTimeout(() => {
+      delete target.dataset.scrolling;
+      timers.delete(target);
+    }, 600));
+  }, { capture: true, passive: true });
+}
+
 export function preserveTranscriptScroll(scroll, host, itemKeys) {
   let position;
   let anchor;
