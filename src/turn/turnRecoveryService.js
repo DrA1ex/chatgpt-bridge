@@ -78,11 +78,22 @@ export async function saveRecoveredLoopResponse(runtime, turnId, response, signa
   } finally { runtime.releaseTurn(turnId); }
 }
 
-export async function recoverUntrackedTextTurns(runtime, thread, history, sourceClientId) {
-  if (history.source !== 'conversation-record' || history.conversationId !== thread.sessionId
-    || history.partial || history.sourceGenerating || history.sourceRequestActive
+export async function recoverUntrackedTextTurns(runtime, thread, history, sourceClientId, releasedTurnId = '') {
+  if (history.source !== 'conversation-record' || history.partial || history.sourceGenerating || history.sourceRequestActive
     || !Array.isArray(history.completedAssistantIds) || !history.completedAssistantIds.length) return 0;
 
+  if (releasedTurnId) {
+    const [turn] = await runtime.metadataStore.listTurns({ threadId: thread.id, limit: 1 });
+    if (turn?.id !== releasedTurnId || turn.status !== 'running' || runtime.isTurnActive(turn.id)) return 0;
+    // A restart can precede the first concrete URL of a new conversation.
+    // The reconciler has verified the submitted user ID against this record.
+    const bound = await runtime.metadataStore.bindUnboundThreadSession(thread.id, history.conversationId);
+    const current = await runtime.metadataStore.getThread(thread.id);
+    if (!current || current.archived || current.sessionId !== history.conversationId) return 0;
+    if (bound) runtime.notifyThread(current);
+    return await recoverUntrackedTextTurn(runtime, turn, current, history, sourceClientId) ? 1 : 0;
+  }
+  if (history.conversationId !== thread.sessionId) return 0;
   const turns = await runtime.metadataStore.listTurns({ threadId: thread.id, status: 'running', limit: 1000 });
   let recovered = 0;
   for (const turn of turns) {
@@ -95,7 +106,7 @@ async function recoverUntrackedTextTurn(runtime, turn, thread, history, sourceCl
   const expected = turn?.input?.output;
   const format = expected?.expected || expected?.format;
   if (runtime.isTurnActive(turn.id) || (format && format !== 'text') || expected?.required
-    || (turn.input?.sessionId && turn.input.sessionId !== thread.sessionId)) return null;
+    || (turn.input?.sessionId && turn.input.sessionId !== 'new' && turn.input.sessionId !== thread.sessionId)) return null;
 
   const events = await runtime.metadataStore.listTurnEvents(turn.id, { limit: 1000 });
   const { key } = submittedUserTurn(events);
@@ -108,8 +119,13 @@ async function recoverUntrackedTextTurn(runtime, turn, thread, history, sourceCl
 
   const items = await runtime.metadataStore.listItems({ turnId: turn.id });
   const latest = await runtime.metadataStore.getTurn(turn.id);
-  if (latest?.status !== 'running' || runtime.isTurnActive(turn.id)) return null;
+  if (latest?.status !== 'running' || runtime.isTurnActive(turn.id) || !runtime.claimTurn(turn.id, sourceClientId)) return null;
+  try {
+    return await saveHistoryReply(runtime, turn, thread, items, sourceClientId, key, answer);
+  } finally { runtime.releaseTurn(turn.id); }
+}
 
+async function saveHistoryReply(runtime, turn, thread, items, sourceClientId, key, answer) {
   const response = {
     requestId: turn.id, answer: answer.text, format: 'markdown', recovered: true,
     userTurnKey: key, messageId: answer.id, sourceClientId, source: 'conversation-record',
@@ -128,7 +144,7 @@ async function recoverUntrackedTextTurn(runtime, turn, thread, history, sourceCl
       status: 'completed', content: { ...item.content, active: false, state: 'completed' },
     });
   }
-  const output = await runtime.resolveExpectedOutput(turn.id, expected, response, { recovered: true });
+  const output = await runtime.resolveExpectedOutput(turn.id, turn.input?.output, response, { recovered: true });
   const updated = await runtime.metadataStore.updateTurn(turn.id, { status: 'completed', completedAt: nowIso(), output, error: null });
   await runtime.record(turn.id, 'turn/completed', { turn: updated, output, recovered: true, source: response.source });
   return publicTurn(updated);

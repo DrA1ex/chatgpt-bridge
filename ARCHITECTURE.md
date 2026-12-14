@@ -290,6 +290,8 @@ On content reload:
 
 A malformed content recovery projection degrades the hello with a recovery error but does not suppress protocol registration. The server can then diagnose the tab instead of observing an unexplained socket.
 
+After a Bridge restart, a fresh stable idle observation can identify a lease held by the previous server. For a known turn, the Bridge checks the saved submission ID against the latest user and completed assistant on the current conversation branch. It rechecks the document and exact lease before requesting stale lease cleanup. A confirmed release permits a second history read because the extension marks history under a lease as partial. Only a complete record with the same reply ID may bind an unbound thread and repair its running text turn. This does not resume a Loop or send a prompt. Ambiguous cleanup cannot be repeated by subsequent observations.
+
 A full browser restart does not promise transparent continuation. If ownership or write outcome cannot be proved, canonical recovery ends in a typed recoverable failure.
 
 ## Downloads and artifacts

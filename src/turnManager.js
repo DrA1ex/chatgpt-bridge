@@ -198,8 +198,8 @@ export class TurnManager extends EventEmitter {
     return await recoverTurnFromLatestResponse(this.#recoveryRuntime(), id, options);
   }
 
-  async recoverUntrackedTextTurns(thread, history, sourceClientId) {
-    return await recoverUntrackedTextTurns(this.#recoveryRuntime(), thread, history, sourceClientId);
+  async recoverUntrackedTextTurns(thread, history, sourceClientId, releasedTurnId) {
+    return await recoverUntrackedTextTurns(this.#recoveryRuntime(), thread, history, sourceClientId, releasedTurnId);
   }
 
   async resumeActiveTurn(id = '', options = {}) {
@@ -217,6 +217,7 @@ export class TurnManager extends EventEmitter {
       metadataStore: this.metadataStore,
       controllers: this.controllers,
       isTurnActive: (id) => this.isTurnActive(id),
+      notifyThread: thread => this.#notify('thread/updated', { thread: publicThread(thread) }),
       claimTurn: (turnId, sourceClientId) => this.turnQueue.claim(turnId, sourceClientId),
       releaseTurn: (turnId) => this.turnQueue.release(turnId),
       pump: () => this.turnQueue.pump(),

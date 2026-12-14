@@ -15,6 +15,7 @@ import { EventBus } from './eventBus.js';
 import { MetadataStore } from './metadataStore.js';
 import { ResultResolver } from './resultResolver.js';
 import { TurnManager } from './turnManager.js';
+import { createRestoredTurnReconciler } from './turn/restoredTurnReconciliation.js';
 import { CodexRpcServer, runCodexStdio } from './codexRpcServer.js';
 import { ProjectService } from './projectService.js';
 import { WorkflowManager } from './workflow/workflowManager.js';
@@ -153,6 +154,8 @@ if (isDebugClient) {
   const projectService = new ProjectService({ fileStore, metadataStore, eventBus });
   const resultResolver = new ResultResolver({ bridge, fileStore, metadataStore, eventBus });
   const turnManager = new TurnManager({ bridge, metadataStore, resultResolver, eventBus, projectService });
+  const reconcileRestoredTurn = createRestoredTurnReconciler({ bridge, turnManager, eventBus });
+  hub.on('client.activity', reconcileRestoredTurn);
   let restartScheduled = false;
   let shuttingDown = false;
   let removeWorkflowSignalHandler = null;
@@ -368,6 +371,7 @@ if (isDebugClient) {
   async function shutdown(signal, code = 0, options = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
+    hub.off('client.activity', reconcileRestoredTurn);
     removeWorkflowSignalHandler?.();
     setLogEnabled(true);
     log(`Received ${signal}, stopping ChatGPT bridge`);
