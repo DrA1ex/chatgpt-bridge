@@ -674,11 +674,13 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
 
   let history = [];
   async function loadHistory(threadId, opened) {
+    const atRequest = current;
     try {
       const result = await rpc('loop/history', { threadId });
-      if (scope !== opened) return;
+      if (scope !== opened || threadId !== getContext().threadId) return;
       history = result.loops || [];
-      updateRun(current);
+      // Only a notification received during the read can supersede its result.
+      updateRun(current === atRequest ? history[0] : current);
     } catch (error) {
       if (scope === opened) setMessage('loopHistoryStatus', error.message, true);
     }

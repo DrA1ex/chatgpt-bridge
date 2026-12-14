@@ -1119,7 +1119,7 @@ test('manual rollover confirms a different checkpoint once and opens only a veri
   }
 });
 
-test('Loop banner keeps the primary action beside wrapped text and moves it into More only when needed', async () => {
+test('the Loop menu always includes both destinations even when the primary button fits', async () => {
   const { setupLoopBannerActions } = await import('../tools/codex-chat-ui/loop-continuation-ui.js');
   let resize, split, menu, action;
   class Button extends globalThis.EventTarget {
@@ -1150,15 +1150,22 @@ test('Loop banner keeps the primary action beside wrapped text and moves it into
   render({ prepend(node) { split = node; } }, entries);
   const primary = split.firstElementChild, toggle = split.lastElementChild;
   assert.equal(primary.textContent, entries[0][0]);
+  assert.equal(split.hasAttribute('data-compact'), false);
   primary.click();
   assert.equal(action, 'here');
+  action = null;
   toggle.click();
-  assert.deepEqual(menu, entries.slice(1));
+  assert.deepEqual(menu, entries);
+  assert.equal(action, null);
+  menu[0][1]();
+  assert.equal(action, 'here');
   resize(390);
+  assert.equal(split.hasAttribute('data-compact'), true);
   assert.equal(toggle.firstElementChild.textContent, 'More');
   toggle.click();
   assert.deepEqual(menu, entries);
   resize(800);
+  assert.equal(split.hasAttribute('data-compact'), false);
   toggle.click();
-  assert.deepEqual(menu, entries.slice(1));
+  assert.deepEqual(menu, entries);
 });

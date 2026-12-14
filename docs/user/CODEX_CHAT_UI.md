@@ -127,7 +127,7 @@ If the browser also restarted, reopen the original ChatGPT conversation in a con
 
 After a verified reply or a restart between turns, **Continue in this chat** prepares a draft for the next turn of the same run. Review the draft and press **Continue Loop** to send. If a browser action may still be pending, check the conversation and **Details** before sending another prompt.
 
-The Loop banner shows the primary action by name when it fits. Use the arrow beside it for other actions. On a narrow panel, **More** opens the full list, with the primary action first.
+The Loop banner shows the primary action by name when it fits. The arrow beside it and **More** on narrow panels both open the full list of actions. When both destinations are available, **Continue in this chat** appears before **Continue in new chat…**.
 
 ### Recover a message
 

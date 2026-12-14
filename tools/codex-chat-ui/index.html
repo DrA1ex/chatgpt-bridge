@@ -2653,7 +2653,7 @@ import katex from './vendor/katex.mjs';
       link.addEventListener('click', () => selectConversation(destination));
       notice.append('Loop continued in another chat.', link);
     }
-    const loopKey = currentLoop ? `${currentLoop.id}:${currentLoop.status}:${currentLoop.iteration}` : '';
+    const loopKey = currentLoop ? `${currentLoop.id}:${currentLoop.status}:${currentLoop.iteration}:${!!currentLoop.canContinueHere}` : '';
     if (currentLoop && (currentLoop.status === 'running' || dismissedLoopKey !== loopKey)) {
       const toneMap = { running: 'running', completed: 'completed', failed: 'failed', blocked: 'warn', limit: 'warn', interrupted: 'warn', stopped: 'neutral' };
       const pillToneMap = { running: 'warn running-dot', completed: 'good', failed: 'bad', blocked: 'warn', limit: 'warn', interrupted: 'warn', stopped: '' };
@@ -4423,6 +4423,7 @@ import katex from './vendor/katex.mjs';
             !candidate.artifacts?.some(artifact => artifact.fromHistory));
           applyThreadHistory(result);
         } else if (result.refreshed) await syncThreadHistory();
+        if (currentLoop?.status === 'interrupted' && (!background || result.refreshed)) void loadLoopStatus(threadId);
         if (!background && result.rateLimit) toast(historyRateLimitMessage(result.rateLimit), true);
       }
     } catch (err) {

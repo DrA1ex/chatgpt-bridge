@@ -172,7 +172,8 @@ export function setupLoopBannerActions(notice, showMenu) {
     const text = doc.createElement('span');
     text.textContent = 'More';
     more.append(text);
-    more.addEventListener('click', () => showMenu(more, split.hasAttribute('data-compact') ? entries : entries.slice(1)));
+    // Keep both continuation destinations together even when one has a shortcut.
+    more.addEventListener('click', () => showMenu(more, entries));
     split.append(button, more);
     actions.prepend(split);
     fit();
