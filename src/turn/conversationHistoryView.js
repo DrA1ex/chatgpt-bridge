@@ -17,9 +17,11 @@ export function submittedUserTurn(events = []) {
   const submissions = events.filter(event => event.type === 'request.effect.succeeded'
     && event.data?.effectType === 'prompt.submit');
   const sent = events.filter(event => ['prompt.sent', 'prompt.submitted', 'request.retry.accepted'].includes(event.type));
+  const key = sent.findLast(event => event.data?.submittedUserTurnKey)?.data.submittedUserTurnKey
+    || submissions.findLast(event => event.data?.result?.submittedUserTurnKey)?.data.result.submittedUserTurnKey || '';
   return {
-    key: sent.map(event => event.data?.submittedUserTurnKey).filter(Boolean).at(-1)
-      || submissions.map(event => event.data?.result?.submittedUserTurnKey).filter(Boolean).at(-1) || '',
+    key,
+    clientId: key && sent.findLast(event => event.data?.submittedUserTurnKey === key && event.data.clientId)?.data.clientId,
     accepted: Boolean(submissions.length || sent.length),
   };
 }

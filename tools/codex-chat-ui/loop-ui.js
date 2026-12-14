@@ -46,6 +46,12 @@ export function loopOwnsThread(loop, threadId) {
   return Boolean(threadId && (loop?.currentThreadId || loop?.threadId) === threadId);
 }
 
+export function needsLoopHistoryCheck(loop, threadId, turn) {
+  return loopOwnsThread(loop, threadId) && loop.status === 'interrupted' && loop.phase === 'turn'
+    && !loop.pendingTurnId && !loop.pendingRollover && Boolean(loop.turnId) && loop.turnId === turn?.id
+    && turn.status === 'running' && turn.active === false;
+}
+
 export function loopTurnLabel(loop) {
   const total = `Loop turn ${loop.iteration} / ${loop.maxIterations || '∞'}`;
   const chat = loop.chats?.at(-1);

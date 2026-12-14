@@ -56,13 +56,21 @@ export async function reconcileInterruptedStep(turnManager, loop) {
     || typeof reply.answer !== 'string' || !reply.answer.trim()) return null;
 
   const sessionId = reply.session?.id;
-  const sourceClientId = reply.sourceClientId;
-  if (!isConcreteChatSessionId(sessionId) || !sourceClientId || (loop.sourceClientId && sourceClientId !== loop.sourceClientId)
+  if (!isConcreteChatSessionId(sessionId) || !reply.sourceClientId
+    || (isConcreteChatSessionId(turn.input.sessionId) && turn.input.sessionId !== sessionId)
     || (loop.sessionId && loop.sessionId !== sessionId) || (chat.sessionId && chat.sessionId !== sessionId)) return null;
   const thread = await turnManager.getThread(loop.currentThreadId);
   if (!thread || thread.archived || thread.id !== turn.threadId || thread.sessionId !== sessionId) return null;
-  const { key } = submittedUserTurn(await turnManager.getTurnEvents(turn.id));
+  const { key, clientId } = submittedUserTurn(await turnManager.getTurnEvents(turn.id));
   if (key !== reply.userTurnKey) return null;
+
+  // After Chrome restarts, the tab reading the verified record may have a new ID.
+  // Check the original sender here. Only explicit continuation binds a new tab.
+  const sourceClientId = clientId || turn.input.sourceClientId || reply.sourceClientId;
+  if ((loop.sourceClientId && loop.sourceClientId !== sourceClientId)
+    || (turn.input.sourceClientId && turn.input.sourceClientId !== sourceClientId)) return null;
+  const superseded = thread.metadata?.supersededMessageIds;
+  if (superseded?.includes(key) || superseded?.includes(reply.messageId)) return null;
 
   const restored = { ...loop, sessionId, sourceClientId, errors: 0, completedTurns: loop.completedTurns + 1,
     noProgress: loop.noProgress + 1, chats: [...loop.chats.slice(0, -1), { ...chat, sessionId, completedTurns: chat.completedTurns + 1 }] };

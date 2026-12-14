@@ -123,7 +123,9 @@ Choose **Pause Loop** to let the current turn finish and hold the next step, inc
 
 Reloading the page or restarting the WebUI launcher leaves the run on Bridge. The page reconnects and restores the selected chat on reload. Restarting Bridge keeps a fully paused Loop on pause. Choose **Resume Loop** in the current chat to run its saved next step. A pause requested while a turn is still running takes effect only once that turn settles.
 
-If Bridge restarts between turns or verifies the interrupted turn’s final reply in ChatGPT history, **Continue in this chat** prepares a draft for the next turn of the same run. Bridge counts a restored reply once and applies the Loop’s completion rules and limits before offering to continue. Review the draft and press **Continue Loop** to send. If a browser action may still be pending, check the conversation and **Details** before sending another prompt.
+If the browser also restarted, reopen the original ChatGPT conversation in a connected tab. WebUI checks its history for the interrupted turn, even if the tab ID changed. You can also choose **Refresh history**. Bridge matches the submitted message to its verified final reply and counts it once. It applies the Loop’s completion rules and limits before offering to continue.
+
+After a verified reply or a restart between turns, **Continue in this chat** prepares a draft for the next turn of the same run. Review the draft and press **Continue Loop** to send. If a browser action may still be pending, check the conversation and **Details** before sending another prompt.
 
 The Loop banner shows the primary action by name when it fits. Use the arrow beside it for other actions. On a narrow panel, **More** opens the full list, with the primary action first.
 

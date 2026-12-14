@@ -7,6 +7,8 @@ import test from 'node:test';
 import { CodexRpcServer } from '../src/codexRpcServer.js';
 import { MetadataStore } from '../src/metadataStore.js';
 import { TurnManager } from '../src/turnManager.js';
+import { PromptLoopStore } from '../src/turn/promptLoopStore.js';
+import { normalizeLoopRules } from '../src/turn/promptLoopRules.js';
 
 const sessionId = 'original-chat';
 const sourceClientId = 'extension:tab:42';
@@ -51,7 +53,7 @@ async function fixture(t, outcomes, resultResolver, { json = false } = {}) {
     async readConversationHistory(id, options) {
       assert.equal(id, sessionId);
       if (options.background !== false) assert.equal(options.requireCurrentSession, true);
-      assert.equal(options.sourceClientId, sourceClientId);
+      assert.equal(options.sourceClientId, client.id);
       reads.push(id);
       return structuredClone(history);
     },
@@ -110,6 +112,57 @@ async function fixture(t, outcomes, resultResolver, { json = false } = {}) {
       : call('thread/rebuild', { sourceClientId }),
     start: params => call('loop/start', { sourceClientId, message: 'Continue the plan', maxIterations: 5, ...params }) };
 }
+
+test('after a browser restart a new tab can verify the exact saved Loop reply without submitting anything', async t => {
+  const { call, client, history, metadataStore, opened, readLoop, restart, sent, thread, turnManager } =
+    await fixture(t, [], undefined, { json: true });
+  const store = new PromptLoopStore(metadataStore.rootDir);
+  const id = 'a'.repeat(32);
+  const turnId = 'turn_loop_' + id + '_17';
+  const threadId = thread.id;
+  const loop = { id, threadId, currentThreadId: threadId, sessionId, sourceClientId, turnId,
+    status: 'running', phase: 'turn', iteration: 17, completedTurns: 16, noProgress: 0, errors: 0, rollovers: 0,
+    signals: { completion: 'DONE', custom: [] }, params: { message: 'Continue the plan' }, policy: normalizeLoopRules({}),
+    history: [{ turnId: 'previous', threadId, sessionId, iteration: 16, turnStatus: 'completed', action: 'continue' }],
+    chats: [{ threadId, sessionId, completedTurns: 16, turnsAtReset: 15 }] };
+  await store.saveRun(loop);
+  await metadataStore.createTurn({ id: turnId, threadId, status: 'running', input: {
+    sessionId, sourceClientId, message: 'Continue', output: { expected: 'text' },
+    metadata: { promptLoopId: id, promptLoopIteration: 17, promptLoopMarker: 'DONE' },
+  } });
+  await turnManager.recordTurnEvent(turnId, 'prompt.sent', { submittedUserTurnKey: 'submitted', clientId: sourceClientId });
+  client.id = 'extension:tab:99';
+  await restart();
+  const [interrupted] = await store.loadRuns();
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(readLoop().canContinueHere, undefined);
+  const refresh = () => call('thread/history/refresh', { sourceClientId: client.id, background: true, includeItems: true });
+  history.messages.push(user('submitted'), assistant('reply', 'Step 17 is complete'));
+  await refresh();
+  assert.equal(readLoop().canContinueHere, undefined);
+  history.completedAssistantIds.push('reply');
+  await refresh();
+  assert.equal((await turnManager.getTurn(turnId)).output.response.sourceClientId, client.id);
+  const restored = await until(readLoop, run => run.canContinueHere);
+  assert.equal(restored.completedTurns, 17);
+  assert.equal(restored.chats[0].completedTurns, 17);
+  assert.equal(restored.chats[0].turnsAtReset, 15);
+  assert.equal(restored.history.at(-1).turnId, turnId);
+  assert.equal(restored.status, 'interrupted');
+  assert.equal(restored.phase, 'recovered');
+
+  // Older Bridge versions could persist the reply but leave the Loop interrupted.
+  await store.saveRun(interrupted);
+  await restart();
+  assert.equal(readLoop().canContinueHere, true);
+  await restart();
+  assert.equal(readLoop().completedTurns, 17);
+  assert.equal(readLoop().history.length, 2);
+  const draft = await call('loop/continuation/preview', { loopId: id, finishedAt: readLoop().finishedAt });
+  assert.equal(draft.sessionId, sessionId);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(opened, []);
+});
 
 test('recovers the exact finished answer after reopening the original chat and replaces its partial response', async t => {
   const { client, history, opened, readLoop, recover, sent, start, turnManager } = await fixture(t, ['changed']);

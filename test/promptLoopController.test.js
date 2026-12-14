@@ -440,9 +440,10 @@ function interruptedFixture() {
     signals: { completion: 'DONE', custom: [] }, sourceClientId: 'tab', completedTurns: 0, noProgress: 0, errors: 0,
     history: [], chats: [{ threadId: 'thread', sessionId: '', completedTurns: 0 }] };
   const store = { loadRuns: async () => [structuredClone(loop)], saveRun: async run => Object.assign(loop, run) };
-  const bridge = { health: () => ({ clients: [{ id: 'tab', ready: true, session: { id: 'original' } }] }) };
+  const client = { id: 'tab', ready: true, session: { id: 'original' } };
+  const bridge = { health: () => ({ clients: [client] }) };
   const start = notify => new PromptLoopController({ turnManager: manager, bridge, store, notify });
-  return { manager, loop, start, turn, reply };
+  return { manager, loop, start, turn, reply, client };
 }
 
 test('restart accounts for the recovered first answer once and prepares the next same-chat iteration', async () => {
@@ -471,6 +472,32 @@ test('restart accounts for the recovered first answer once and prepares the next
   await restarted.stop('thread');
 });
 
+test('only explicit continuation selects a new idle tab after a restart', async () => {
+  const { manager, loop, start, turn, reply, client } = interruptedFixture();
+  turn.input.sourceClientId = loop.sourceClientId;
+  reply.sourceClientId = 'history-reader';
+  client.id = 'reopened-tab';
+  const controller = start();
+  await controller.ready;
+  assert.equal(controller.get('thread').canContinueHere, true);
+  assert.equal(loop.sourceClientId, 'tab');
+  const params = { threadId: 'thread', loopId: loop.id, finishedAt: loop.finishedAt };
+  const draft = await controller.previewContinuation(params);
+  const request = { ...params, ...draft, sourceClientId: client.id, idempotencyKey: 'confirmed' };
+  client.activeRequest = { requestId: 'busy' };
+  await assert.rejects(controller.continueSaved(request), /Wait for ChatGPT/);
+  client.activeRequest = null;
+  client.session.id = 'unrelated';
+  await assert.rejects(controller.continueSaved(request), /Open the destination/);
+  assert.equal(manager.sent.length, 0);
+  client.session.id = 'original';
+  const next = await controller.continueSaved(request);
+  assert.equal(next.loop.iteration, 2);
+  assert.equal(manager.sent.length, 1);
+  assert.deepEqual(manager.sent[0].options.loopBinding, { sourceClientId: client.id, sessionId: 'original' });
+  await controller.stop('thread');
+});
+
 test('a late history repair refreshes the interrupted banner without restarting the Loop', async () => {
   const { manager, loop, start, turn } = interruptedFixture();
   loop.status = 'running';
@@ -495,6 +522,15 @@ test('only an exact recovered Loop step can grant continuation and completion an
     ({ manager }) => { manager.sessionId = 'different'; },
     ({ turn }) => { turn.input.metadata.promptLoopIteration++; },
     ({ turn }) => { turn.input.metadata.promptLoopId = 'unrelated'; },
+    ({ turn }) => { turn.input.sessionId = 'different'; },
+    ({ turn }) => { turn.input.sourceClientId = 'different'; },
+    ({ manager, turn }) => {
+      turn.input.sourceClientId = 'tab';
+      manager.getTurnEvents = async () => [{ type: 'prompt.sent', data: { submittedUserTurnKey: 'user', clientId: 'another-tab' } }];
+    },
+    ({ manager }) => {
+      manager.getThread = async id => ({ id, sessionId: 'original', metadata: { supersededMessageIds: ['response'] } });
+    },
     ({ reply }) => { reply.sourceClientId = 'different-tab'; },
     ({ reply }) => { reply.requestId = 'different-request'; },
     ({ manager }) => { manager.getTurnEvents = async () => []; },

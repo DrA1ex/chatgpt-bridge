@@ -81,7 +81,7 @@ Check `/artifacts`, the diagnostics page, and recent debug events. Avoid manuall
 
 ## A Loop stopped before the task was complete
 
-Read the status under the WebUI composer. **Iteration limit reached** means every allowed turn was used. Reopen the same conversation and start a new Loop to continue the remaining work. If a turn failed, inspect the conversation before retrying an unconfirmed prompt. Closing the WebUI leaves the loop running, and restarting Bridge ends it. See [Loop stop conditions](CODEX_CHAT_UI.md#continue-a-task-with-loop).
+Read the status under the WebUI composer. **Iteration limit reached** means every allowed turn was used. Reopen the same conversation and start a new Loop to continue the remaining work. If a turn failed, inspect the conversation before retrying an unconfirmed prompt. Closing the WebUI leaves the Loop running. After a Bridge restart, reopen the original ChatGPT conversation and choose **Refresh history**. Once Bridge verifies the last reply, use **Continue in this chat** if the task still has work and the limits allow it. See [Loop stop conditions](CODEX_CHAT_UI.md#continue-a-task-with-loop).
 
 ## Multiple tabs behave unexpectedly
 

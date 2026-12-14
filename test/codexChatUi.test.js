@@ -36,6 +36,7 @@ import {
   loopOwnsThread,
   loopTurnLabel,
   loopSummary,
+  needsLoopHistoryCheck,
 } from '../tools/codex-chat-ui/loop-ui.js';
 import { evaluateLoopTurn, normalizeLoopRules } from '../src/turn/promptLoopRules.js';
 
@@ -890,6 +891,21 @@ test('Loop status labels preserve separate task outcomes and ownership across ch
     /The prompt was not sent\. · Replacement tab admitted$/);
   assert.match(loopSummary({ ...loop, status: 'blocked', pendingRollover: { openDelivery: 'proved_not_started' } }),
     /Replacement tab open ended before dispatch$/);
+});
+
+test('a local Loop requests a history check only for its own abandoned running turn', () => {
+  const loop = { status: 'interrupted', phase: 'turn', currentThreadId: 'original', turnId: 'saved' };
+  const turn = { id: 'saved', status: 'running', active: false };
+  assert.equal(needsLoopHistoryCheck(loop, 'original', turn), true);
+  assert.equal(needsLoopHistoryCheck(loop, 'different', turn), false);
+  assert.equal(needsLoopHistoryCheck(null, 'original', turn), false);
+  assert.equal(needsLoopHistoryCheck(loop, 'original', null), false);
+  for (const change of [{ id: 'other' }, { active: true }, { active: undefined }, { status: 'completed' }]) {
+    assert.equal(needsLoopHistoryCheck(loop, 'original', { ...turn, ...change }), false);
+  }
+  for (const change of [{ status: 'running' }, { phase: 'waiting' }, { pendingTurnId: 'next' }, { pendingRollover: {} }]) {
+    assert.equal(needsLoopHistoryCheck({ ...loop, ...change }, 'original', turn), false);
+  }
 });
 
 test('the interrupted banner does not present the previous turn decision as an available action', () => {

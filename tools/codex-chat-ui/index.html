@@ -2543,7 +2543,7 @@ import {
 } from './ui-core.js';
 import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
-import { checkpointRecoveryHint, loopOwnsThread, loopSummary, loopTurnLabel, setupLoopUi } from './loop-ui.js';
+import { checkpointRecoveryHint, loopOwnsThread, loopSummary, loopTurnLabel, needsLoopHistoryCheck, setupLoopUi } from './loop-ui.js';
 import { loopPauseAction } from './loop-policy.js';
 import { setupLoopBannerActions } from './loop-continuation-ui.js';
 import { setupNumberMode } from './number-mode.js';
@@ -2662,6 +2662,7 @@ import katex from './vendor/katex.mjs';
       const recovering = currentLoop.status === 'running' && currentLoop.phase === 'recovering';
       const canRecover = currentLoop.canRecover === true;
       const continueHere = currentLoop.canContinueHere && currentLoop.currentThreadId === currentThreadId;
+      const needsHistory = needsLoopHistoryCheck(currentLoop, currentThreadId, currentTurn) && !$('refreshHistoryBtn').hidden;
       notice.dataset.tone = paused ? 'neutral' : canRecover ? 'warn' : toneMap[currentLoop.status] || 'neutral';
 
       const main = document.createElement('div');
@@ -2681,6 +2682,7 @@ import katex from './vendor/katex.mjs';
       const detail = paused ? ['Ready to resume']
         : recovering ? [currentLoop.recovery?.waiting ? 'Waiting for ChatGPT to finish this turn.' : 'Checking the original ChatGPT conversation…']
         : canRecover ? [currentLoop.recovery?.message || 'The tab switched to another ChatGPT conversation.']
+        : needsHistory ? ['Open the original ChatGPT conversation to verify the last reply.']
         : currentLoop.status === 'running' ? [allParts[0], ...allParts.slice(2)] : allParts.slice(2);
       if (currentLoop.status === 'blocked') {
         detail.push(checkpointRecoveryHint(currentLoop.checkpointStatus || { message: currentLoop.reason }, continueHere));
@@ -2710,6 +2712,8 @@ import katex from './vendor/katex.mjs';
           : displayedLoop.recovery?.message ? 'Check again' : 'Resume in this chat';
         const resume = continueHere ? loopUi.resumeHere : needsTab ? retryLoopInPlace : recoverLoopInPlace;
         menu.unshift([label, () => resume(displayedLoop)]);
+      } else if (needsHistory) {
+        menu.unshift(['Refresh history', () => refreshChatHistory()]);
       }
       if (currentLoop.status !== 'running') {
         const dismiss = document.createElement('button');
@@ -3728,7 +3732,8 @@ import katex from './vendor/katex.mjs';
       void loadBrowserClients({ quiet: true });
       renderHistoryRateLimit();
       if (loopIsRunning()) void loadLoopStatus(currentThreadId, { followTurn: true });
-      if (importedHistoryActive || (currentLoop?.canContinueHere && currentLoop.pendingRollover && currentLoop.currentThreadId === currentThreadId)) {
+      if (importedHistoryActive || needsLoopHistoryCheck(currentLoop, currentThreadId, currentTurn)
+        || (currentLoop?.canContinueHere && currentLoop.pendingRollover && currentLoop.currentThreadId === currentThreadId)) {
         void refreshChatHistory({ background: true });
       }
     }, 2500);
