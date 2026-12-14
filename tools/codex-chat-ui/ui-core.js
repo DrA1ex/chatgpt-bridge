@@ -377,6 +377,17 @@ export function recoveredArtifactItems(candidates = [], existingItems = []) {
   return items;
 }
 
+// Older content scripts stopped at .tar even when the card's filename line
+// was complete. Only the exact title on this download can confirm an alias.
+function truncatedArchiveButton(action, name) {
+  return action?.kind === 'action' && action.actionTag === 'button' && action.downloadActionPresent
+    && !action.storedFileId && !action.url && !action.src && !action.downloadUrl && !action.historyUrl
+    && /^(?:download|скачать)(?:\s|$)/iu.test(action.actionLabel)
+    && /\.tar\.(?:xz|bz2|zst)$/i.test(name) && action.name === name.slice(0, name.lastIndexOf('.'))
+    && (!action.fileName || action.fileName === action.name) && (!action.filename || action.filename === action.name)
+    && action.blockText?.split('\n', 1)[0].trim() === name;
+}
+
 // A layout download can surface twice: a button in the live turn and a
 // named sandbox file in the exact message record. Keep the durable download.
 function preferLayoutFiles(items, answersByTurn) {
@@ -399,6 +410,10 @@ function preferLayoutFiles(items, answersByTurn) {
     if (answer.historyFiles?.length && (answer.historyFiles.length !== 1 || answer.historyFiles[0]?.url !== file.url)) continue;
     const button = cards.find(card => card !== history);
     const action = button.content?.artifact;
+    if (action?.requestId === turnId && truncatedArchiveButton(action, file.name)) {
+      redundant.add(button);
+      continue;
+    }
     const label = action?.actionLabel;
     if (!/^(?:download|скачать)(?:\s+(?:archive|file|архив|файл))?$/iu.test(label)) continue;
     if (/(?:archive|архив)$/iu.test(label) && !/\.(?:zip|tar|gz|bz2|xz|zst|tgz|rar|7z)$/i.test(file.name)) continue;
@@ -417,24 +432,42 @@ export function reconcileArtifactItems(candidates = [], existingItems = []) {
   const items = existingItems.map((item) => ({ ...item }));
   const anchors = new Map();
   const historyNames = new Map();
+  const rememberFile = (messageId, name) => {
+    if (!historyNames.has(messageId)) historyNames.set(messageId, new Set());
+    historyNames.get(messageId).add(name);
+  };
   const answersByTurn = new Map(items.filter(item => item.type === 'agent_message')
     .map(item => [item.turnId, item]));
   for (const item of items) {
     for (const artifact of artifactsFromItem(item)) {
       anchors.set(artifactIdentity(artifact), item);
       const messageId = item.content?.sourceMessageId;
-      if (messageId && (artifact.historyUrl || (item.content.imported && artifact.url?.startsWith('sandbox:')))) {
-        if (!historyNames.has(messageId)) historyNames.set(messageId, new Set());
-        historyNames.get(messageId).add(artifact.name);
+      if (messageId && (artifact.historyUrl || ((item.content.imported || artifact.fromHistory) && artifact.url?.startsWith('sandbox:')))) {
+        rememberFile(messageId, artifact.name);
       }
     }
   }
+  // The DOM scan and file-only history read can finish in either order.
   candidates = candidates.map(candidate => {
     const sourceMessageId = answersByTurn.get(candidate.turnId)?.content?.sourceMessageId?.replace(/^assistant:/, '');
-    return { ...candidate, artifacts: (candidate.artifacts || []).filter(artifact =>
-      (!artifact.fromHistory || sourceMessageId === candidate.messageId)
-      && !historyNames.get(candidate.messageId)?.has(artifact.name)) };
+    const artifacts = (candidate.artifacts || []).filter(file => {
+      if (!file.fromHistory) return true;
+      if (!candidate.messageId || sourceMessageId !== candidate.messageId
+        || historyNames.get(candidate.messageId)?.has(file.name)) return false;
+      if (file.phase === 'READY' && file.downloadable !== false && file.url?.startsWith('sandbox:/mnt/data/')) {
+        rememberFile(candidate.messageId, file.name);
+      }
+      return true;
+    });
+    return { ...candidate, artifacts };
   });
+  for (const candidate of candidates) {
+    const names = historyNames.get(candidate.messageId);
+    if (!names) continue;
+    const [onlyName] = names;
+    candidate.artifacts = candidate.artifacts.filter(artifact => artifact.fromHistory
+      || !(names.has(artifact.name) || (names.size === 1 && truncatedArchiveButton(artifact, onlyName))));
+  }
   const recovered = recoveredArtifactItems(candidates, items);
   const missing = new Map(recovered.map((item) => [artifactIdentity(artifactsFromItem(item)[0]), item]));
   const ordered = [];

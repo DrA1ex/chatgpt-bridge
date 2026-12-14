@@ -92,7 +92,7 @@ function inlineMarkdown(element, context = null, nodes = [element]) {
     const index = preserved.push(String(value || '')) - 1;
     return `\uE000${index}\uE001`;
   };
-  const render = (node) => {
+  const render = (node, groupedStrong = false) => {
     if (!node) return '';
     if (node.nodeType === Node.TEXT_NODE) return String(node.textContent || '').replace(/\u00a0/g, ' ');
     if (node.nodeType !== Node.ELEMENT_NODE || context?.isExcluded?.(node) || !parserElementVisible(node, context?.parserPass || null)) return '';
@@ -101,9 +101,13 @@ function inlineMarkdown(element, context = null, nodes = [element]) {
     if (tag === 'code' && node.closest?.('pre') === null) return preserve(inlineCodeMarkdown(node.textContent || ''));
     const tex = mathTex(node);
     if (tex) return preserve(`\\(${tex.replace(/\s*\n\s*/g, ' ')}\\)`);
-    const inner = Array.from(node.childNodes || []).map(render).join('');
+    const children = Array.from(node.childNodes || []);
+    // Layout cards can split a single bold filename at every underscore.
+    const strongRun = tag === 'span' && layoutComponent(node) === 'text' && children.length > 1
+      && children.every(child => child.tagName === 'STRONG');
+    const inner = children.map(child => render(child, strongRun)).join('');
     if (!inner) return '';
-    if (tag === 'strong' || tag === 'b') return `**${inner}**`;
+    if (strongRun || (!groupedStrong && (tag === 'strong' || tag === 'b'))) return `**${inner}**`;
     if (tag === 'em' || tag === 'i') return `*${inner}*`;
     if (tag === 'del' || tag === 's') return `~~${inner}~~`;
     if (tag === 'kbd') return preserve(`<kbd>${String(node.textContent || '')}</kbd>`);
@@ -113,7 +117,7 @@ function inlineMarkdown(element, context = null, nodes = [element]) {
     }
     return inner;
   };
-  let result = nodes.map(render).join('')
+  let result = nodes.map(node => render(node)).join('')
     .replace(/[ \t]*\n[ \t]*/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
@@ -525,7 +529,7 @@ function semanticResponseBlockType(element, pass = null) {
     && !element?.parentElement?.closest?.('pre')
     && Boolean(element?.querySelector?.('code, pre[class*="cm-content" i], [data-code-block-content], [data-testid*="code-content" i]'));
   if (responseLevelPreWithCode || isResponseCodeWidgetOwner(element, pass)) return 'code_block';
-  if (tag === 'p') return 'paragraph';
+  if (tag === 'p' || (tag === 'span' && layoutComponent(element) === 'caption')) return 'paragraph';
   if (/^h[1-6]$/.test(tag)) return 'heading';
   if (tag === 'ul' || tag === 'ol') return 'list';
   if (tag === 'table') return 'table';

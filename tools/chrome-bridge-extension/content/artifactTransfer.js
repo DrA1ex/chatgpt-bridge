@@ -354,8 +354,10 @@
         const readOnlyOpen = artifact.generatedFileOpen === true || Boolean(openName);
         const legacyDownload = action.matches?.('button:not([aria-label])')
           && /^(?:Download|Скачать)$/i.test(resolvedAction.descriptor?.actionLabel?.trim());
+        const layoutDownload = action.matches?.('[data-d-component="card"] > button[data-d-component="button"]')
+          && /^(?:download|скачать)(?:\s|$)/iu.test(resolvedAction.descriptor?.actionLabel);
         if (fileName && resolvedAction.selection?.exactName && !artifact.nativeResourceRow
-          && (namedDownload || legacyDownload || openName === fileName)) {
+          && (namedDownload || legacyDownload || layoutDownload || openName === fileName)) {
           const currentRoot = artifactSourceRoot(artifact);
           const message = currentRoot ? getFinalAssistantNode?.(currentRoot) : null;
           const messageId = message?.contains?.(action)

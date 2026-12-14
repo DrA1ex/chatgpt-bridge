@@ -42,11 +42,11 @@ function renderEquation(tex, displayMode, renderMath) {
   } catch { return ''; }
 }
 
-const layoutAttributes = String.raw`(?:\s+[A-Za-z]+(?:=(?:"[^"<>\n]*"|\{(?:\d+|true|false)\}))?)*`;
+const layoutAttributes = String.raw`(?:\s+[A-Za-z]+(?:=(?:"[^"<>\n]*"|\{(?:\d+|true|false)\}|\d+))?)*`;
 const inlineTextTag = String.raw`\\?<text(${layoutAttributes})\s*\\?>([^<\n]*?)\\?<\/text\\?>`;
 const inlinePattern = new RegExp(
-  /(\x60+)([^\n]*?)\1|(!?)\[([^\]\n]*)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\)|(\*\*|__)(.+?)\6|(\*|_)([^*\n_]+)\8|~~(.+?)~~|(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)/.source + '|' + inlineTextTag,
-  'g',
+  /(\x60+)([^\n]*?)\1|(!?)\[([^\]\n]*)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\)|(\*\*|(?<![\p{L}\p{N}_])__)(.+?)\6|(\*|(?<![\p{L}\p{N}_])_)([^*\n_]+)\8|~~(.+?)~~|(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)/.source + '|' + inlineTextTag,
+  'gu',
 );
 
 function inline(source, options, depth = 0) {
@@ -100,23 +100,25 @@ const layoutTags = {
   grid: ['grid-item'],
   'grid-item': ['card', 'caption', 'title', 'text'],
   row: ['icon', 'caption', 'title', 'text', 'spacer', 'box'],
-  box: ['box', 'caption', 'title', 'text', 'icon', 'row'],
+  box: ['box', 'caption', 'title', 'text', 'icon', 'row', 'divider'],
   caption: [], title: [], text: [], icon: [], divider: [], spacer: [],
 };
 const inlineLayoutText = new Set(['caption', 'title', 'text', 'row']);
 const blockLayoutText = new Set(['card', 'box']);
-const layoutToken = new RegExp(String.raw`(<svg(?=[\s>])[\s\S]*?<\/svg\s*>)|<(\/?)([a-z-]+)(${layoutAttributes})\s*(\/?)>`, 'g');
+// Recognize only the literal file action. Never evaluate handler text or use its URL as an href.
+const downloadButton = /<button\s+(?:block\s+)?onClick\s*=\s*\{\s*\(\s*\)\s*=>\s*GenUI\.openUrl\(\s*(?<quote>["'])(?<file>sandbox:\/mnt\/data\/[^"'<>\\\r\n]+)\k<quote>\s*\)\s*\}\s*>(?<label>[^<]+)<\/button>/;
+const layoutToken = new RegExp(String.raw`(<svg(?=[\s>])[\s\S]*?<\/svg\s*>)|<(\/?)([a-z-]+)(${layoutAttributes})\s*(\/?)>|${downloadButton.source}`, 'g');
 
 function layoutProps(source) {
-  return Object.fromEntries([...source.matchAll(/\s+([A-Za-z]+)(?:=(?:"([^"<>\n]*)"|\{(\d+|true|false)\}))?/g)]
-    .map(([, key, quoted, literal]) => [key, quoted ?? literal ?? 'true']));
+  return Object.fromEntries([...source.matchAll(/\s+([A-Za-z]+)(?:=(?:"([^"<>\n]*)"|\{(\d+|true|false)\}|(\d+)))?/g)]
+    .map(([, key, quoted, literal, number]) => [key, quoted ?? literal ?? number ?? 'true']));
 }
 
 function layoutClasses(tag, props) {
   const classes = [tag === 'card' ? 'assistant-card' : 'card-' + tag];
   if (tag === 'grid' && /^[1-4]$/.test(props.columns || '')) classes.push('card-columns-' + props.columns);
   if (tag === 'title' && props.size === '2xl') classes.push('card-title-large');
-  if (tag === 'title' && props.tabularNums === 'true') classes.push('card-tabular');
+  if (['title', 'text'].includes(tag) && props.tabularNums === 'true') classes.push('card-tabular');
   if (tag === 'text' && props.weight === 'medium') classes.push('card-text-medium');
   if (tag === 'row' && props.align === 'center') classes.push('card-row-centered');
   if (['caption', 'title', 'text'].includes(tag) && props.color === 'success') classes.push('card-success');
@@ -137,6 +139,7 @@ function layoutStyle(tag, props) {
     styles.push('gap:' + gap * 4 + 'px');
   }
   if (tag === 'box') {
+    if (props.flex === '1') styles.push('flex:1');
     if (/^\d{1,2}$/.test(props.height || '')) styles.push('height:' + Number(props.height) * 4 + 'px');
     if (/^(?:\d|1[0-6])$/.test(props.padding || '')) styles.push('padding:' + Number(props.padding) * 4 + 'px');
     if (/^\d{1,3}(?:\.\d{1,4})?%$/.test(props.width || '') && Number.parseFloat(props.width) <= 100) {
@@ -160,11 +163,12 @@ function expandLayoutRows(source) {
     let rows;
     try { rows = JSON.parse(literal.replace(recordKey, (token, string, key) => string || JSON.stringify(key))); }
     catch { return block; }
-    if (!Array.isArray(rows) || !rows.length || rows.length > 24 || body.includes('{#each')
-      || rows.some(row => !row || Array.isArray(row) || typeof row !== 'object'
+    if (!Array.isArray(rows) || !rows.length || rows.length > 24 || body.includes('{#each')) return block;
+    const indexed = Array.isArray(rows[0]);
+    if (rows.some(row => !row || Array.isArray(row) !== indexed || typeof row !== 'object'
         || Object.values(row).some(value => typeof value !== 'string' && !Number.isFinite(value)))) return block;
 
-    const reference = '\\{' + variable + '\\.(\\w{1,16})\\}';
+    const reference = '\\{' + variable + (indexed ? '\\[(\\d{1,3})\\]' : '\\.(\\w{1,16})') + '\\}';
     const field = new RegExp(reference, 'g');
     const color = new RegExp('\\bbackground=' + reference, 'g');
     const template = body.trim().replace(/\s*\n\s*/g, ' ');
@@ -175,6 +179,7 @@ function expandLayoutRows(source) {
         const value = getValue(row, key);
         return value === undefined ? placeholder : '\uE000' + (labels.push(escape(value)) - 1) + '\uE001';
       }));
+    if (rendered.some(row => row.includes('{' + variable))) return block;
     // Keep the source line count so Markdown resumes after the original card.
     return rendered.join(' ') + '\n'.repeat(block.split('\n').length - 1);
   });
@@ -216,7 +221,7 @@ function renderLayoutSvg(svg) {
   catch { return ''; }
 }
 
-function renderAssistantLayout(lines, start, renderInline) {
+function renderAssistantLayout(lines, start, renderInline, resolveLink) {
   const source = [];
   let length = 0;
   for (let index = start; index < Math.min(lines.length, start + 120); index++) {
@@ -227,7 +232,7 @@ function renderAssistantLayout(lines, start, renderInline) {
     source.push(line.replace(/(?<!\\)\\[ \t]*$/, '').replace(/\\([<>])/g, '$1'));
   }
   const expanded = expandLayoutRows(source.join('\n'));
-  const rendered = renderLayoutTree(expanded.source, renderInline);
+  const rendered = renderLayoutTree(expanded.source, renderInline, resolveLink);
   if (!rendered) return null;
   const html = expanded.labels.length
     ? rendered.html.replace(/\uE000(\d+)\uE001/g, (placeholder, index) => expanded.labels[index] ?? placeholder)
@@ -235,7 +240,7 @@ function renderAssistantLayout(lines, start, renderInline) {
   return { html, index: start + rendered.lines };
 }
 
-function renderLayoutTree(source, renderInline) {
+function renderLayoutTree(source, renderInline, resolveLink) {
   const stack = [];
   let end = 0;
   let result = '';
@@ -244,6 +249,14 @@ function renderLayoutTree(source, renderInline) {
     const between = source.slice(end, match.index).trim();
     end = match.index + match[0].length;
     const parent = stack.at(-1);
+    if (match.groups.file) {
+      if (parent?.tag !== 'card' || between) return null;
+      const href = resolveLink?.(match.groups.file);
+      const label = escape(match.groups.label.trim());
+      const link = artifactDownloadId(href) ? '<a href="' + escape(href) + '">' + label + '</a>' : label;
+      result += '<div class="card-copy">' + link + '</div>';
+      continue;
+    }
     if (svg) {
       if (parent?.tag !== 'box' || between) return null;
       const image = renderLayoutSvg(svg);
@@ -253,7 +266,7 @@ function renderLayoutTree(source, renderInline) {
     }
     if (!Object.hasOwn(layoutTags, tag)) return null;
     if (between) {
-      if (between.includes('<')) return null;
+      if (between.includes('<') || between.includes('{#each') || between.includes('{/each}')) return null;
       if (blockLayoutText.has(parent?.tag)) result += '<div class="card-copy">' + renderInline(between) + '</div>';
       else if (inlineLayoutText.has(parent?.tag)) result += parent.plain ? escape(between).replace(/&amp;(amp|lt|gt);/g, '&$1;') : renderInline(between);
       else return null;
@@ -350,7 +363,7 @@ export function renderMarkdown(value, options = {}, depth = 0) {
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
-    const layout = layoutStart.test(line) && renderAssistantLayout(lines, i, lineToHtml);
+    const layout = layoutStart.test(line) && renderAssistantLayout(lines, i, lineToHtml, options.resolveLink);
     if (layout) { blocks.push(layout.html); i = layout.index; continue; }
     const opening = line.match(fence);
     if (opening) {

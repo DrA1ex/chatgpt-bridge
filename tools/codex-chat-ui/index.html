@@ -1292,7 +1292,8 @@
     .card-success, .card-check { color:#56d39a; }
     .card-row { display:flex; align-items:baseline; gap:8px; font-size:.9em; }
     .card-row-centered { align-items:center; }
-    .card-row > strong { flex:none; }
+    .card-row > .card-tabular, .card-row > .card-box + strong { flex:none; }
+    .card-row > .card-box { min-width:0; }
     .card-spacer { flex:1 0 0; }
     .card-text-medium { font-weight:500; }
     .card-text-centered { text-align:center; }
@@ -1323,7 +1324,7 @@
     .card-box-clip { overflow:hidden; }
     .card-arrow { color:var(--muted); line-height:1; }
     .card-check { flex:none; }
-    .markdown-body .assistant-card hr { margin:0; }
+    .markdown-body .assistant-card hr, .markdown-body .card-box > hr { margin:0; }
     @media (max-width:560px) { .card-grid { grid-template-columns:minmax(0,1fr); } }
     .chat-sidebar .thread-list { flex:1; min-height:0; max-height:none; border:0; overflow-y:auto; background:transparent; }
     .thread-entry { position:relative; margin-bottom:3px; border:1px solid transparent; border-radius:8px; }

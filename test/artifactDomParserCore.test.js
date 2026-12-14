@@ -21,6 +21,10 @@ test('artifact parser recognizes filenames used by button-only ChatGPT file card
   assert.equal(core.extractFileLikeName('Скачать artifact-table.csv'), 'artifact-table.csv');
   assert.equal(core.extractFileLikeName('artifact-data.json готов'), 'artifact-data.json');
   assert.equal(core.extractFileLikeName('Download quarterly report 2026.csv'), 'quarterly report 2026.csv');
+  assert.equal(core.extractFileLikeName('Download quarterly report.tar.xz'), 'quarterly report.tar.xz');
+  assert.deepEqual(Array.from(core.extractFileLikeNames('a.tar, a.tar.xz, b.tar.gz, c.tar.zst, d.tar.bz2.')),
+    ['a.tar', 'a.tar.xz', 'b.tar.gz', 'c.tar.zst', 'd.tar.bz2']);
+  assert.equal(core.extractFileLikeName('result.tar.unknown'), '');
   assert.equal(core.extractFileLikeName('ordinary sentence without a file'), '');
   assert.equal(core.extractFileLikeName('GPT-5.6'), '');
   assert.deepEqual(Array.from(core.extractFileLikeNames('Changed index.js; download project-result.zip')), ['index.js', 'project-result.zip']);

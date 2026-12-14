@@ -92,8 +92,14 @@ async function assertExactBrowserDownload({ roleLink = false, resourceRow = fals
   }
   if (generatedCard) {
     fileName = generatedName;
-    const fixture = await fs.readFile('test/fixtures/chat-dom/captured/artifact-generated-card/01-final.html', 'utf8');
-    root = parseCapturedHtml(fixture);
+    if (generatedCard === 'layout') {
+      const fixture = await fs.readFile('test/fixtures/chat-dom/captured/layout-archive/01-final.html', 'utf8');
+      root = parseCapturedHtml(fixture.replaceAll('fixture-archive-message', 'message-test')
+        .replace(/<strong>.*<\/strong>/, `<strong>${fileName}</strong>`));
+    } else {
+      const fixture = await fs.readFile('test/fixtures/chat-dom/captured/artifact-generated-card/01-final.html', 'utf8');
+      root = parseCapturedHtml(fixture);
+    }
   }
   const finalResponse = {};
   const url = 'https://chatgpt.com/backend-api/estuary/content?id=file-test&fn=workflow-fixed.zip&cd=attachment';
@@ -307,6 +313,9 @@ test('artifact transfer clicks a scoped Download button and imports the exact CS
 
 test('a late-mounted generated Download card retrieves CSV bytes using its final message identity',
   () => assertExactBrowserDownload({ generatedCard: true }));
+
+test('a descriptive layout button reads the verified interpreter file without clicking',
+  () => assertExactBrowserDownload({ generatedCard: 'layout' }));
 
 test('an exact named ChatGPT Download link retrieves its file through the owned assistant message',
   () => assertExactBrowserDownload({ namedGeneratedLink: true }));
