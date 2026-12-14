@@ -22,16 +22,14 @@
 
     const currentTurnContainer = node => node?.closest?.('[data-turn-key]') || null;
 
-    function assistantBranch(marker) {
-      // The activity and final response are sibling blocks in one TALVT
-      // turn. Prefer the actual agent-start branch as their shared identity;
-      // the hidden final placeholder must not become a second assistant.
-      const grouped = marker?.closest?.('[data-talvt-turn-state]');
-      marker = grouped?.querySelector?.('[data-chatgpt-agent-turn-start]') || marker;
+    function containsUser(root) {
+      return Boolean(root?.querySelector?.(`${USER_BUBBLE_SELECTOR}, [data-turn="user"], [data-message-author-role="user"]`)
+        || Array.from(root?.querySelectorAll?.(SEARCH_UNIT_SELECTOR) || []).some(node => searchRole(node) === 'user'));
+    }
+
+    function startBranch(marker) {
       const container = currentTurnContainer(marker);
       if (!container) return null;
-      const containsUser = root => Boolean(root?.querySelector?.(`${USER_BUBBLE_SELECTOR}, [data-turn="user"], [data-message-author-role="user"]`)
-        || Array.from(root?.querySelectorAll?.(SEARCH_UNIT_SELECTOR) || []).some(node => searchRole(node) === 'user'));
       let branch = marker.parentElement;
       if (!branch || branch === container || containsUser(branch)) {
         // A rendered role root can itself be the assistant branch. A hidden
@@ -47,8 +45,43 @@
       return branch;
     }
 
+    const ROW_ACTIVITY = '[class~="group/activity-header"], [data-markdown-text-style="assistant-message"], [data-spacing="activity"], .loading-shimmer-tertiary';
+
+    // TALVT may virtualize each activity row separately. The start marker
+    // remains in the first (now aria-hidden) row. Only follow its siblings
+    // inside this group, ending at the native assistant search unit.
+    function* groupedRows(start) {
+      const first = startBranch(start);
+      if (!first) return;
+      if (!excluded(first)) yield first;
+      const group = start.closest('[data-talvt-turn-state]');
+      if (first === group || !group.contains(first)) return;
+      for (let row = first; row; row = row.nextElementSibling) {
+        if (row !== first && (semanticRole(row) === 'user' || containsUser(row))) break;
+        const final = [row, ...row.querySelectorAll(SEARCH_UNIT_SELECTOR)].find(unit => searchRole(unit) === 'assistant');
+        if (row !== first && !excluded(row) && (final ? !excluded(final) : row.querySelector(ROW_ACTIVITY))) yield row;
+        if (final) break;
+      }
+    }
+
+    function groupedStart(node) {
+      return node?.closest?.('[data-talvt-turn-state]')?.querySelector('[data-chatgpt-agent-turn-start]');
+    }
+
+    function assistantBranch(marker) {
+      const start = groupedStart(marker);
+      return start ? groupedRows(start).next().value || null : startBranch(marker);
+    }
+
+    function activityRows(turn) {
+      const start = groupedStart(turn);
+      return start ? Array.from(groupedRows(start)) : [turn];
+    }
+
     function markerAssistant(node) {
       if (!node || !currentTurnContainer(node)) return false;
+      const start = groupedStart(node);
+      if (start) return groupedRows(start).next().value === node;
       return (node.matches?.(ASSISTANT_MARKER) && assistantBranch(node) === node)
         || Array.from(node.querySelectorAll?.(ASSISTANT_MARKER) || []).some(marker => assistantBranch(marker) === node);
     }
@@ -192,8 +225,7 @@
       if (!node || excluded(node)) return null;
       const explicit = node.closest?.(TURN_SELECTOR) || node.closest?.(MESSAGE_SELECTOR) || node.closest?.(SEARCH_UNIT_SELECTOR);
       if (explicit && semanticRole(explicit) === 'user') return explicit;
-      const grouped = node.closest?.('[data-talvt-turn-state]');
-      const start = grouped?.querySelector?.('[data-chatgpt-agent-turn-start]');
+      const start = groupedStart(node);
       if (start && (semanticRole(explicit) === 'assistant' || node.closest?.('[data-conversation-role="assistant"]'))) {
         return assistantBranch(start);
       }
@@ -262,7 +294,9 @@
         // Real grouped markup places interim commentary outside the
         // assistant search unit. While working, that unit can contain a
         // synthetic fallback-turn-0 instead of a final message.
-        if (units.length || state === 'in_progress') {
+        // The group can switch to complete before the final unit mounts.
+        // Never promote activity Markdown during that transition.
+        if (units.length || state === 'in_progress' || groupedStart(root)) {
           const bodies = units.flatMap(unit => {
             const ids = searchMessageIds(unit);
             return Array.from(unit.querySelectorAll?.('[data-response-body]') || [])
@@ -308,6 +342,7 @@
 
     return Object.freeze({
       currentTurnContainer,
+      activityRows,
       assistantMessageId,
       isResponseFooterAction,
       groupedTurnState,

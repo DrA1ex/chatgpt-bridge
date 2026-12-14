@@ -789,17 +789,32 @@ function readGroupedCommentary(turn, finalNode) {
   return commentary;
 }
 
-function readAssistantVisibleBlocks(turn, finalNode) {
+function readAssistantVisibleBlocks(turn, finalNode, rows) {
   if (!turn) return [];
   const groupedState = turnDom.groupedTurnState(turn);
   if (groupedState) {
     // TALVT puts commentary and compact tool summaries in the activity
     // stack, outside the final search unit. Read each owned row, not
     // its wrapper containing accessibility labels and collapsed content.
-    const stacks = Array.from(turn.querySelectorAll?.('[data-spacing="activity"]') || [])
-      .filter(stack => !Array.from(stack.querySelectorAll?.('[data-user-message-bubble]') || []).length);
-    const blocks = readGroupedActivityHeaders(turn, groupedState === 'in_progress' && !finalNode, finalNode);
-    const commentary = readGroupedCommentary(turn, finalNode);
+    const stacks = rows.flatMap(row => Array.from(row.querySelectorAll('[data-spacing="activity"]')))
+      .filter(stack => !stack.querySelector('[data-user-message-bubble]'));
+    const active = groupedState === 'in_progress' && !finalNode;
+    const blocks = rows.flatMap(row => readGroupedActivityHeaders(row, active, finalNode));
+    const commentary = new Map();
+    for (const row of rows) {
+      for (const [body, identity] of readGroupedCommentary(row, finalNode)) commentary.set(body, identity);
+      // Individually mounted activity rows can have plain assistant Markdown
+      // with no message record. Keep it out of the final-answer channel.
+      if (!active) continue;
+      for (const body of row.querySelectorAll('[data-markdown-text-style="assistant-message"]')) {
+        if (!isVisible(body) || turnDom.excluded(body)
+          || body.closest('[data-chatgpt-search-message-ids], [data-response-body], pre, code, button, [role="button"]')
+          || blocks.some(block => block._element.contains(body))) continue;
+        const header = body.closest('[class~="group/activity-header"]');
+        if (header) blocks.push({ ...readVisibleBlock(body, blocks.length), kind: 'status' });
+        else commentary.set(body, '');
+      }
+    }
     if (stacks.length || blocks.length || commentary.size || !finalNode) {
       for (const stack of stacks) {
         for (const row of Array.from(stack.children || [])) {
@@ -982,8 +997,9 @@ function readAssistantNodeSnapshot(node, meta = {}) {
   const turn = turnDom.owner(node);
   const parseRoot = turn || node;
   const finalNode = getFinalAssistantNode(parseRoot);
-  const visibleBlocks = readAssistantVisibleBlocks(parseRoot, finalNode);
-  const explicitThinking = collectExplicitThinkingCandidates(parseRoot, finalNode);
+  const rows = turnDom.activityRows(parseRoot);
+  const visibleBlocks = readAssistantVisibleBlocks(parseRoot, finalNode, rows);
+  const explicitThinking = rows.flatMap(row => collectExplicitThinkingCandidates(row, finalNode));
   const broadCandidates = visibleBlocks.filter((block) => block.kind !== 'final').map((block, index) => {
     const element = block._element;
     const overlaps = element ? explicitThinking.filter((candidate) => {

@@ -430,7 +430,10 @@ generation and publish the final native message ID separately. Hidden activity
 and stale tool labels cannot replace the final response.
 
 TALVT activity and final response blocks may be siblings of the user block.
-Use the agent-start branch as the single logical assistant representative,
-read the final body from the same grouped turn, and read public commentary
-and compact status summaries separately from its activity rows. Accessibility
-author headings and hidden final placeholders are not progress content.
+Follow sibling rows from the agent-start branch through the assistant search
+unit within the same group. When ChatGPT hides the first row, the first
+remaining eligible row represents the same logical assistant. Read visible
+commentary and compact status summaries as progress during generation.
+For groups with an agent-start marker, wait for the assistant search unit
+even when the group already reports completion. Accessibility author headings
+and hidden final placeholders are excluded from progress.

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import vm from 'node:vm';
+import { tabObservationToCanonicalEvent } from '../src/bridge/adapters/tabObservationAdapter.js';
+import { createRequestEvent, RequestEffectType, RequestEventType, RequestTerminalCode } from '../src/bridge/state/requestEvents.js';
+import { reduceRequestState } from '../src/bridge/state/requestMachine.js';
 import { createAssistantFixtureParser } from './helpers/offlineChatDom.js';
 
 test('keyed ChatGPT turns correlate the exact user prompt and assistant branch', async () => {
@@ -324,4 +328,85 @@ test('grouped public commentary streams before its response body and retains its
   assert.equal(committed.progressItems[0].id, streamed.progressItems[0].id);
   assert.equal(committed.progressItems[0].text, full);
   assert.ok(committed.progressItems[0].revision > streamed.progressItems[0].revision);
+});
+
+test('collapsed agent-start row leaves its sibling final answer available to live and recovery reads', async () => {
+  const parser = await createAssistantFixtureParser();
+  const html = await readFile(new URL('./fixtures/chat-dom/grouped-sibling-rows.html', import.meta.url), 'utf8');
+  const request = { submittedUserTurnKey: 'fixture-user', assistantTurnKey: 'fixture-user::assistant' };
+  const done = parser.parseRequestWithoutAssistant(html, request);
+  assert.deepEqual(Array.from(parser.snapshots.getTurnNodes(), parser.snapshots.turnRole), ['user', 'assistant']);
+  for (const snapshot of [done, parser.snapshots.readLatestAssistantSnapshot(), parser.snapshots.readAssistantSnapshotByTurnKey(request.assistantTurnKey)]) {
+    assert.equal(snapshot.userTurnKey, request.submittedUserTurnKey);
+    assert.equal(snapshot.turnKey, request.assistantTurnKey);
+    assert.equal(snapshot.messageId, 'final-id');
+    assert.equal(snapshot.answer, 'The sums match.');
+    assert.equal(snapshot.hasFinalMessage, true);
+    assert.equal(snapshot.streamingVisible, false);
+    assert.equal(snapshot.progressItems.length, 0);
+  }
+  const hidden = html.replace('data-chatgpt-search-unit-key="pair:1:assistant"', 'hidden data-chatgpt-search-unit-key="pair:1:assistant"');
+  const activityOnly = hidden.replaceAll(' aria-hidden="true"', '');
+  assert.equal(parser.parseRequestWithoutAssistant(activityOnly, request).answer, '');
+  const unmounted = activityOnly.replace(/<!-- final row -->.*?<!-- end final row -->/s, '');
+  assert.equal(parser.parseRequestWithoutAssistant(unmounted, request).answer, '');
+});
+
+test('sibling rows publish visible progress across agent-start collapse and keep the same response identity', async () => {
+  const parser = await createAssistantFixtureParser();
+  const html = await readFile(new URL('./fixtures/chat-dom/grouped-sibling-rows.html', import.meta.url), 'utf8');
+  const request = { submittedUserTurnKey: 'fixture-user' };
+  const streaming = html.replace('state="complete"', 'state="in_progress"')
+    .replace('data-chatgpt-search-unit-key="pair:1:assistant"', 'hidden inert data-chatgpt-search-unit-key="pair:1:assistant"');
+  const first = parser.parseRequestWithoutAssistant(streaming.replaceAll(' aria-hidden="true"', ''), request);
+  assert.equal(first.answer, '');
+  assert.equal(first.streamingVisible, true);
+  assert.deepEqual(Array.from(first.progressItems, item => item.text), ['Checking inputs', 'Read the files', 'Checking sums']);
+  const collapsed = streaming.replaceAll(' aria-hidden="true"', (attr, offset) =>
+    offset < streaming.indexOf('data-chatgpt-agent-turn-start') ? attr : '');
+  const next = parser.parseRequestWithoutAssistant(collapsed.replace('Checking sums', 'Comparing totals'), request);
+  assert.equal(next.turnKey, first.turnKey);
+  assert.equal(next.answer, '');
+  assert.ok(next.progressItems.some(item => item.visible && item.text === 'Comparing totals'));
+  assert.ok(!next.progressItems.some(item => item.visible && item.text === 'Checking inputs'));
+  const done = parser.parseRequestWithoutAssistant(html, request);
+  assert.equal(done.turnKey, first.turnKey);
+  assert.equal(done.answer, 'The sums match.');
+  assert.ok(done.progressItems.some(item => !item.visible && item.text === 'Comparing totals'));
+});
+
+test('stable sibling answer completes the submitted request and requests lease release', async () => {
+  const parser = await createAssistantFixtureParser();
+  const html = await readFile(new URL('./fixtures/chat-dom/grouped-sibling-rows.html', import.meta.url), 'utf8');
+  const context = vm.createContext({ history: {} });
+  for (const file of ['content/pageRuntimeObservers.js', 'observation/tabObservationCore.js']) {
+    vm.runInContext(await readFile(new URL(`../tools/chrome-bridge-extension/${file}`, import.meta.url), 'utf8'), context);
+  }
+  const requestId = 'test-request';
+  const userTurnKey = 'fixture-user';
+  const activeRequest = { requestId, submittedUserTurnKey: userTurnKey, assistantTurnKey: 'fixture-user::assistant' };
+  const observers = context.ChatGptPageRuntimeObservers.createPageRuntimeObservers({
+    ...parser.snapshots, getActiveRequest: () => activeRequest,
+  });
+  const event = (type, data, at) => createRequestEvent(type, requestId, data, { occurredAt: at, receivedAt: at });
+  const created = reduceRequestState(null, event(RequestEventType.CREATED, {}, 1)).state;
+  const bound = reduceRequestState(created, event(RequestEventType.SOURCE_BOUND, { clientId: 'tab', sessionId: 'chat' }, 2)).state;
+  const submitted = reduceRequestState(bound, event(RequestEventType.PROMPT_SUBMITTED, { clientId: 'tab', userTurnKey }, 3)).state;
+  function observe(state, markup, stableForMs, revision) {
+    const snapshot = parser.parseRequestWithoutAssistant(markup, activeRequest);
+    const observation = context.ChatGptTabObservationCore.normalizeTabObservation({
+      session: { id: 'chat' }, snapshot, activeRequest, turnContext: observers.readObservedTurnContext(snapshot),
+      presence: { documentReadyState: 'complete', chatMainReady: true, composerReady: true },
+    });
+    assert.equal(observation.turn.userKey, userTurnKey);
+    const input = { ...observation, stableForMs, revision, observerId: 'fixture' };
+    return reduceRequestState(state, tabObservationToCanonicalEvent(requestId, 'tab', { observation: input }, state, revision * 2000));
+  }
+  const generating = observe(submitted, html.replace('state="complete"', 'state="in_progress"'), 2000, 1);
+  assert.equal(generating.state.terminal, null);
+  const settling = observe(generating.state, html, 0, 2);
+  assert.equal(settling.state.terminal, null);
+  const done = observe(settling.state, html, 2000, 3);
+  assert.equal(done.state.terminal?.code, RequestTerminalCode.COMPLETED);
+  assert.deepEqual(done.effects.map(effect => effect.type), [RequestEffectType.REQUEST_RELEASE]);
 });
