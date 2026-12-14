@@ -892,10 +892,16 @@ test('only a verified generated file missing at the message download endpoint re
   const reference = 'sandbox:/mnt/data/repeated.tar.zst';
   chat.mapping['assistant-node'].message.content.parts = [`[Archive](${reference})`];
   let missingRecord = false;
+  let missingBytes = false;
   const sandbox = vm.createContext({ location: new URL(url), URL, AbortController, setTimeout, clearTimeout,
     fetch: async target => {
       if (target.endsWith('/api/auth/session')) return Response.json({ accessToken: 'test' });
-      if (missingRecord || target.includes('/interpreter/download')) return new Response('', { status: 404 });
+      if (missingBytes && target.includes('/interpreter/download')) {
+        return Response.json({ download_url: '/backend-api/estuary/content?fn=repeated.tar.zst' });
+      }
+      if (missingRecord || target.includes('/interpreter/download') || target.includes('/estuary/content')) {
+        return new Response('', { status: 404 });
+      }
       return Response.json(chat);
     },
   });
@@ -913,7 +919,39 @@ test('only a verified generated file missing at the message download endpoint re
   await transfer.handleArtifactFetch(command);
   const missing = sent.pop();
   assert.equal(missing.code, 'HISTORY_FILE_NOT_FOUND', missing.message);
+  missingBytes = true;
+  await transfer.handleArtifactFetch(command);
+  assert.equal(sent.pop().code, 'HISTORY_FILE_NOT_FOUND');
   missingRecord = true;
   await transfer.handleArtifactFetch(command);
   assert.equal(sent.pop().code, 'ARTIFACT_MATERIALIZATION_FAILED');
+});
+
+test('cancellation stops a pending file retry and other command failures are never retried', async () => {
+  const artifact = { id: 'archive', kind: 'file', name: 'latest.zip', url: 'sandbox:/mnt/data/latest.zip',
+    historySource: { sessionId: 'conversation', messageId: 'assistant' } };
+  const controller = new AbortController();
+  const calls = [];
+  let code = 'HISTORY_FILE_NOT_FOUND';
+  const operations = new BridgeOperations({ artifacts: new Map([[artifact.id, artifact]]),
+    historyArtifactClient: () => 'tab',
+    sendCommand: async method => {
+      calls.push(method);
+      throw Object.assign(new Error('Unavailable'), { code });
+    },
+  });
+  const read = operations.fetchArtifact(artifact.id, { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(read, { name: 'AbortError' });
+  assert.deepEqual(calls, ['artifact.history.read']);
+  code = 'CHATGPT_RATE_LIMIT';
+  await assert.rejects(operations.fetchArtifact(artifact.id), { code });
+  code = 'HISTORY_FILE_NOT_FOUND';
+  artifact.historySource.attachmentIndex = 0;
+  await assert.rejects(operations.fetchArtifact(artifact.id), { code });
+  delete artifact.historySource;
+  artifact.kind = 'action';
+  await assert.rejects(operations.fetchArtifact(artifact.id), { code });
+  assert.deepEqual(calls, ['artifact.history.read', 'artifact.history.read', 'artifact.history.read', 'artifact.fetch']);
 });

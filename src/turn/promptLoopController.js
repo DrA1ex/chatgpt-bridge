@@ -712,14 +712,17 @@ export class PromptLoopController {
     loop.phase = 'verifying_checkpoint';
     await this.#publish(loop);
     signal.throwIfAborted();
+    // Share an exhausted read between an interval and rollover, but let a later turn check availability again.
+    const previousFailures = loop.checkpointFailures.filter(failure =>
+      failure.code !== 'HISTORY_FILE_NOT_FOUND' || failure.iteration === loop.iteration);
     const { missingReferences = [], ...selected } = await this.checkpoints.select(loop.currentThreadId, loop.policy.checkpoint, {
-      sourceClientId: loop.sourceClientId, signal, previousFailures: loop.checkpointFailures, ...options,
+      sourceClientId: loop.sourceClientId, signal, previousFailures, ...options,
     });
     signal.throwIfAborted();
     loop.checkpointStatus = selected;
     for (const failure of [...missingReferences, selected]) {
       if (failure.state !== 'invalid' || !failure.file) continue;
-      if (loop.checkpointFailures.some(({ file }) => file.artifactId === failure.file.artifactId
+      if (previousFailures.some(({ file }) => file.artifactId === failure.file.artifactId
         && file.turnId === failure.file.turnId)) continue;
       loop.checkpointFailures.push({ ...failure, iteration: loop.iteration });
     }

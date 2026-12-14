@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import timers from 'node:timers/promises';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1442,52 +1443,99 @@ test('Loop keeps the exact checkpoint path when a repeated link has no download 
   assert.deepEqual(attempted, ['repeat']);
 });
 
-test('scheduled checkpoint and rollover share verified history bytes and remember missing message downloads', async t => {
-  const { root, fileStore } = await makeStore(t);
-  const store = new PromptLoopStore(root);
+for (const transient of [true, false]) {
+  const name = transient ? 'a delayed checkpoint becomes available before rollover' : 'a repeated checkpoint falls back to the verified original after three retries';
+  test(name, async t => {
+    const delays = [];
+    t.mock.method(timers, 'setTimeout', async ms => { delays.push(ms); });
+    const { root, fileStore } = await makeStore(t);
+    const store = new PromptLoopStore(root);
+    const manager = new Manager();
+    const files = new LoopFiles({ metadataStore: manager, turnManager: manager, fileStore,
+      existingChats: { historyView: async () => ({ items: [] }) } });
+    const link = { name: 'deliverable.tar.xz', url: 'sandbox:/mnt/data/deliverable.tar.xz' };
+    const registry = new Map();
+    const reads = [];
+    const operations = new BridgeOperations({ fileStore, artifacts: registry, sendCommand: async (method, { artifact }) => {
+      assert.equal(method, 'artifact.history.read');
+      const message = artifact.historySource.messageId;
+      reads.push(message);
+      if (message === 'repeat' && (!transient || reads.length < 4)) {
+        throw Object.assign(new Error('Unavailable'), { code: 'HISTORY_FILE_NOT_FOUND' });
+      }
+      return { name: link.name, bytes: Buffer.from('original bytes'), mime: 'application/x-xz' };
+    }, historyArtifactClient: (sessionId, requested) => {
+      assert.equal(sessionId, 'original');
+      assert.equal(requested, 'source');
+      return requested;
+    } });
+    const client = { id: 'source', ready: true, session: { id: 'original' } };
+    const bridge = {
+      health: () => ({ clients: [client] }),
+      readConversationHistory: async () => ({ status: 'available', source: 'conversation-record',
+        messages: ['owner', 'repeat'].map(id => ({ id, role: 'assistant', historyFiles: [link] })) }),
+      registerObservedArtifacts: list => list.forEach(artifact => registry.set(artifact.id, artifact)),
+      fetchArtifact: (id, opts) => operations.fetchArtifact(id, opts),
+    };
+    const checkpoints = new LoopCheckpoints({ bridge, files, turnManager: manager, metadataStore: manager, fileStore });
+    let opens = 0;
+    const controller = new PromptLoopController({ turnManager: manager, files, checkpoints, store, checkIntervalMs: 5,
+      rollover: { open: async () => { opens++; return { sourceClientId: 'new-tab', browserTabId: 31 }; } } });
+    await controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Continue', rules: {
+      checkpoint: { enabled: true, selector: 'glob', filename: '*.tar.xz', every: 1 },
+      rollover: { maxTurnsPerChat: 1, checkpoint: 'required' },
+    } });
+    manager.finish({ status: 'completed', output: { answer: 'Continue', artifacts: [],
+      response: { session: { id: 'original' }, sourceClientId: 'source', messageId: 'repeat' } } });
+    await until(() => manager.sends.length === 2 || controller.get('target').status !== 'running');
+    const current = controller.get('target');
+    assert.equal(current.status, 'running', current.reason);
+    assert.equal(opens, 1);
+    assert.deepEqual(delays, [2000, 5000, 10000]);
+    assert.deepEqual(reads, ['repeat', 'repeat', 'repeat', 'repeat', ...(transient ? [] : ['owner'])]);
+    assert.equal(current.checkpointFailures.length, transient ? 0 : 1);
+    assert.equal(current.checkpoints[0].turnId, transient ? 'target:history:repeat' : 'target:history:owner');
+    assert.deepEqual(current.checkpoints.map(entry => entry.reason), ['Interval', 'Rollover']);
+    assert.equal(current.checkpoints[0].id, current.checkpoints[1].id);
+    assert.deepEqual(manager.sends[1].input.attachments, [current.checkpoints[0].id]);
+    await controller.stop(manager.sends[1].input.threadId);
+  });
+}
+
+test('a missing rollover file blocks the tab but allows an explicit same-chat continuation and later verification', async () => {
   const manager = new Manager();
-  const files = new LoopFiles({ metadataStore: manager, turnManager: manager, fileStore,
-    existingChats: { historyView: async () => ({ items: [] }) } });
-  const link = { name: 'deliverable.tar.xz', url: 'sandbox:/mnt/data/deliverable.tar.xz' };
-  const registry = new Map();
-  const reads = [];
-  const operations = new BridgeOperations({ fileStore, artifacts: registry, sendCommand: async (method, { artifact }) => {
-    assert.equal(method, 'artifact.history.read');
-    const message = artifact.historySource.messageId;
-    reads.push(message);
-    if (message === 'repeat') throw Object.assign(new Error('Unavailable'), { code: 'HISTORY_FILE_NOT_FOUND' });
-    return { name: link.name, bytes: Buffer.from('original bytes'), mime: 'application/x-xz' };
-  }, historyArtifactClient: (sessionId, requested) => {
-    assert.equal(sessionId, 'original');
-    assert.equal(requested, 'source');
-    return requested;
-  } });
   const client = { id: 'source', ready: true, session: { id: 'original' } };
-  const bridge = {
-    health: () => ({ clients: [client] }),
-    readConversationHistory: async () => ({ status: 'available', source: 'conversation-record',
-      messages: ['owner', 'repeat'].map(id => ({ id, role: 'assistant', historyFiles: [link] })) }),
-    registerObservedArtifacts: list => list.forEach(artifact => registry.set(artifact.id, artifact)),
-    fetchArtifact: (id, opts) => operations.fetchArtifact(id, opts),
-  };
-  const checkpoints = new LoopCheckpoints({ bridge, files, turnManager: manager, metadataStore: manager, fileStore });
+  const file = { artifactId: 'history_latest', turnId: 'target:history:latest', name: 'checkpoint.tar.zst' };
   let opens = 0;
-  const controller = new PromptLoopController({ turnManager: manager, files, checkpoints, store, checkIntervalMs: 5,
-    rollover: { open: async () => { opens++; return { sourceClientId: 'new-tab', browserTabId: 31 }; } } });
-  await controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Continue', rules: {
-    checkpoint: { enabled: true, selector: 'glob', filename: '*.tar.xz', every: 1 },
-    rollover: { maxTurnsPerChat: 1, checkpoint: 'required' },
+  let available = false;
+  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5,
+    bridge: { health: () => ({ clients: [client] }) },
+    checkpoints: { select: async (_id, _policy, { previousFailures }) => {
+      if (!available) return { state: 'invalid', code: 'HISTORY_FILE_NOT_FOUND', message: 'Unavailable', file };
+      assert.deepEqual(previousFailures, []);
+      return { state: 'matched', file: { ...file, id: 'verified' } };
+    } },
+    rollover: { open: async () => { opens++; return { sourceClientId: 'new-tab', browserTabId: 31 }; } },
+  });
+  const { loop } = await controller.start({ threadId: 'target', sourceClientId: client.id, message: 'Continue', rules: {
+    checkpoint: { enabled: true }, rollover: { maxTurnsPerChat: 1, checkpoint: 'required' },
   } });
-  manager.finish({ status: 'completed', output: { answer: 'Continue', artifacts: [],
-    response: { session: { id: 'original' }, sourceClientId: 'source', messageId: 'repeat' } } });
-  await until(() => manager.sends.length === 2 || controller.get('target').status !== 'running');
-  const current = controller.get('target');
-  assert.equal(current.status, 'running', current.reason);
+  manager.finish({ status: 'completed', output: { answer: 'First step' } });
+  const blocked = await until(() => controller.get('target').status === 'blocked' && controller.get('target'));
+  assert.equal(opens, 0);
+  assert.equal(blocked.canContinueHere, true);
+  assert.equal(blocked.checkpointFailures.length, 1);
+  const address = { threadId: 'target', loopId: loop.id, finishedAt: blocked.finishedAt };
+  const draft = await controller.previewContinuation(address);
+  assert.equal(manager.sends.length, 1);
+  const result = await controller.continueSaved({ ...address, ...draft, sourceClientId: client.id, idempotencyKey: 'stay' });
+  assert.equal(result.loop.iteration, 2);
+  assert.equal(result.loop.id, loop.id);
+  available = true;
+  manager.finish({ status: 'completed', output: { answer: 'New step' } });
+  await until(() => manager.sends.length === 3);
   assert.equal(opens, 1);
-  assert.deepEqual(reads, ['repeat', 'owner']);
-  assert.equal(current.checkpointFailures.length, 1);
-  assert.deepEqual(current.checkpoints.map(entry => entry.reason), ['Interval', 'Rollover']);
-  assert.equal(current.checkpoints[0].id, current.checkpoints[1].id);
-  assert.deepEqual(manager.sends[1].input.attachments, [current.checkpoints[0].id]);
-  await controller.stop(manager.sends[1].input.threadId);
+  assert.deepEqual(manager.sends[2].input.attachments, ['verified']);
+  assert.equal(controller.get('target').checkpointFailures.length, 1);
+  await controller.stop(manager.sends[2].input.threadId);
 });

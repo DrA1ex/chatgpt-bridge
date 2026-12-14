@@ -58,7 +58,7 @@ export function loopTurnLabel(loop) {
 }
 
 export function loopSummary(loop) {
-  const state = outcomes[loop.status] || loop.status;
+  const state = loop.status === 'blocked' && loop.canContinueHere ? 'Rollover blocked' : outcomes[loop.status] || loop.status;
   const detail = loop.status === 'running' ? (loop.pauseRequested && loop.phase !== 'paused'
     ? 'Pausing after this turn' : phases[loop.phase] || state) : state;
   const pending = loop.status !== 'running' && loop.pendingRollover;
@@ -91,6 +91,9 @@ export function checkpointRecoveryHint(result) {
   }
   if (['ZIP_ENTRY_LIMIT_EXCEEDED', 'ZIP_UNCOMPRESSED_LIMIT_EXCEEDED'].includes(result.code)) {
     return 'For a handoff, you can turn off “Enforce ZIP limits for checkpoints” or supply a smaller archive.';
+  }
+  if (result.code === 'HISTORY_FILE_NOT_FOUND') {
+    return 'ChatGPT returned 404. Choose “Continue in new chat…” to retry the download before opening a chat.';
   }
   if (result.code === 'ZIP_VALIDATION_FAILED') return 'Supply a valid ZIP checkpoint to continue.';
   return '';

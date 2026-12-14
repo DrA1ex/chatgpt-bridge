@@ -55,6 +55,12 @@
       });
     }
 
+    function missingHistoryFile() {
+      return Object.assign(new Error('ChatGPT has no download for this file in the selected message.'), {
+        code: 'HISTORY_FILE_NOT_FOUND',
+      });
+    }
+
     async function handleArtifactFetch(payload) {
       const artifact = { ...(payload.artifact || {}) };
       if (globalThis.ChatGptArtifactImage.isImageArtifact(artifact)) artifact.kind = 'image';
@@ -80,9 +86,7 @@
             });
           }
           if (!uploaded && resolved.fileReferenced === true && resolved.reason === 'http_404') {
-            throw Object.assign(new Error('ChatGPT has no download for this file in the selected message.'), {
-              code: 'HISTORY_FILE_NOT_FOUND',
-            });
+            throw missingHistoryFile();
           }
           if (resolved.status !== 'available') {
             throw new Error(`ChatGPT could not provide this file (${resolved.reason || resolved.status})`);
@@ -843,6 +847,7 @@
           ? await globalThis.ChatGptConversationReconciliation.fetchChatGpt(url, options)
           : await fetch(url, options);
         diagnostic?.('artifact.retrieval.response', { artifactId: artifact.id, context: 'content', status: response.status });
+        if (sameOrigin && !uploaded && artifact.historySource && response.status === 404) throw missingHistoryFile();
         if (!response.ok || (uploaded && response.status !== 200)) throw new Error(`HTTP ${response.status}`);
         const responseName = filenameFromContentDisposition(response.headers.get('content-disposition') || '');
         if (requireResponseName && responseName !== artifact.name) {
@@ -863,7 +868,7 @@
         return { name, mime, bytes: validateArtifactBytes(bytes, { ...artifact, name, mime }, url) };
       } catch (fetchErr) {
         if (fetchErr.code === 'ARTIFACT_IMAGE_INVALID' || fetchErr.code === 'CHATGPT_RATE_LIMIT'
-          || fetchErr.code === 'ARTIFACT_TOO_LARGE') throw fetchErr;
+          || fetchErr.code === 'ARTIFACT_TOO_LARGE' || fetchErr.code === 'HISTORY_FILE_NOT_FOUND') throw fetchErr;
         if (sameOrigin || typeof EXTENSION_API.httpRequest !== 'function') throw new Error(`Could not fetch artifact: ${fetchErr.message || fetchErr}`);
         return await gmFetchArtifact(url, artifact, fetchErr);
       }

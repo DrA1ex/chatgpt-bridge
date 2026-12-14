@@ -3,13 +3,23 @@ import { isConcreteChatSessionId } from '../browserLaunch.js';
 
 const resumableStatuses = new Set(['failed', 'interrupted', 'stopped']);
 
+function missingRolloverFile(loop) {
+  const last = loop?.history?.at(-1);
+  return loop?.status === 'blocked' && loop.phase === 'verifying_checkpoint'
+    && loop.checkpointStatus?.code === 'HISTORY_FILE_NOT_FOUND' && !loop.pendingRollover && !loop.pendingTurnId
+    && loop.decision?.action === 'rollover' && last?.action === 'rollover' && last.turnStatus === 'completed'
+    && last.turnId === loop.turnId && last.iteration === loop.iteration
+    && last.threadId === loop.currentThreadId && last.sessionId === loop.sessionId;
+}
+
 function suspendedAt(loop) {
   return loop.phase === 'paused' && loop.pausedAt > 0 && loop.pausedAt <= loop.finishedAt
     ? loop.pausedAt : loop.finishedAt;
 }
 
 export function savedContinuation(loop) {
-  if (!resumableStatuses.has(loop?.status) || !loop.policy || !loop.params?.message || !loop.finishedAt) return null;
+  if ((!resumableStatuses.has(loop?.status) && !missingRolloverFile(loop))
+    || !loop.policy || !loop.params?.message || !loop.finishedAt) return null;
   const completed = loop.history?.findLast(step => step.turnStatus === 'completed');
   const iteration = Math.max(1, loop.iteration, (completed?.iteration || 0) + 1);
   if ((loop.maxIterations > 0 && iteration > loop.maxIterations)
@@ -24,10 +34,11 @@ export function requireSavedContinuation(loop, finishedAt) {
 }
 
 export function sameChatContinuation(loop) {
-  if (!['failed', 'interrupted'].includes(loop.status) || loop.pendingTurnId
+  if (loop.status === 'stopped' || loop.pendingTurnId
     || !isConcreteChatSessionId(loop.sessionId) || !loop.turnId) return null;
   const completed = savedContinuation(loop)?.completed;
   if (completed?.turnId !== loop.turnId) return null;
+  if (missingRolloverFile(loop)) return { canContinueHere: true };
   const pending = loop.pendingRollover;
   if (pending) {
     if (pending.target || pending.fromThreadId !== loop.currentThreadId || pending.fromSessionId !== loop.sessionId) return null;

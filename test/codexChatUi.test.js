@@ -910,6 +910,7 @@ test('the Loop banner distinguishes completed turns here from the global iterati
 });
 
 test('checkpoint feedback exposes absence, ambiguity, integrity and the selected filename', () => {
+  assert.match(checkpointSummary({ state: 'invalid', code: 'HISTORY_FILE_NOT_FOUND' }), /404.*retry the download/);
   assert.match(checkpointSummary({ state: 'none', message: 'No eligible file' }), /^No match\nNo eligible file$/);
   assert.match(checkpointSummary({ state: 'ambiguous', candidates: [{ name: 'one.zip' }, { name: 'two.zip' }] }), /Ambiguous · one.zip, two.zip/);
   assert.match(checkpointSummary({ state: 'matched', file: { name: 'snapshot.zip', size: 12, sha256: 'digest' } }), /snapshot.zip · 12 bytes · SHA-256 digest/);

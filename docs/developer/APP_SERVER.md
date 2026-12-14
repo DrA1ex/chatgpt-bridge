@@ -177,8 +177,8 @@ A successful terminal answer can complete the Loop by an exact marker. The gener
 
 `browser/rateLimits` returns the configured browser read and write windows, recent counts, the queue wait limit and active upstream retry times. `browser.rate_limit` notifications identify affected operations and include suggested operator actions. See [browser operation budgets](../LOOP_BROWSER_RATE_LIMITS.md).
 
-Bridge can report `canContinueHere` after a failed rollover or a restart between
-turns. For a restart, the saved paused or waiting phase must match the latest
+Bridge can report `canContinueHere` after a failed tab launch, a rollover blocked
+by a missing checkpoint download, or a restart between turns. For a restart, the saved paused or waiting phase must match the latest
 completed turn in the same conversation with no pending submission. A previous
 turn's decision alone cannot establish that the next prompt is safe to send.
 When a saved Loop reports `canContinueHere`, use

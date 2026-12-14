@@ -5,6 +5,7 @@ import { config } from '../../config.js';
 import { log } from '../../logger.js';
 import { makeRequestId } from '../../protocol.js';
 import { normalizeConversationId } from '../clientSelection.js';
+import { downloadArtifact } from '../artifacts/artifactDownload.js';
 import { assertArtifactOwner, registerObservedArtifact } from '../artifacts/artifactOwner.js';
 import { completedReasoningRecords, mergeProgressRecords } from '../requestState.js';
 import {
@@ -336,11 +337,8 @@ export class BridgeOperations {
         artifactId, name: artifact.name || '', mime: artifact.mime || '', sourceClientId, requestId: artifact.requestId || '',
       } });
     }
-    const command = artifact.historySource ? 'artifact.history.read'
-      : isImageArtifact(artifact) ? 'artifact.image.read' : 'artifact.fetch';
-    const response = await this.#sendCommand(command, {
-      artifact: { ...artifact, ...(isImageArtifact(artifact) ? { kind: 'image' } : {}), chunkSize: 256 * 1024 },
-    }, { ...options, sourceClientId, timeoutMs: options.timeoutMs || config.artifactChunkTimeoutMs });
+    const response = await downloadArtifact(this.#sendCommand, isImageArtifact(artifact) ? { ...artifact, kind: 'image' } : artifact,
+      { ...options, sourceClientId, timeoutMs: options.timeoutMs || config.artifactChunkTimeoutMs });
 
     const uploaded = Number.isInteger(artifact.historySource?.attachmentIndex);
     if (artifact.historySource && response.name !== artifact.name) throw new Error('ChatGPT returned a different file name');
