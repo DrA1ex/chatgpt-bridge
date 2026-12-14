@@ -1035,3 +1035,47 @@ test('continuing after a rollover failure prepares a reviewable draft only for t
   assert.deepEqual(selections, [{ threadId: 'original', continuation: { sessionId, loopId: 'loop', finishedAt: 123 } }]);
   assert.match(context.message, /^Continue the report[\s\S]*Keep the appendix$/);
 });
+
+test('Loop banner keeps the primary action beside wrapped text and moves it into More only when needed', async () => {
+  const { setupLoopBannerActions } = await import('../tools/codex-chat-ui/loop-continuation-ui.js');
+  let resize, split, menu, action;
+  class Button extends globalThis.EventTarget {
+    attrs = new Set();
+    classList = { add() {} };
+    append(...children) { this.firstElementChild = children[0]; this.lastElementChild = children.at(-1); }
+    setAttribute(name) { this.attrs.add(name); }
+    removeAttribute(name) { this.attrs.delete(name); }
+    hasAttribute(name) { return this.attrs.has(name); }
+    toggleAttribute(name, on) { if (on) this.setAttribute(name); else this.removeAttribute(name); }
+    click() { this.dispatchEvent(new globalThis.Event('click')); }
+  }
+  const notice = {
+    ownerDocument: {
+      createElement: () => new Button(),
+      defaultView: { ResizeObserver: class {
+        constructor(callback) { resize = width => { notice.clientWidth = width; callback([{ contentRect: { width } }]); }; }
+        observe(target) { assert.equal(target, notice); }
+      } },
+    },
+    querySelector: () => split,
+    clientWidth: 800,
+    get scrollWidth() { return this.clientWidth; },
+    get offsetHeight() { return this.clientWidth < 600 && !split.hasAttribute('data-compact') ? 80 : 60; },
+  };
+  const render = setupLoopBannerActions(notice, (_, entries) => { menu = entries; });
+  const entries = [['Continue in this chat', () => { action = 'here'; }], ['Continue in new chat…'], ['Details']];
+  render({ prepend(node) { split = node; } }, entries);
+  const primary = split.firstElementChild, toggle = split.lastElementChild;
+  assert.equal(primary.textContent, entries[0][0]);
+  primary.click();
+  assert.equal(action, 'here');
+  toggle.click();
+  assert.deepEqual(menu, entries.slice(1));
+  resize(390);
+  assert.equal(toggle.firstElementChild.textContent, 'More');
+  toggle.click();
+  assert.deepEqual(menu, entries);
+  resize(800);
+  toggle.click();
+  assert.deepEqual(menu, entries.slice(1));
+});

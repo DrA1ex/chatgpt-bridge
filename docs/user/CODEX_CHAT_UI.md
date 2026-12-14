@@ -119,7 +119,11 @@ Open **Details**, then choose **Edit run** in the **Run history** header to chan
 
 Choose **Pause Loop** to let the current turn finish and hold the next step, including a retry or rollover. Choose **Keep Loop running** to withdraw the request while the current turn is active, or **Resume Loop** once it has paused. The Loop time budget is suspended while fully paused. **Details → Stop Loop** ends the run and interrupts its active turn.
 
-Reloading the page or restarting the WebUI launcher leaves the run on Bridge. The page reconnects and restores the selected chat on reload. Restarting Bridge keeps a fully paused Loop on pause. Choose **Resume Loop** in the current chat to run its saved next step. A pause requested while a turn is still running takes effect only once that turn settles. If a restart interrupts the delay between turns, **Continue in this chat** prepares a draft for the next turn of the same run. Review it and press **Continue Loop** to send. Time spent paused stays outside the run time limit. If a browser action may still be pending, check the conversation and **Details** before sending another prompt.
+Reloading the page or restarting the WebUI launcher leaves the run on Bridge. The page reconnects and restores the selected chat on reload. Restarting Bridge keeps a fully paused Loop on pause. Choose **Resume Loop** in the current chat to run its saved next step. A pause requested while a turn is still running takes effect only once that turn settles.
+
+If Bridge restarts between turns or verifies the interrupted turn’s final reply in ChatGPT history, **Continue in this chat** prepares a draft for the next turn of the same run. Bridge counts a restored reply once and applies the Loop’s completion rules and limits before offering to continue. Review the draft and press **Continue Loop** to send. If a browser action may still be pending, check the conversation and **Details** before sending another prompt.
+
+The Loop banner shows the primary action by name when it fits. Use the arrow beside it for other actions. On a narrow panel, **More** opens the full list, with the primary action first.
 
 ### Recover a message
 

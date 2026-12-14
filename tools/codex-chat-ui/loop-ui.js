@@ -788,8 +788,11 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         actionsRow.append(stopBtn);
       } else if (loop.policy && current?.status !== 'running') {
         const lastChat = loop.chats?.at(-1);
-        if (loop.canContinueHere && loop.currentThreadId === getContext().threadId && index === 0) {
-          actionsRow.append(button('Continue in this chat', () => resumeHere(loop)));
+        const continueHere = loop.canContinueHere && loop.currentThreadId === getContext().threadId && index === 0;
+        if (continueHere) {
+          const btn = button('Continue in this chat', () => resumeHere(loop));
+          btn.classList.add('loop-btn-accent');
+          actionsRow.append(btn);
         } else if (loop.canRecover && recoverLoop && index === 0) {
           actionsRow.append(button('Resume in this chat', () => { dialog.close(); void recoverLoop(loop); }));
         } else if (loop.status === 'failed' && loop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED' && retryLoop) {
@@ -809,7 +812,7 @@ export function setupLoopUi({ rpc, getContext, setPrompt, addAttachment, replace
         }
         if (createNewChat) {
           const btn = button('Resume in new chat', () => resumeInNewChat(loop));
-          btn.classList.add('loop-btn-accent');
+          if (!continueHere) btn.classList.add('loop-btn-accent');
           actionsRow.append(btn);
         }
         actionsRow.append(button('Reuse settings', () => {

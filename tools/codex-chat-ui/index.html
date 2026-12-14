@@ -675,11 +675,15 @@
     .status-banner-text { color:var(--text); opacity:.88; overflow-wrap:anywhere; }
     .status-banner-actions { display:flex; align-items:center; gap:6px; flex:none; }
     .status-banner button { font-size:11.5px; padding:3px 9px; min-height:26px; border-radius:7px; }
-    .loop-status-split { display:inline-flex; }
-    .loop-status-split > button:first-child { border-start-end-radius:0; border-end-end-radius:0; }
-    .loop-status-split > button:last-child { border-start-start-radius:0; border-end-start-radius:0; border-inline-start:0; }
-    .status-banner .loop-status-menu-toggle { display:grid; place-items:center; width:26px; padding:0; }
-    .loop-status-menu-toggle::before {
+    #loopStatus .loop-pill { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+    .loop-status-split { display:inline-flex; white-space:nowrap; }
+    .loop-status-split:not([data-compact]) > button:first-child { border-start-end-radius:0; border-end-end-radius:0; }
+    .loop-status-split:not([data-compact]) > button:last-child {
+      display:grid; place-items:center; width:26px; padding:0; border-start-start-radius:0; border-end-start-radius:0; border-inline-start:0;
+    }
+    .loop-status-split[data-compact] > button:first-child,
+    .loop-status-split:not([data-compact]) .loop-status-menu-toggle span { display:none; }
+    .loop-status-split:not([data-compact]) .loop-status-menu-toggle::before {
       content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0;
       transform:translateY(-1px) rotate(45deg);
     }
@@ -2537,6 +2541,7 @@ import { renderMarkdown, renderPlainTextWithImages } from './markdown.js';
 import { csvPreview, previewType, readPreview } from './file-preview.js';
 import { checkpointRecoveryHint, loopOwnsThread, loopSummary, loopTurnLabel, setupLoopUi } from './loop-ui.js';
 import { loopPauseAction } from './loop-policy.js';
+import { setupLoopBannerActions } from './loop-continuation-ui.js';
 import { setupNumberMode } from './number-mode.js';
 import katex from './vendor/katex.mjs';
 
@@ -2600,6 +2605,7 @@ import katex from './vendor/katex.mjs';
   let dismissedLoopKey = '';
   const loopStatusActions = $('loopStatusActions');
   let loopStatusTrigger = null;
+  const renderLoopActions = setupLoopBannerActions($('loopStatus'), showLoopStatusActions);
   loopStatusActions.addEventListener('beforetoggle', event => {
     if (event.newState === 'closed') loopStatusTrigger?.setAttribute('aria-expanded', 'false');
   });
@@ -2693,29 +2699,12 @@ import katex from './vendor/katex.mjs';
         menu.push(['Continue in new chat…', () => loopUi.resumeInNewChat(displayedLoop)]);
       }
       menu.push(['Details', () => loopUi.open(displayedLoop, 'history')]);
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'ghost loop-status-menu-toggle';
-      toggle.setAttribute('aria-label', 'Loop actions');
-      toggle.setAttribute('aria-expanded', 'false');
-      toggle.setAttribute('aria-controls', 'loopStatusActions');
-      toggle.addEventListener('click', () => showLoopStatusActions(toggle, menu));
       const needsTab = displayedLoop.status === 'failed' && displayedLoop.decision?.errorCode === 'CLIENT_SELECTION_REQUIRED';
       if (canRecover || needsTab || continueHere) {
-        const split = document.createElement('div');
-        split.className = 'loop-status-split';
-        const resume = document.createElement('button');
-        resume.type = 'button';
-        resume.className = 'ghost loop-btn-accent';
-        resume.textContent = continueHere ? 'Continue in this chat' : needsTab ? 'Continue Loop'
+        const label = continueHere ? 'Continue in this chat' : needsTab ? 'Continue Loop'
           : displayedLoop.recovery?.message ? 'Check again' : 'Resume in this chat';
-        const resumeAction = continueHere ? loopUi.resumeHere : needsTab ? retryLoopInPlace : recoverLoopInPlace;
-        resume.addEventListener('click', () => void resumeAction(displayedLoop));
-        toggle.classList.add('loop-btn-accent');
-        split.append(resume, toggle);
-        actions.append(split);
-      } else {
-        actions.append(toggle);
+        const resume = continueHere ? loopUi.resumeHere : needsTab ? retryLoopInPlace : recoverLoopInPlace;
+        menu.unshift([label, () => resume(displayedLoop)]);
       }
       if (currentLoop.status !== 'running') {
         const dismiss = document.createElement('button');
@@ -2727,6 +2716,7 @@ import katex from './vendor/katex.mjs';
         actions.append(dismiss);
       }
       notice.append(actions);
+      renderLoopActions(actions, menu);
     }
     loopUi.updateRun(loop);
     if (currentTurn) renderTurn();

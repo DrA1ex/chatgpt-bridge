@@ -75,3 +75,56 @@ export function setupLoopContinuation({ $, rpc, getContext, arm, activeArmed, se
 
   return { render, reset, prepare, isSelected: () => !start.checked };
 }
+
+// Measure the actual labels, including the turn counters and dismiss button.
+// The available width changes with the sidebar as well as the viewport.
+export function setupLoopBannerActions(notice, showMenu) {
+  const doc = notice.ownerDocument;
+  function fit() {
+    const split = notice.querySelector('.loop-status-split');
+    if (!split || !notice.clientWidth) return;
+    const focused = split.firstElementChild === doc.activeElement;
+    // Keep the label if it fits beside the existing lines of text.
+    split.setAttribute('data-compact', '');
+    const height = notice.offsetHeight;
+    split.removeAttribute('data-compact');
+    const compact = notice.offsetHeight > height || notice.scrollWidth > notice.clientWidth;
+    split.toggleAttribute('data-compact', compact);
+    if (focused) (compact ? split.lastElementChild : split.firstElementChild).focus({ preventScroll: true });
+  }
+  let width = 0;
+  new doc.defaultView.ResizeObserver(([entry]) => {
+    if (width === entry.contentRect.width) return;
+    width = entry.contentRect.width;
+    fit();
+  }).observe(notice);
+
+  return (actions, entries) => {
+    const [label, run] = entries[0];
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'ghost';
+    button.textContent = label;
+    button.addEventListener('click', () => void run());
+    if (entries.length === 1) {
+      actions.prepend(button);
+      return;
+    }
+    const split = doc.createElement('div');
+    split.className = 'loop-status-split';
+    button.classList.add('loop-btn-accent');
+    const more = doc.createElement('button');
+    more.type = 'button';
+    more.className = 'ghost loop-status-menu-toggle loop-btn-accent';
+    more.setAttribute('aria-label', 'More Loop actions');
+    more.setAttribute('aria-expanded', 'false');
+    more.setAttribute('aria-controls', 'loopStatusActions');
+    const text = doc.createElement('span');
+    text.textContent = 'More';
+    more.append(text);
+    more.addEventListener('click', () => showMenu(more, split.hasAttribute('data-compact') ? entries : entries.slice(1)));
+    split.append(button, more);
+    actions.prepend(split);
+    fit();
+  };
+}
