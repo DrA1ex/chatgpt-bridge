@@ -1,6 +1,38 @@
 import { submittedUserTurn } from './conversationHistoryView.js';
 import { registerHistoryFiles } from './existingChatConnector.js';
-import { loopPrompt } from './promptLoopRules.js';
+import { CONVERSATION_LIMIT, loopPrompt } from './promptLoopRules.js';
+import { AsyncMutex } from '../mutex.js';
+
+function hasSavedPause(loop) {
+  // A requested pause during submission or generation is not yet a pause.
+  if (loop.phase !== 'paused' || !loop.pauseRequested || !(loop.pausedAt > 0) || !(loop.nextIterationAt > 0)
+    || loop.pendingTurnId || !loop.turnId || !loop.currentThreadId) return false;
+  const last = loop.history?.at(-1);
+  const chat = loop.chats?.at(-1);
+  if (last?.turnId !== loop.turnId || last.iteration !== loop.iteration || last.action !== loop.decision?.action
+    || last.threadId !== loop.currentThreadId || last.sessionId !== loop.sessionId
+    || chat?.threadId !== loop.currentThreadId || chat.sessionId !== loop.sessionId) return false;
+  if (last.action === 'retry') {
+    return last.turnStatus === 'failed' && loop.attempt
+      && (!loop.pendingRollover || (loop.attempt.rollover && loop.pendingRollover.target));
+  }
+  if (loop.pendingRollover) return false;
+  if (last.action === 'rollover') return last.turnStatus === 'completed' || last.errorCode === CONVERSATION_LIMIT;
+  return last.turnStatus === 'completed' && ['continue', 'checkpoint'].includes(last.action);
+}
+
+export function restoreRunningLoop(loop) {
+  if (hasSavedPause(loop)) {
+    loop.abort = new AbortController();
+    loop.transitions = new AsyncMutex();
+    return;
+  }
+  loop.status = 'interrupted';
+  loop.pauseRequested = false;
+  loop.reason = 'Bridge restarted. A pending browser action may require inspection.';
+  loop.nextIterationAt = 0;
+  loop.finishedAt = Date.now();
+}
 
 const CONVERSATION_FAILURES = new Set(['CANONICAL_CONVERSATION_CHANGED', 'LOOP_SOURCE_CHANGED']);
 const messageId = key => String(key || '').replace(/^(user|assistant):/, '');

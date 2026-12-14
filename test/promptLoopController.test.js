@@ -130,12 +130,12 @@ test('pause waits for the current turn, retains it, and resumes the same Loop', 
   await controller.stop('thread');
 });
 
-test('a restart between turns offers a reviewed continuation in the same chat, including previously interrupted runs', async () => {
+test('a committed pause survives repeated restarts and Resume sends the next turn once', async () => {
   const manager = new Manager();
   let saved;
   const store = { loadRuns: async () => saved ? [structuredClone(saved)] : [], saveRun: async run => { saved = run; } };
   const bridge = { health: () => ({ clients: [{ id: 'tab', ready: true, session: { id: 'original' } }] }) };
-  const start = () => new PromptLoopController({ turnManager: manager, bridge, store });
+  const start = () => new PromptLoopController({ turnManager: manager, bridge, store, continuationDelayMs: 5 });
   const first = start();
   const { loop } = await first.start({ threadId: 'thread', message: 'Keep working', sourceClientId: 'tab', rules: { maxMinutes: 1 } });
   await first.setPaused({ threadId: 'thread', loopId: loop.id }, true);
@@ -146,27 +146,46 @@ test('a restart between turns offers a reviewed continuation in the same chat, i
   saved.deadlineAt = saved.pausedAt + 30_000;
   const restarted = start();
   await restarted.ready;
-  assert.equal(saved.status, 'interrupted');
-  assert.equal(restarted.get('thread').canContinueHere, true);
+  assert.equal(saved.status, 'running');
+  assert.equal(restarted.activity().get('thread').status, 'paused');
   const restored = start();
   await restored.ready;
   const status = restored.get('thread');
-  assert.equal(status.canContinueHere, true);
-  assert.match(status.reason, /last response was saved/i);
-  const address = { threadId: 'thread', loopId: loop.id, finishedAt: status.finishedAt };
-  const draft = await restored.previewContinuation(address);
+  assert.equal(status.phase, 'paused');
+  assert.equal(status.pauseRequested, true);
+  assert.equal(status.canContinueHere, undefined);
+  manager.emit('notification', { method: 'turn/completed', params: { turnId: status.turnId } });
+  await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(manager.sent.length, 1);
-  assert.equal(draft.sessionId, 'original');
+  const address = { threadId: 'thread', loopId: loop.id };
   const before = Date.now();
-  const resumed = await restored.continueSaved({ ...address, ...draft, sourceClientId: 'tab', idempotencyKey: 'reviewed' });
-  assert.equal(resumed.loop.id, loop.id);
-  assert.equal(resumed.loop.iteration, 2);
-  assert.equal(resumed.loop.chats.length, 1);
-  assert.equal(resumed.loop.completedTurns, 1);
-  assert.ok(resumed.loop.deadlineAt >= before + 30_000);
+  await Promise.all([restored.setPaused(address, false), restored.setPaused(address, false)]);
+  await until(() => manager.sent.length === 2);
+  const resumed = restored.get('thread');
+  assert.equal(resumed.id, loop.id);
+  assert.equal(resumed.iteration, 2);
+  assert.equal(resumed.chats.length, 1);
+  assert.equal(resumed.completedTurns, 1);
+  assert.ok(resumed.deadlineAt >= before + 30_000);
   assert.equal(manager.sent.length, 2);
   assert.deepEqual(manager.sent[1].options.loopBinding, { sourceClientId: 'tab', sessionId: 'original' });
   await restored.stop('thread');
+});
+
+test('requesting pause during a live turn does not restore a resumable pause on restart', async () => {
+  const manager = new Manager();
+  let saved;
+  const store = { loadRuns: async () => saved ? [structuredClone(saved)] : [], saveRun: async run => { saved = run; } };
+  const first = new PromptLoopController({ turnManager: manager, store });
+  const { loop } = await first.start({ threadId: 'thread', message: 'Task' });
+  const address = { threadId: 'thread', loopId: loop.id };
+  await first.setPaused(address, true);
+  const restored = new PromptLoopController({ turnManager: manager, store });
+  await restored.ready;
+  assert.equal(restored.get('thread').status, 'interrupted');
+  await assert.rejects(restored.setPaused(address, false), /no longer running/);
+  assert.equal(manager.sent.length, 1);
+  await first.stop('thread');
 });
 
 test('an interrupted Loop needs an exact completed step and no pending write for the same-chat shortcut', async () => {

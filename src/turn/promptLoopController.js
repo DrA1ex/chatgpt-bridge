@@ -5,7 +5,7 @@ import { CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLo
 import { isConcreteChatSessionId } from '../browserLaunch.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
-import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage } from './promptLoopRecovery.js';
+import { inspectLoopRecovery, isLoopConversationFailure, lastCompletedLoopStep, loopAttemptMessage, restoreRunningLoop } from './promptLoopRecovery.js';
 import {
   sameChatContinuation, continuationClient, continuationDestination, continuationDraft,
   listSavedContinuations, requireSavedContinuation, resumeSavedLoop, turnsSinceChatLimitReset,
@@ -68,15 +68,9 @@ export class PromptLoopController {
     for (const loop of await this.store.loadRuns()) {
       const hadTransportFields = loop.params && ['token', 'apiToken', 'api_token'].some(key => Object.hasOwn(loop.params, key));
       if (hadTransportFields) loop.params = turnOptions(loop.params, loop.params.message, !this.files);
-      const interrupted = loop.status === 'running';
-      if (interrupted) {
-        loop.status = 'interrupted';
-        loop.pauseRequested = false;
-        loop.reason = 'Bridge restarted. A pending browser action may require inspection.';
-        loop.nextIterationAt = 0;
-        loop.finishedAt = Date.now();
-      }
-      if (interrupted || hadTransportFields) await this.store.saveRun(loop);
+      const running = loop.status === 'running';
+      if (running) restoreRunningLoop(loop);
+      if ((running && loop.status === 'interrupted') || hadTransportFields) await this.store.saveRun(runRecord(loop));
       this.#loops.set(loop.id, loop);
     }
   }

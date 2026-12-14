@@ -358,21 +358,26 @@ async function until(predicate) {
 const limit = { status: 'failed', error: { code: 'CHATGPT_CONVERSATION_LIMIT', message: 'Maximum length',
   extra: { conversationLimit: { sessionId: 'original', sourceClientId: 'source' } } } };
 
-test('a pause before rollover keeps the completed result and delays opening the next chat until resume', async () => {
+test('a pause before rollover survives a restart and delays opening the next chat until resume', async t => {
+  const { root } = await makeStore(t);
   const manager = new Manager();
   let opened = 0;
-  const controller = new PromptLoopController({ turnManager: manager, checkIntervalMs: 5,
+  let published;
+  const start = () => new PromptLoopController({ turnManager: manager, store: new PromptLoopStore(root), checkIntervalMs: 5,
+    notify: loop => { published = loop; },
     rollover: { open: async () => { opened++; return { sourceClientId: 'replacement', browserTabId: 31 }; } } });
-  const { loop } = await controller.start({ threadId: 'target', sourceClientId: 'source', message: 'Original prompt',
+  const first = start();
+  const { loop } = await first.start({ threadId: 'target', sourceClientId: 'source', message: 'Original prompt',
     rules: { rollover: { maxTurnsPerChat: 1 } } });
   const address = { threadId: 'target', loopId: loop.id };
-  await controller.setPaused(address, true);
+  await first.setPaused(address, true);
   manager.finish({ status: 'completed', output: { answer: 'First step' } });
-  const paused = await until(() => {
-    const active = controller.get('target');
-    return active.phase === 'paused' && active;
-  });
+  const paused = await until(() => published?.phase === 'paused' && published);
   assert.equal(paused.completedTurns, 1);
+  const controller = start();
+  await controller.ready;
+  assert.equal(controller.get('target').phase, 'paused');
+  assert.equal(controller.get('target').decision.action, 'rollover');
   assert.equal(opened, 0);
   await controller.setPaused(address, false);
   await until(() => manager.sends.length === 2);
