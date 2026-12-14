@@ -1257,6 +1257,7 @@
     }
     .markdown-body { overflow-wrap:anywhere; white-space:normal; }
     .inline-media { display:block; max-width:100%; height:auto; margin:6px 0; border-radius:6px; background:#fff; }
+    .markdown-body img.inline-media[src^="data:image/svg+xml"] { min-width:0; width:100%; }
     .markdown-body > :first-child { margin-top:0; }
     .markdown-body > :last-child { margin-bottom:0; }
     .markdown-body p, .markdown-body ul, .markdown-body ol, .markdown-body blockquote { margin:0 0 .85em; }
@@ -5667,6 +5668,7 @@ import katex from './vendor/katex.mjs';
     const historySource = $('browserClientSelect').value;
     const attachments = item.attachments || [];
     const text = itemText(item);
+    const inlineSvg = item.type === 'agent_message' ? item.content?.inlineSvg : undefined;
     const sources = item.type === 'agent_message' && Array.isArray(item.content?.sources) ? item.content.sources : [];
     const showArtifact = artifacts.length || item.type === 'artifact';
     const delivery = !showArtifact && text && item.type === 'user_message'
@@ -5690,9 +5692,10 @@ import katex from './vendor/katex.mjs';
       rawPreview,
     });
 
-    if (box._renderSignature === signature && box._renderedText === text) return;
+    if (box._renderSignature === signature && box._renderedText === text && box._renderedSvg === inlineSvg) return;
     box._renderSignature = signature;
     box._renderedText = text;
+    box._renderedSvg = inlineSvg;
     beforeChange();
     box._content.replaceChildren();
 
@@ -5828,6 +5831,7 @@ import katex from './vendor/katex.mjs';
       content.className = item.type === 'agent_message' ? 'markdown-body' : 'item-text';
       if (item.type === 'agent_message') {
         content.innerHTML = renderMarkdown(text, {
+          inlineSvg,
           resolveLink: artifactDownloadLinks(relatedArtifacts, file => artifactUrl(file.id, false, file.fromHistory ? historySource : '')),
           artifactOrigin: location.origin,
           renderMath: katex.renderToString,

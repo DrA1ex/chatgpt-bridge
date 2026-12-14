@@ -72,3 +72,50 @@ test('queued identical local prompt does not borrow an older canonical answer', 
   assert.equal(items.length, 2);
   assert.equal(items[1].delivery.state, 'pending');
 });
+
+const answerId = '23456789-1234-1234-1234-123456789abc';
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" style="color:rgb(13, 13, 13)" viewBox="0 0 320 198"><path d="M27 22 V154"/></svg>';
+const imageUrl = xml => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+const media = { type: 'media', tag: 'img', markdown: `![media](${imageUrl(svg)})` };
+const historyText = '<box border><svg viewBox="0 0 320 198" width="100%">{#each rows as row}<path d={row}/>{/each}</svg><caption>Chart</caption></box>';
+
+function mergedDiagram({ blocks = [media], localId = answerId, historyId = answerId, localStatus = 'completed',
+  historyStatus = 'completed', canonical = historyText } = {}) {
+  const localAnswer = { ...user, id: 'answer', type: 'agent_message', status: localStatus,
+    content: { sourceMessageId: localId, sourceUserMessageId: remoteId, blocks, text: media.markdown } };
+  const historyAnswer = { ...remote, id: 'history-answer', type: 'agent_message', status: historyStatus,
+    content: { sourceMessageId: historyId, text: canonical } };
+  const merged = mergeConversationItems([remote, historyAnswer], [user, localAnswer]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[1].content.text, canonical);
+  assert.ok(!Object.hasOwn(merged[0].content, 'inlineSvg'));
+  assert.ok(!Object.hasOwn(localAnswer.content, 'inlineSvg'));
+  assert.ok(!Object.hasOwn(historyAnswer.content, 'inlineSvg'));
+  return merged[1].content;
+}
+
+test('canonical answer preserves the exact completed diagram as image data alongside history text', () => {
+  const content = mergedDiagram({ localId: 'assistant:' + answerId, blocks: [{ type: 'paragraph' }, media] });
+  assert.equal(content.inlineSvg, imageUrl(svg));
+  assert.equal(content.historyCanonical, true);
+});
+
+test('a shared user prompt or an unfinished reply cannot donate an SVG to another answer', () => {
+  for (const change of [{ localId: '' }, { localId: 'legacy', historyId: 'legacy' }, { localId: remoteId }, { localId: 'user:' + answerId },
+    { historyId: '' }, { localStatus: 'in_progress' }, { historyStatus: 'in_progress' }]) {
+    assert.ok(!Object.hasOwn(mergedDiagram(change), 'inlineSvg'), JSON.stringify(change));
+  }
+});
+
+test('diagram overlay rejects ambiguous, malformed, oversized and mismatched images', () => {
+  const withUrl = url => ({ blocks: [{ ...media, markdown: `![caption](${url})` }] });
+  for (const change of [{ blocks: [media, media] }, { blocks: [{ ...media, tag: 'figure' }] },
+    { blocks: [{ ...media, type: 'paragraph' }] }, { canonical: 'No diagram' }, { canonical: historyText + historyText },
+    { canonical: historyText.replace('320 198', '320 197') }, { canonical: historyText.replace('viewBox', 'width') },
+    { canonical: historyText.replace('viewBox', 'title=\' viewBox="0 0 320 198"\' width') },
+    withUrl('data:text/html,' + encodeURIComponent(svg)), withUrl('data:image/svg+xml;charset=utf-8,%FF'),
+    withUrl(imageUrl(svg.slice(0, -6))), withUrl(imageUrl(svg + svg)), withUrl(imageUrl('<html>' + svg + '</html>')),
+    withUrl(imageUrl(svg.replace('</svg>', 'x'.repeat(2_000_000) + '</svg>')))]) {
+    assert.ok(!Object.hasOwn(mergedDiagram(change), 'inlineSvg'));
+  }
+});

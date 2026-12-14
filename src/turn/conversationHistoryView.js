@@ -58,14 +58,50 @@ export async function annotateLocalDelivery(items, turns, readEvents) {
   });
 }
 
+function singleSvgViewBox(markup) {
+  const tags = markup.match(/<\/?svg\b/g);
+  if (tags?.length !== 2 || tags[0] !== '<svg' || tags[1] !== '</svg') return '';
+  const opening = markup.match(/<svg\s[^<>]*>/)?.[0];
+  if (!opening || !markup.includes('</svg>')) return '';
+  const boxes = [...opening.matchAll(/\s([\w:-]+)\s*=\s*(["'])(.*?)\2/gs)].filter(match => match[1] === 'viewBox');
+  if (boxes.length !== 1) return '';
+  const coords = boxes[0][3].trim().split(/\s+/);
+  if (coords.length !== 4 || !coords.every(value => /^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value)))
+    || Number(coords[2]) <= 0 || Number(coords[3]) <= 0) return '';
+  return coords.join(' ');
+}
+
+// History can contain the diagram template while the page already rendered
+// its image. A matching prompt alone cannot associate these two versions.
+function originalDiagram(local, remote) {
+  if (role(local) !== 'assistant' || role(remote) !== 'assistant'
+    || local.status !== 'completed' || remote.status !== 'completed'
+    || !native(sourceId(local)) || sourceId(local) !== sourceId(remote)
+    || [local, remote].some(item => String(item.content.sourceMessageId).startsWith('user:'))
+    || !Array.isArray(local.content.blocks) || typeof remote.content.text !== 'string') return '';
+  const images = local.content.blocks.filter(block => block?.type === 'media');
+  if (images.length !== 1 || images[0].tag !== 'img' || typeof images[0].markdown !== 'string') return '';
+  const image = images[0].markdown.match(/^!\[[^\]\r\n]*\]\((data:image\/svg\+xml;charset=utf-8,([\w~!*'().%-]+))\)$/);
+  if (!image || image[1].length > 2_000_000) return '';
+  const box = singleSvgViewBox(remote.content.text.replace(/\\([<>])/g, '$1'));
+  if (!box) return '';
+  let svg;
+  try { svg = decodeURIComponent(image[2]); } catch { return ''; }
+  if (!svg.startsWith('<svg') || !svg.endsWith('</svg>') || singleSvgViewBox(svg) !== box) return '';
+  return image[1];
+}
+
 function withCanonical(local, remote) {
+  const inlineSvg = originalDiagram(local, remote);
+  const content = { ...local.content, text: remote.content.text, sourceMessageId: remote.content.sourceMessageId, historyCanonical: true,
+    ...(remote.content.historyFiles ? { historyFiles: remote.content.historyFiles } : {}),
+    ...(remote.content.historyAttachments ? { historyAttachments: remote.content.historyAttachments } : {}),
+  };
+  if (inlineSvg) content.inlineSvg = inlineSvg;
+  else delete content.inlineSvg;
   return {
-    ...local, status: remote.status,
+    ...local, status: remote.status, content,
     ...(role(local) === 'user' ? { delivery: { state: 'confirmed' } } : {}),
-    content: { ...local.content, text: remote.content.text, sourceMessageId: remote.content.sourceMessageId, historyCanonical: true,
-      ...(remote.content.historyFiles ? { historyFiles: remote.content.historyFiles } : {}),
-      ...(remote.content.historyAttachments ? { historyAttachments: remote.content.historyAttachments } : {}),
-    },
   };
 }
 
