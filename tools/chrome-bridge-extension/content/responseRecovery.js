@@ -36,11 +36,16 @@
       return await globalThis.ChatGptConversationReconciliation.read(expected, snapshot?.answer, { signal: payload.signal });
     }
 
+    function hasSnapshotContent(snapshot) {
+      return Boolean(snapshot && (snapshot.answer || snapshot.thinking || snapshot.progress || snapshot.artifacts.length));
+    }
+
     async function readStoppedLoopReply(payload, request, status, snapshot) {
       const sessionId = payload.recoverLoopReply;
       const key = payload.submittedUserTurnKey;
       if (!sessionId || !key || status?.submittedUserTurnKey !== key
         || snapshot?.hasError || snapshot?.needsConfirmation || snapshot?.needsContinue
+        || (snapshot?.hasFinalMessage && !snapshot.messageId)
         || (snapshot?.userTurnKey && snapshot.userTurnKey !== key)
         || getCurrentSession().id !== sessionId) return;
       const reply = await globalThis.ChatGptConversationReconciliation.readHistory(sessionId, {
@@ -51,8 +56,11 @@
         || request.leaseId !== status.leaseId || request.ownerServerInstanceId !== status.ownerServerInstanceId
         || isGenerating() || (snapshot?.messageId && snapshot.messageId !== reply.assistantMessageId)) return;
       const current = readAssistantSnapshot(request);
+      // An empty final body can still carry its native message ID. Check
+      // content the same way before and after the read, and verify both IDs.
       if (current.stopVisible || current.streamingVisible || current.hasActiveTool || current.hasError
-        || current.needsConfirmation || current.needsContinue || REQUEST_SNAPSHOT_POLICY.snapshotHasResponse(current)
+        || current.needsConfirmation || current.needsContinue || hasSnapshotContent(current)
+        || (current.hasFinalMessage && !current.messageId)
         || (current.userTurnKey && current.userTurnKey !== key)
         || (current.messageId && current.messageId !== reply.assistantMessageId)) return;
       return reply;
@@ -99,6 +107,10 @@
             commandId,
             requestId: activeRequest.requestId,
             turnKey: snapshot.turnKey || activeRequest.assistantTurnKey || '',
+            domPhase: snapshot.phase || '',
+            hasFinalMessage: Boolean(snapshot.hasFinalMessage),
+            hasMessageId: Boolean(snapshot.messageId),
+            hasObservedTurnKey: Boolean(snapshot.turnKey),
             generating,
             answerLength: (snapshot.answer || '').length,
             artifacts: snapshot.artifacts.length,
@@ -118,8 +130,7 @@
           throw new Error('No active request in this tab and no assistantTurnKey was provided for a source-bound snapshot.');
         }
   
-        const hasContent = Boolean(snapshot && (snapshot.answer || snapshot.thinking || snapshot.progress || snapshot.artifacts.length));
-        if (!snapshot || !hasContent) {
+        if (!hasSnapshotContent(snapshot)) {
           const loopReply = active && !generating && payload.recoverLoopReply
             ? await readStoppedLoopReply(payload, activeRequest, status, snapshot) : undefined;
           send({

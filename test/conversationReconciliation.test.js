@@ -962,21 +962,25 @@ test('empty stopped Loop snapshots recover only the exact completed branch tip a
   let generating = false;
   let resume = false;
   let fetches = 0;
+  const empty = { turnKey: 'user::assistant', answer: '', artifacts: [] };
+  let observed = empty;
+  let afterRead;
   const sandbox = vm.createContext({ location: new URL(url), document: { title: 'Chat' }, URL, AbortController,
     setTimeout, clearTimeout, fetch: async () => {
       fetches++;
       if (resume) generating = true;
+      if (afterRead) observed = afterRead;
       return Response.json(data);
     } });
-  for (const file of ['conversationReconciliation', 'responseRecovery']) {
+  for (const file of ['requestSnapshotPolicy', 'conversationReconciliation', 'responseRecovery']) {
     vm.runInContext(await fs.readFile(`tools/chrome-bridge-extension/content/${file}.js`, 'utf8'), sandbox);
   }
   const request = { requestId: 'loop', submittedUserTurnKey: 'user', responseEpoch: 0, phase: 'waiting_for_assistant_turn' };
   const api = sandbox.ChatGptResponseRecovery.createResponseRecovery({
     getActiveRequest: () => request, publicRequestStatus: value => ({ ...value }), refreshRequestTurnAnchors() {},
-    readAssistantSnapshot: () => ({ turnKey: 'user::assistant', answer: '', artifacts: [] }),
+    readAssistantSnapshot: () => observed,
     readRecentAssistantSnapshots: () => [], isGenerating: () => generating, getCurrentSession: () => ({ id: 'conversation' }),
-    REQUEST_SNAPSHOT_POLICY: { snapshotHasResponse: () => false, resolveRequestSnapshot: (_, snapshot) => ({ snapshot, source: 'empty' }) },
+    REQUEST_SNAPSHOT_POLICY: sandbox.ChatGptRequestSnapshotPolicy,
     diagnostic() {}, send: payload => sent.push(payload),
   });
   async function snapshot(patch = {}) {
@@ -996,6 +1000,19 @@ test('empty stopped Loop snapshots recover only the exact completed branch tip a
   assert.equal(reply.message.text, 'Answer');
   assert.equal(reply.userMessageId, 'user');
   assert.equal(reply.assistantMessageId, 'assistant');
+  const body = { ...empty, hasFinalMessage: true, messageId: 'assistant' };
+  observed = { ...body, messageId: '' };
+  assert.equal(await snapshot(), undefined);
+  assert.equal(fetches, 1);
+  observed = { ...body, messageId: 'different' };
+  assert.equal(await snapshot(), undefined);
+  for (const change of [{ messageId: '' }, { messageId: 'different' }, { answer: 'Now visible' }]) {
+    observed = body;
+    afterRead = { ...body, ...change };
+    assert.equal(await snapshot(), undefined);
+  }
+  observed = empty;
+  afterRead = undefined;
   for (const next of [
     { author: { role: 'user' }, id: 'other' },
     { author: { role: 'assistant' }, id: 'next', status: 'in_progress' },
