@@ -939,3 +939,60 @@ test('invalid replacement cannot displace a valid port and a missing content hel
   assert.equal(port.messages.at(-1).status, 'extension disconnected');
   assert.equal(timeouts.filter(timer => timer.delay === 1500 && !timer.cleared).length, 1);
 });
+
+test('Loop display bridges released leases only on the current tab and expires without a renewal', async t => {
+  const { context, FakeWebSocket } = await loadBackground({ fetchImpl: async () => ({ ok: true }) });
+  const port = makePort(501);
+  context.chrome.runtime.onConnect.emit(port);
+  port.onMessage.emit({ type: 'bridge.connect', token: 'test-token', page: { contentEpoch: 'document' } });
+  await flushBackgroundQueue();
+  const socket = FakeWebSocket.instances[0];
+  socket.readyState = FakeWebSocket.OPEN;
+  socket.emit('open');
+  await flushBackgroundQueue();
+
+  const state = vm.runInContext('backgroundState', context);
+  const loop = { id: 'one', phase: 'turn', turnId: 'turn-1', iteration: 1, maxIterations: 3 };
+  const last = () => port.messages.findLast(message => message.type === 'extension.tab_activity')?.activity;
+  async function push(sequence, snapshot, tabId = 501) {
+    socket.emit('message', { data: JSON.stringify({
+      protocolVersion: 5, messageId: 'loop-' + sequence, messageType: 'tab.loop_activity',
+      source: { clientId: 'bridge-server', tabId, sequence, backgroundEpoch: 'server' },
+      body: { loop: snapshot, validForMs: 30_000 },
+    }) });
+    await flushBackgroundQueue();
+  }
+  async function commit(type, requestId) {
+    const result = await state.transition(501, {
+      type, requestId, leaseId: 'lease-' + requestId, ownerServerInstanceId: 'server', responseEpoch: 0, contentEpoch: 'document',
+    });
+    assert.ok(result.accepted, result.reason);
+  }
+  await push(1, loop, 502);
+  assert.equal(last(), undefined);
+  await commit('lease.claim', 'turn-1');
+  await push(2, loop);
+  assert.equal(last().key, 'loop:one');
+  await commit('lease.releasing', 'turn-1');
+  await commit('lease.release', 'turn-1');
+  assert.equal(last().key, 'loop:one');
+  assert.equal((await state.read(501)).lease, null);
+  await push(3, { ...loop, phase: 'waiting' });
+  assert.equal(last().loop.phase, 'waiting');
+  await push(4, { ...loop, iteration: 2, turnId: 'turn-2' });
+  await commit('lease.claim', 'turn-2');
+  assert.equal(last().key, 'loop:one');
+  assert.equal(last().loop.iteration, 2);
+  await push(5, null);
+  assert.equal(last().key, 'lease:lease-turn-2');
+  await commit('lease.releasing', 'turn-2');
+  await commit('lease.release', 'turn-2');
+  assert.equal(last(), null);
+
+  await push(6, loop);
+  const future = Date.now() + 31_000;
+  t.mock.method(Date, 'now', () => future);
+  port.onMessage.emit({ type: 'bridge.tab.activity', requestId: 'expired' });
+  await flushBackgroundQueue();
+  assert.equal(port.messages.find(message => message.requestId === 'expired')?.result.activity, null);
+});

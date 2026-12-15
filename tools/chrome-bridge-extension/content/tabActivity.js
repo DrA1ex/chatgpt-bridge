@@ -7,6 +7,19 @@
     executing: 'Running the request',
     releasing: 'Finishing the request',
     updating: 'Updating the chat',
+    loop: 'Loop active',
+  });
+  const LOOP_PHASES = Object.freeze({
+    submitting: 'Preparing message',
+    turn: 'Checking reply',
+    waiting: 'Between steps',
+    verifying_checkpoint: 'Checking files',
+    opening_tab: 'Opening chat',
+    recovering: 'Recovering reply',
+  });
+  const LABELS = Object.freeze({
+    claimed: 'Preparing', reconciling: 'Recovering', executing: 'Running',
+    releasing: 'Finishing', updating: 'Updating chat', loop: 'Active',
   });
   const INPUT_EVENTS = [
     'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu',
@@ -18,7 +31,7 @@
     :host {
       all: initial; position: fixed; inset: 0; z-index: 2147483647;
       width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
-      display: block; overflow: visible; background: rgb(12 18 26 / 34%); color-scheme: light dark;
+      display: block; overflow: visible; background: linear-gradient(135deg, rgb(9 27 33 / 17%), rgb(8 19 25 / 25%)); color-scheme: light dark;
       pointer-events: auto; overscroll-behavior: contain; touch-action: none;
       font: 12px/1.4 system-ui, sans-serif; color: #172321;
       --surface: #fff; --edge: #15292a1f; --muted: #566461; --accent: #087c68;
@@ -26,26 +39,30 @@
     }
     :host(.manual), :host(.notice) { background: transparent; pointer-events: none; }
     :host(.notice) { inset: auto 16px 16px auto; width: min(320px, calc(100% - 32px)); }
-    section {
+    section, .details {
       box-sizing: border-box; background: var(--surface); border: 1px solid var(--edge);
       border-radius: 15px; box-shadow: 0 8px 26px rgb(4 17 20 / 14%), 0 2px 6px rgb(4 17 20 / 9%);
     }
     .activity {
-      position: absolute; inset: auto 16px 16px auto; display: flex; align-items: center;
-      pointer-events: auto; cursor: default; user-select: none;
+      position: absolute; right: 52px; bottom: 10px; width: 146px; height: 46px;
+      display: flex; align-items: center; pointer-events: auto; cursor: default; user-select: none;
+      font-variant-numeric: tabular-nums;
     }
-    .activity:is(:hover, :focus-within) .details {
-      width: min(320px, calc(100vw - 90px)); padding: 11px 0 11px 14px;
-      animation: reveal 150ms ease-out;
-    }
+    .preview { min-width: 0; padding-right: 8px; }
+    .preview span { display: block; color: var(--muted); font-size: 11px; }
     .details {
-      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px;
-      min-width: 0;
+      position: absolute; bottom: calc(100% + 8px); right: -1px; width: min(264px, calc(100vw - 64px));
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 6px; padding: 12px;
+      opacity: 0; pointer-events: none; transform: translateY(4px);
+      transition: opacity 140ms ease, transform 140ms ease;
     }
-    .activity:not(:is(:hover, :focus-within)) .details {
-      position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+    .details::after { content: ''; position: absolute; inset: 100% 0 auto; height: 10px; }
+    .activity:is(:hover, :focus-within) .details {
+      opacity: 1; pointer-events: auto; transform: translateY(0);
     }
-    strong, p { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    strong, p, .preview span {
+      display: block; grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
     strong { font-size: 13px; font-weight: 600; }
     p { margin: 0; color: var(--muted); }
     button {
@@ -53,15 +70,16 @@
       border-radius: 10px; background: var(--action); color: var(--action-text);
       transition: background-color 120ms;
     }
-    .details button { grid-column: 2; grid-row: 1 / span 2; padding: 8px 11px; }
-    @media (max-width: 380px) {
-      .details { grid-template-columns: minmax(0, 1fr); }
-      .details button { grid-column: 1; grid-row: 3; margin-top: 6px; justify-self: start; }
+    .details button { padding: 8px 4px; margin-top: 7px; }
+    .details button[aria-pressed="true"] { background: transparent; box-shadow: inset 0 0 0 1px var(--edge); }
+    @media (max-width: 310px) {
+      .activity { right: 8px; }
+      .details { width: calc(100vw - 16px); }
     }
     button:hover { background: var(--action-hover); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .spinner {
-      box-sizing: border-box; width: 18px; height: 18px; margin: 12px;
+      box-sizing: border-box; width: 16px; height: 16px; margin: 0 10px; flex: none;
       border: 2.5px solid var(--action-hover); border-top-color: var(--accent);
       border-right-color: var(--accent); border-radius: 50%; animation: spin 900ms linear infinite;
     }
@@ -78,13 +96,16 @@
       border: 2px solid currentColor; border-bottom: 0; border-radius: 7px 7px 0 0;
       transform: rotate(30deg); transform-origin: bottom right;
     }
-    :host(.manual) .details, :host(.manual) .spinner { display: none; }
+    :host(.manual) .activity { width: 44px; height: 44px; }
+    :host(.manual) .activity > :not(.relock) { display: none; }
+    .activity.waiting .spinner {
+      animation: none; border-color: var(--accent); border-style: dotted;
+    }
     :host(.notice) section { padding: 12px 14px; font-weight: 600; }
     @keyframes spin { to { transform: rotate(1turn); } }
-    @keyframes reveal { from { opacity: 0; transform: translateX(4px); } }
     @media (prefers-reduced-motion: reduce) {
-      .spinner, .activity:is(:hover, :focus-within) .details { animation: none; }
-      button { transition: none; }
+      .spinner { animation: none; }
+      button, .details { transition: none; }
     }
     @media (prefers-color-scheme: dark) {
       :host {
@@ -94,10 +115,25 @@
     }
   `;
 
-  function createTabActivity({ readActivity, checkIntervalMs = 4_000 } = {}) {
+  function transcriptScroller(turn) {
+    for (let node = turn?.parentElement; node; node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight && node.clientHeight > 0
+        && (node === document.scrollingElement || /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY))) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  function createTabActivity({
+    readActivity, checkIntervalMs = 4_000, subscribeTabObservation, getLastTurn, findComposerRoot,
+  } = {}) {
     let connected = false;
     let activity = null;
     let manualKey = '';
+    let following = true;
+    let frame = null;
+    let unsubscribe = null;
     let revision = 0;
     let check = null;
     let timer = null;
@@ -136,6 +172,10 @@
 
     function removeOverlay(message) {
       if (!overlay) return;
+      unsubscribe?.();
+      unsubscribe = null;
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
       inputListeners.abort();
       inputListeners = null;
       overlay.host.remove();
@@ -153,10 +193,68 @@
       }
     }
 
+    function getScroller() {
+      // Wheel events can arrive much faster than the shared observer. Reuse
+      // the transcript until ChatGPT replaces or hides its scrolling surface.
+      const current = overlay.scroller;
+      if (current?.isConnected && current.clientHeight > 0) return current;
+      overlay.scroller = transcriptScroller(getLastTurn?.());
+      return overlay.scroller;
+    }
+
+    function positionCard() {
+      const { card, details, control } = overlay;
+      const composer = findComposerRoot?.()?.getBoundingClientRect();
+      const bounds = card.getBoundingClientRect();
+      const available = composer ? bounds.right - composer.right - 8 : Infinity;
+      const minSpace = control.hidden ? 222 : bounds.width;
+      const height = globalThis.innerHeight;
+      const lift = available < minSpace && composer.bottom > height - 180
+        ? Math.min(height - composer.top + 8, height - 180) : 0;
+      card.style.bottom = Math.max(10, lift) + 'px';
+      details.style.maxWidth = available >= minSpace && available < 264 ? available + 'px' : '';
+    }
+
+    function scheduleLayout() {
+      if (frame !== null || !overlay || document.hidden || !getLastTurn) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        positionCard();
+        if (!overlay.control.hidden || !following || activity.phase === 'updating' || document.querySelector('dialog:modal')) return;
+        const scroller = getScroller();
+        if (scroller && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1) {
+          scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+        }
+      });
+    }
+
+    function updateFollowLabel() {
+      overlay.follow.textContent = following ? 'Pause scroll' : 'Follow latest';
+      overlay.follow.setAttribute('aria-pressed', String(following));
+      overlay.status.textContent = following ? overlay.label : 'Scroll paused';
+    }
+
+    function scrollTranscript(event) {
+      if (event.ctrlKey || !event.deltaY || document.querySelector('dialog:modal')) return;
+      const scroller = getScroller();
+      if (!scroller) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+      scroller.scrollTop += event.deltaY * unit;
+      if (following && event.deltaY < 0) {
+        following = false;
+        updateFollowLabel();
+      }
+    }
+
     function interceptInput(event) {
       if (!event.isTrusted || manualKey === activity.key) return;
-      if (event.type === 'keydown' && event.key === 'Tab') {
-        overlay.button.focus({ preventScroll: true });
+      if (event.type === 'wheel') {
+        scrollTranscript(event);
+      } else if (event.type === 'keydown' && event.key === 'Tab') {
+        const path = event.composedPath();
+        const next = path.includes(overlay.button) || (event.shiftKey && !path.includes(overlay.follow))
+          ? overlay.follow : overlay.button;
+        next.focus({ preventScroll: true });
       } else if (event.composedPath().includes(overlay.card) && !OVERLAY_BLOCKED_EVENTS.has(event.type)
         && (!event.type.startsWith('key') || ['Enter', ' '].includes(event.key))) {
         return;
@@ -181,7 +279,22 @@
         button.type = 'button';
         button.textContent = 'Manual input';
         button.setAttribute('aria-label', 'Allow manual input');
-        details.append(heading, detail, button);
+        const follow = document.createElement('button');
+        follow.type = 'button';
+        follow.setAttribute('aria-label', 'Auto-scroll to latest message');
+        follow.addEventListener('click', (event) => {
+          following = !following;
+          updateFollowLabel();
+          if (following) scheduleLayout();
+          if (event.detail) follow.blur();
+        });
+        details.append(heading, detail, button, follow);
+
+        const preview = document.createElement('div');
+        preview.className = 'preview';
+        const summary = document.createElement('strong');
+        const status = document.createElement('span');
+        preview.append(summary, status);
 
         const spinner = document.createElement('span');
         spinner.className = 'spinner';
@@ -207,8 +320,8 @@
           render();
           if (!event.detail) button.focus({ preventScroll: true });
         });
-        card.append(details, spinner, control);
-        overlay = { host, card, button, control, detail };
+        card.append(details, spinner, control, preview);
+        overlay = { host, card, button, control, details, detail, follow, summary, status };
         inputListeners = new AbortController();
         const options = { capture: true, signal: inputListeners.signal };
         for (const type of INPUT_EVENTS) {
@@ -216,21 +329,33 @@
           host.addEventListener(type, (event) => event.stopPropagation(), { signal: inputListeners.signal });
         }
         const syncModalPlacement = (event) => {
-          if (event.target?.tagName === 'DIALOG') placeOverlay();
+          if (event.target?.tagName !== 'DIALOG') return;
+          placeOverlay();
+          scheduleLayout();
         };
         globalThis.addEventListener('toggle', syncModalPlacement, options);
         globalThis.addEventListener('close', syncModalPlacement, options);
+        globalThis.addEventListener('resize', scheduleLayout, options);
+        unsubscribe = subscribeTabObservation?.(scheduleLayout);
       }
       const manual = manualKey === activity.key;
       overlay.host.classList.toggle('manual', manual);
       overlay.control.hidden = !manual;
+      const { phase, loop } = activity;
+      const step = loop?.iteration ? ' ' + loop.iteration + (loop.maxIterations ? ' / ' + loop.maxIterations : '') : '';
+      const label = phase === 'loop' ? LOOP_PHASES[loop?.phase] || LABELS.loop : LABELS[phase];
+      overlay.label = label;
+      overlay.card.classList.toggle('waiting', phase === 'loop' && loop?.phase === 'waiting');
+      overlay.summary.textContent = loop ? 'Loop' + step : 'Bridge';
+      updateFollowLabel();
       const title = document.title.trim().slice(0, 100);
-      const detail = title ? `${PHASES[activity.phase]} · ${title}` : PHASES[activity.phase];
+      const detail = loop ? title || PHASES.loop : [PHASES[phase], title].filter(Boolean).join(' · ');
       if (overlay.detail.textContent !== detail) {
         overlay.detail.textContent = detail;
         overlay.detail.title = detail;
       }
       placeOverlay();
+      scheduleLayout();
     }
 
     function scheduleCheck() {
@@ -244,7 +369,10 @@
       if (next?.phase === 'quarantined' && activity?.key) {
         showNotice('Tab protection is off because Bridge could not confirm cleanup.');
       }
-      if (next?.key && next.key !== activity?.key) manualKey = '';
+      if (next?.key && next.key !== activity?.key) {
+        manualKey = '';
+        following = true;
+      }
       activity = next?.key && Object.hasOwn(PHASES, next.phase) ? next : null;
       if (activity) render();
       else removeOverlay();

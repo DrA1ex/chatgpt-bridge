@@ -419,6 +419,10 @@ export class BrowserBridge {
     return await this.#submission.sendToChatGPT(message, callbacks, options);
   }
 
+  updateLoopActivity(loopId, activity) {
+    this.#hub.updateLoopActivity?.(loopId, activity);
+  }
+
   async sendRequest(request, callbacks = {}, options = {}) {
     return await this.#submission.sendRequest(request, callbacks, options);
   }

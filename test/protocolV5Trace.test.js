@@ -304,3 +304,14 @@ test('effect-backed command registry settles only from the physical effect outco
   assert.equal(result.targetResponseEpoch, 1);
   assert.equal(registry.has(commandId), false);
 });
+
+test('Loop activity is a bounded server display message with no request or effect authority', () => {
+  const type = ExtensionMessageType.TAB_LOOP_ACTIVITY;
+  const body = { loop: { id: 'one', turnId: 'turn', phase: 'waiting', iteration: 2, maxIterations: 0 }, validForMs: 30_000 };
+  const display = envelope(type, body, { request: false });
+  assert.equal(validateExtensionEnvelope(display, { direction: 'server_to_extension' }).valid, true);
+  assert.equal(validateExtensionEnvelope(display, { direction: 'extension_to_server' }).valid, false);
+  assert.throws(() => envelope(type, body), /cannot own a request/);
+  assert.throws(() => envelope(type, { ...body, validForMs: 0 }, { request: false }), /lifetime/);
+  assert.throws(() => envelope(type, { ...body, loop: {} }, { request: false }), /Missing Loop/);
+});

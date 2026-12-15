@@ -13,6 +13,7 @@ class FixtureElement extends globalThis.EventTarget {
     this.parentElement = null;
     this.attributes = new Map();
     this.className = '';
+    this.style = {};
     this.classList = {
       toggle: (name, enabled) => {
         const names = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -41,24 +42,29 @@ class FixtureElement extends globalThis.EventTarget {
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   attachShadow() { return this.fixtureShadow = new FixtureElement('shadow'); }
   focus() { this.focused = true; }
+  getBoundingClientRect() { return { left: 200, width: 146, right: 346 }; }
 }
 
-function harness(t) {
+function harness(t, deps = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const document = Object.assign(new globalThis.EventTarget(), {
     title: 'Planning chat',
     documentElement: new FixtureElement('html'),
     createElement: (tag) => new FixtureElement(tag),
     querySelectorAll: () => [],
+    querySelector: () => null,
   });
   const browser = new globalThis.EventTarget();
   const reads = [];
   const sandbox = vm.createContext({
-    document, AbortController, setTimeout, clearTimeout,
+    document, AbortController, setTimeout, clearTimeout, innerHeight: 640,
+    getComputedStyle: node => node.style,
+    requestAnimationFrame: fn => setTimeout(fn, 16), cancelAnimationFrame: clearTimeout,
     addEventListener: browser.addEventListener.bind(browser),
   });
   vm.runInContext(source, sandbox);
   const activity = sandbox.ChatGptTabActivity.createTabActivity({
+    ...deps,
     readActivity() {
       const read = Promise.withResolvers();
       reads.push(read);
@@ -161,4 +167,68 @@ test('tab shield expires on a failed check and ignores snapshots made obsolete b
   activity.observe({ phase: 'quarantined' });
   assert.equal(shield(), undefined);
   assert.equal(notices().length, 1);
+});
+
+test('Loop keeps a stable preview and follows only the transcript until the user scrolls up or unlocks', t => {
+  const page = Object.assign(new FixtureElement('body'), { clientHeight: 640, scrollHeight: 1600, scrollTop: 0 });
+  const chat = Object.assign(new FixtureElement('main'), { clientHeight: 320, scrollHeight: 800, scrollTop: 0 });
+  page.style.overflowY = chat.style.overflowY = 'auto';
+  const turn = new FixtureElement('article');
+  page.append(chat);
+  chat.append(turn);
+  let onMessage;
+  const { activity, shield, card, input } = harness(t, {
+    subscribeTabObservation(fn) { onMessage = fn; return () => { onMessage = null; }; },
+    findComposerRoot: () => ({ getBoundingClientRect: () => ({ right: 330, top: 530, bottom: 610 }) }),
+    getLastTurn: () => turn,
+  });
+  const step = { key: 'loop:one', phase: 'executing', loop: { iteration: 2, maxIterations: 10, phase: 'turn' } };
+  activity.setConnected(true);
+  activity.observe(step);
+  const host = shield();
+  const [details, , lock, preview] = card().children;
+  const [, , manual, follow] = details.children;
+  assert.equal(preview.children[0].textContent, 'Loop 2 / 10');
+  t.mock.timers.tick(16);
+  assert.equal(card().style.bottom, '118px');
+  assert.equal(chat.scrollTop, 480);
+  assert.equal(page.scrollTop, 0);
+  chat.scrollHeight = 900;
+  onMessage();
+  t.mock.timers.tick(16);
+  assert.equal(chat.scrollTop, 580);
+
+  assert.equal(input('wheel', { trusted: true, deltaY: -120 }), false);
+  assert.equal(chat.scrollTop, 460);
+  activity.observe({ ...step, phase: 'loop', loop: { ...step.loop, phase: 'waiting' } });
+  assert.equal(shield(), host);
+  assert.equal(input('click', { trusted: true }), false);
+  assert.equal(preview.children[1].textContent, 'Scroll paused');
+  chat.scrollHeight = 1000;
+  onMessage();
+  t.mock.timers.tick(16);
+  assert.equal(chat.scrollTop, 460);
+  input('keydown', { trusted: true, key: 'Tab', composedPath: () => [manual, details, card()] });
+  assert.equal(follow.focused, true);
+  follow.dispatchEvent(new globalThis.Event('click'));
+  t.mock.timers.tick(16);
+  assert.equal(chat.scrollTop, 680);
+  assert.equal(preview.children[1].textContent, 'Between steps');
+  manual.dispatchEvent(new globalThis.Event('click'));
+  activity.observe({ ...step, loop: { ...step.loop, iteration: 3 } });
+  chat.scrollHeight = 1100;
+  onMessage();
+  t.mock.timers.tick(16);
+  assert.equal(chat.scrollTop, 680);
+  assert.equal(input('click', { trusted: true }), true);
+  lock.dispatchEvent(new globalThis.Event('click'));
+  t.mock.timers.tick(16);
+  assert.equal(chat.scrollTop, 780);
+  chat.scrollHeight = 1200;
+  onMessage();
+  activity.observe(null);
+  t.mock.timers.tick(16);
+  assert.equal(chat.scrollTop, 780);
+  assert.equal(onMessage, null);
+  assert.equal(shield(), undefined);
 });

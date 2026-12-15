@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BrowserBridge } from '../src/browserBridge.js';
+import { BrowserExtensionHub } from '../src/browserExtensionHub.js';
+import { connectExtensionClient } from './helpers/extensionClient.js';
 import { EventEmitter } from 'node:events';
 import { PromptLoopController, hasCompletionMarker } from '../src/turn/promptLoopController.js';
 import { extendImportedPrefix } from '../src/turn/existingChatConnector.js';
@@ -553,4 +556,33 @@ test('only an exact recovered Loop step can grant continuation and completion an
     assert.equal(controller.get('thread').status, outcome);
     assert.equal(controller.get('thread').canContinueHere, undefined);
   }
+});
+
+test('Loop notifies the resolved tab across waits, pause, resume and stop without sharing prompt data', async t => {
+  const hub = new BrowserExtensionHub();
+  const bridge = new BrowserBridge(hub);
+  const client = await connectExtensionClient(hub, { clientId: 'auto-selected', capabilities: { loopActivity: true } });
+  t.after(async () => { await bridge.close(); await client.close(); });
+  const updates = [];
+  client.ws.on('message', data => {
+    const envelope = JSON.parse(String(data));
+    if (envelope.messageType === 'tab.loop_activity') updates.push(envelope);
+  });
+  const manager = new Manager();
+  const controller = new PromptLoopController({ turnManager: manager, bridge, continuationDelayMs: 60_000 });
+  const { loop, turn } = await controller.start({ threadId: 'thread', message: 'Private task', maxIterations: 8 });
+  const binding = { threadId: 'thread', loopId: loop.id };
+  manager.emit('notification', { method: 'client.target.resolved', params: { clientId: 'auto-selected', turnId: turn.id } });
+  await until(() => updates.length > 0);
+  assert.deepEqual(updates[0].body.loop, { id: loop.id, turnId: turn.id, phase: 'turn', iteration: 1, maxIterations: 8 });
+  assert.equal(updates[0].request, null);
+  manager.finish('completed', 'More work');
+  await until(() => updates.at(-1)?.body.loop?.phase === 'waiting');
+  await controller.setPaused(binding, true);
+  await until(() => updates.at(-1)?.body.loop === null);
+  await controller.setPaused(binding, false);
+  await until(() => updates.at(-1)?.body.loop?.phase === 'waiting');
+  await controller.stop('thread');
+  await until(() => updates.at(-1)?.body.loop === null);
+  assert.ok(!JSON.stringify(updates).includes('Private task'));
 });

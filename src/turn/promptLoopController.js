@@ -3,6 +3,7 @@ import { AsyncMutex } from '../mutex.js';
 import { log } from '../logger.js';
 import { checkpointInstruction, CONVERSATION_LIMIT, editLoopSettings, evaluateLoopAdmission, evaluateLoopTurn, loopDeadline, makeLoopSignals, normalizeLoopRules, renderRolloverOpener } from './promptLoopRules.js';
 import { isConcreteChatSessionId } from '../browserLaunch.js';
+import { createLoopTabActivity } from './loopTabActivity.js';
 import { PromptLoopStore } from './promptLoopStore.js';
 import { planLoopRollover, prepareLoopRollover } from './loopRollover.js';
 import { publicLoop, runRecord } from './promptLoopStatus.js';
@@ -36,6 +37,7 @@ export class PromptLoopController {
     this.checkpoints = checkpoints;
     this.rollover = rollover;
     this.notify = notify;
+    this.publishTabActivity = createLoopTabActivity(bridge, turnManager, this.#loops);
     this.checkIntervalMs = checkIntervalMs;
     this.continuationDelayMs = continuationDelayMs;
     this.ready = this.#restore();
@@ -310,7 +312,7 @@ export class PromptLoopController {
   }
 
   #notify(loop) {
-    try { this.notify(publicLoop(loop)); }
+    try { this.publishTabActivity(loop); this.notify(publicLoop(loop)); }
     catch (error) { log('Loop status notification failed', { loopId: loop.id, message: error.message }); }
   }
 

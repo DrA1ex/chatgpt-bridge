@@ -32,6 +32,7 @@ export class BrowserExtensionHub extends EventEmitter {
   #canonicalMessageHandler = null;
   #incomingQueues = new Map();
   #commandSender;
+  #loopActivities = new Map();
 
   constructor(eventBus = null, options = {}) {
     super();
@@ -95,6 +96,7 @@ export class BrowserExtensionHub extends EventEmitter {
     this.#wss?.close();
     this.#wss = null;
     this.#incomingQueues.clear();
+    this.#loopActivities.clear();
   }
 
   get clients() {
@@ -345,7 +347,38 @@ export class BrowserExtensionHub extends EventEmitter {
     });
   }
 
-  #handleClientMessage(client, payload, envelope) { return this.#messageRouter.handle(client, payload, envelope); }
+  #handleClientMessage(client, payload, envelope) {
+    const result = this.#messageRouter.handle(client, payload, envelope);
+    if (envelope.messageType === ExtensionMessageType.TRANSPORT_HELLO) this.#sendLoopActivity(client);
+    return result;
+  }
+
+  updateLoopActivity(loopId, activity) {
+    const previous = this.#loopActivities.get(loopId);
+    if (activity) this.#loopActivities.set(loopId, { ...activity, loopId });
+    else this.#loopActivities.delete(loopId);
+    if (previous && previous.clientId !== activity?.clientId) this.#sendLoopActivity(this.#clients.get(previous.clientId));
+    if (activity) this.#sendLoopActivity(this.#clients.get(activity.clientId));
+  }
+
+  #sendLoopActivity(client) {
+    if (!client?.ready || !isClientCompatible(client) || !client.capabilities?.loopActivity) return;
+    const active = [...this.#loopActivities.values()].find(entry => entry.clientId === client.id);
+    if (!active && !client.sentLoopActivity) return;
+    const loop = active ? {
+      id: active.loopId, turnId: active.turnId, iteration: active.iteration,
+      maxIterations: active.maxIterations, phase: active.phase,
+    } : null;
+    try {
+      this.#sendWs(client.ws, createExtensionEnvelope(ExtensionMessageType.TAB_LOOP_ACTIVITY, {
+        loop, validForMs: Math.max(30_000, config.heartbeatIntervalMs * 3),
+      }, { source: this.#serverSource(client) }));
+      client.sentLoopActivity = Boolean(loop);
+    } catch (error) {
+      this.#recordDebugEvent(client.id, { type: 'loop.activity.failed', message: error.message });
+    }
+  }
+
   #heartbeat() {
     const now = Date.now();
     for (const client of Array.from(this.#clients.values())) {
@@ -353,6 +386,7 @@ export class BrowserExtensionHub extends EventEmitter {
         this.#removeClient(client, 'client.stale_closed');
         continue;
       }
+      this.#sendLoopActivity(client);
       try {
         this.#sendWs(client.ws, createExtensionEnvelope(ExtensionMessageType.TRANSPORT_PING, {
           type: 'ping',

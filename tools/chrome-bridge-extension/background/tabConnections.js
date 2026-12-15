@@ -103,6 +103,7 @@ export function createTabConnections({
     let ws;
     try {
       state.connectionEpoch = createRuntimeEpoch('connection');
+      state.loopActivity = null;
       state.protocolReady = false;
       ws = new WebSocket(wsUrl(state.serverUrl, state.token));
       state.ws = ws;

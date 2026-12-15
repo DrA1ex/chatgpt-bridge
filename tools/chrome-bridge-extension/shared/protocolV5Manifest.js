@@ -14,6 +14,7 @@ export const ProtocolMessageType = Object.freeze({
   COMMAND_REJECTED: 'command.rejected',
   COMMAND_RESULT: 'command.result',
   TAB_OBSERVATION: 'tab.observation',
+  TAB_LOOP_ACTIVITY: 'tab.loop_activity',
   EFFECT_STARTED: 'effect.started',
   EFFECT_SUCCEEDED: 'effect.succeeded',
   EFFECT_FAILED: 'effect.failed',
@@ -36,6 +37,7 @@ export const ProtocolMessageDefinition = Object.freeze({
   [ProtocolMessageType.COMMAND_PROGRESS]: definition('extension_to_server', 'command', false, false, 'command'),
   [ProtocolMessageType.COMMAND_REJECTED]: definition('extension_to_server', 'command', true, true, 'command'),
   [ProtocolMessageType.COMMAND_RESULT]: definition('extension_to_server', 'command', true, true, 'command'),
+  [ProtocolMessageType.TAB_LOOP_ACTIVITY]: definition('server_to_extension', 'observation', false, false, 'none'),
   [ProtocolMessageType.TAB_OBSERVATION]: definition('extension_to_server', 'observation', false, false, 'none'),
   [ProtocolMessageType.EFFECT_STARTED]: definition('extension_to_server', 'effect', false, false, 'effect'),
   [ProtocolMessageType.EFFECT_SUCCEEDED]: definition('extension_to_server', 'effect', true, true, 'effect'),
@@ -101,6 +103,19 @@ function validateMessageBody(envelope, errors) {
     requireText(body, 'message', type, errors);
   }
   if (type === ProtocolMessageType.COMMAND_RESULT) requireText(body, 'resultType', type, errors);
+  if (type === ProtocolMessageType.TAB_LOOP_ACTIVITY) {
+    if (envelope.request || envelope.commandId || envelope.effectId) errors.push('Loop activity cannot own a request or command');
+    if (!Number.isSafeInteger(body.validForMs) || body.validForMs < 1) errors.push('Invalid Loop activity lifetime');
+    if (body.loop !== null) {
+      const loop = protocolObject(body.loop);
+      for (const key of ['id', 'turnId', 'phase']) {
+        if (typeof loop?.[key] !== 'string' || !loop[key]) errors.push('Missing Loop ' + key);
+      }
+      for (const key of ['iteration', 'maxIterations']) {
+        if (!Number.isSafeInteger(loop?.[key]) || loop[key] < 0) errors.push('Invalid Loop ' + key);
+      }
+    }
+  }
   if (type === ProtocolMessageType.TAB_OBSERVATION) {
     const observation = protocolObject(body.observation);
     if (!observation) errors.push(`${type} body.observation is required`);

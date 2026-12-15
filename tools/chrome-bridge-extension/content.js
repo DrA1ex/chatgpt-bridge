@@ -6,7 +6,7 @@
   if (!EXTENSION_API || !RUNTIME_CONFIG) throw new Error('ChatGPT extension runtime modules were not loaded before content.js');
   const { DEFAULT_CONFIG, readBrowserLaunchMetadataFromUrl, safeLaunchBridgeServerUrl } = RUNTIME_CONFIG;
   const INSTANCE_KEY = '__chatgptBrowserBridgeCompanionInstance';
-  const CONTENT_SCRIPT_VERSION = '4.9.55';
+  const CONTENT_SCRIPT_VERSION = '4.10.0';
   const EXTENSION_PROTOCOL_VERSION = 5;
   const EXTENSION_BUNDLE_ID = String(globalThis.ChatGptBridgeBuildIdentity?.bundleId || '');
   const CONTENT_EPOCH = `content-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -92,8 +92,8 @@
     EXTENSION_VERSION,
     authCheckUrl: (...args) => authCheckUrl(...args),
     connect: (...args) => connect(...args),
-    disconnectTransport: (...args) => disconnectTransport(...args),
-    extensionHttpJson: (...args) => extensionHttpJson(...args),
+    disconnectTransport: (...args) => transportRuntime?.disconnectTransport(...args),
+    extensionHttpJson: (...args) => transportRuntime.extensionHttpJson(...args),
     getActiveRequest,
     getClientId,
     getCurrentSession: (...args) => getCurrentSession(...args),
@@ -102,8 +102,6 @@
   });
   function send(payload) { return transportRuntime?.send(payload) ?? false; }
   function connect(...args) { return transportRuntime?.connect(...args); }
-  function disconnectTransport(...args) { return transportRuntime?.disconnectTransport(...args); }
-  function extensionHttpJson(...args) { return transportRuntime.extensionHttpJson(...args); }
   function extensionRequest(...args) { return transportRuntime.extensionRequest(...args); }
   function armPageArtifactCapture(...args) { return transportRuntime.armPageArtifactCapture(...args); }
   function enqueueArtifactAction(...args) { return transportRuntime.enqueueArtifactAction(...args); }
@@ -191,6 +189,7 @@
         dom: true,
         network: CONFIG.networkStreamEnabled,
         promptInput: true,
+        loopActivity: true,
         passivePromptSubmission: true,
         cancel: true,
         markdown: true,
@@ -219,6 +218,7 @@
   if (!TRANSPORT_RUNTIME_FACTORY) throw new Error('ChatGPT content transport runtime was not loaded before content.js');
   transportRuntime = TRANSPORT_RUNTIME_FACTORY.createTransportRuntime({
     CONFIG, EXTENSION_API, RECONNECT_RUNTIME, RUNTIME_CONFIG, applyCompatibilityStatus, executionStore, getClientId,
+    subscribeTabObservation, getLastTurn: () => getTurnNodes().at(-1), findComposerRoot: () => findComposerRootStrict(),
     TAB_ACTIVITY: globalThis.ChatGptTabActivity, helloPayload: (...args) => helloPayload(...args),
     handleServerMessage: (...args) => handleServerMessage(...args),
     onBridgeConnectionChange: (connected, reason) => {

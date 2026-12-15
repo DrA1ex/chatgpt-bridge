@@ -6,9 +6,9 @@ The workflow v3 and Protocol 5 hard cut is implemented in the current tree. Prot
 
 Candidate source versions for this checkout (not a deployment claim):
 
-- bridge package: `6.6.3`;
-- extension package: `2.9.55`;
-- content runtime: `4.9.55`;
+- bridge package: `6.7.0`;
+- extension package: `2.10.0`;
+- content runtime: `4.10.0`;
 - extension protocol: `5` only;
 - background runtime schema: `6` only;
 - workflow runtime schema: `3` only.
@@ -19,7 +19,9 @@ Authenticated live-browser verification remains a release activity. A new ChatGP
 
 Chrome tab identity is a background-owned transport fact. A content-generated base client ID may be cloned through `sessionStorage`, so it is never authoritative for hub ownership. The background derives the Protocol 5 source client ID from the real Chrome `tabId` when available; the hub routes by that envelope source and exposes the base value only as diagnostics. Reloading one tab retains its scoped identity, while another tab with cloned page storage remains a separate client.
 
-The tab input shield is a content UI projection of the background's committed lease or dispatched interactive command. Its extension-port events and bounded status checks stay local to the extension. The shield dims the viewport and filters trusted input while leaving the ChatGPT DOM available to executor actions. The non-interactive activity indicator reveals a separate manual input button on hover or keyboard focus for the current operation and document. While manual input is enabled, the corner control can restore the shield. Release, quarantine, and loss of activity evidence remove the overlay without altering browser ownership or request state.
+The tab input shield projects the background's committed lease, dispatched interactive command or live Loop. The first resolved turn target starts a tab-scoped Loop display. The hub sends a replaceable Protocol 5 `tab.loop_activity` snapshot only to capable clients, refreshes it at handshake and heartbeat, and clears it on pause, termination or tab handoff. The snapshot contains IDs, phase and iteration counts. It carries no prompt or lease authority. The background keeps it only for the current connection and checks its expiry. Quarantine overrides all activity and an unrelated lease takes priority.
+
+The content script filters trusted input while leaving the DOM available to executor actions. A fixed corner preview shows the current step. Hover or keyboard focus reveals manual input and scroll controls. The shared tab observer drives transcript scrolling. Scrolling up pauses following without unlocking the page. Manual input suspends following and can be reversed with the corner lock. Loss of connection or activity evidence removes the shield.
 
 ## Ownership model
 

@@ -9,6 +9,7 @@
     RECONNECT_RUNTIME,
     RUNTIME_CONFIG,
     TAB_ACTIVITY,
+    subscribeTabObservation, getLastTurn, findComposerRoot,
     applyCompatibilityStatus,
     executionStore,
     getClientId,
@@ -36,6 +37,7 @@
     let reconnectTimer = null;
     let bridgeConnected = false;
     const tabActivity = TAB_ACTIVITY?.createTabActivity({
+      subscribeTabObservation, getLastTurn, findComposerRoot,
       readActivity: () => extensionRequest('bridge.tab.activity', {}, 5_000),
     });
 

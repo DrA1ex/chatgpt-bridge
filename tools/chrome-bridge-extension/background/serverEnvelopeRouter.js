@@ -1,4 +1,5 @@
 import '../shared/commandManifest.js';
+import { applyLoopActivity } from './tabActivity.js';
 import { MessageType } from './protocolV5.js';
 import { matchingPersistedRequestIdentity } from './stateV6Core.js';
 
@@ -164,6 +165,11 @@ export async function handleServerEnvelope({
   if (!received.accepted) {
     if (received.reason === 'stale_server_sequence') return;
     throw new Error(`Server envelope rejected: ${received.reason}`);
+  }
+
+  if (envelope.messageType === MessageType.TAB_LOOP_ACTIVITY) {
+    if (envelope.source.tabId === state.tabId) applyLoopActivity(state, received.state, payload, post);
+    return;
   }
 
   if (envelope.messageType === MessageType.TRANSPORT_ACK) {

@@ -77,6 +77,11 @@ Use **View versions** below the original prompt to compare earlier edits or rege
 
 Workflow files and composer files are both sent on the first turn and carried across rollover chats in the same run. Composer files clear after the run starts and are never saved with the workflow.
 
+The ChatGPT tab shows the Loop step and stays locked between turns. Pause the Loop in WebUI to release the tab after the current turn. Hover over the corner indicator or press **Tab** to reach its controls.
+
+- Scroll up to read earlier messages while input stays locked. Choose **Follow latest** to return to the newest message and resume automatic scrolling.
+- Choose **Manual input** to use the page directly. The Loop keeps running. Use the open lock in the corner to restore protection.
+
 When you save a workflow, Bridge keeps a verified local copy of each uploaded file selected under **Workflow files**, and keeps ChatGPT Library references by ID. Reopening the workflow restores those selections. Turn on **Verify files before starting** for a separate local preflight check. It is off by default. Bridge still stops if a required cached file cannot be read or if ChatGPT does not show all requested attachments and Library mentions before sending.
 
 The 50-turn default includes the first turn. New configurations allow one consecutive error, five completed turns without verified progress, and 60 minutes. The turn ceiling can be set from 1 to 500. Set either progress or time to zero to disable that limit. A continuation uses the same verified conversation until a configured rollover.
