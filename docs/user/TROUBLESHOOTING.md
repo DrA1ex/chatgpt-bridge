@@ -27,13 +27,15 @@ Start Bridge with `npm start`, then run `npm run ui:codex` in a separate termina
 
 Bridge and the extension exchange explicit protocol/version metadata. An outdated extension can remain visible in diagnostics while being excluded from normal prompt routing.
 
-Run:
+If WebUI offers **Update extension…**, let active replies and Loops finish, then choose **Update & reload**. Bridge installs the bundled extension and reloads open ChatGPT tabs.
+
+To update manually, run:
 
 ```bash
 npm run extension:install
 ```
 
-Then reload/update the unpacked extension. If Chrome still points at an old checkout path, use **Load unpacked** once with:
+Click **Reload** for ChatGPT Browser Bridge in `chrome://extensions`, then reload the ChatGPT tab. If Chrome still points at an old checkout path, use **Load unpacked** once with:
 
 ```text
 ~/.local/share/chatgpt-bridge/extension
@@ -56,7 +58,7 @@ For `/chat?stream=1`, intermediate deltas are observational. The authoritative f
 
 For `/v1/chat/completions`, the stream is append-only by design. Bridge does not send replacement chunks if ChatGPT rewrites already-rendered DOM text.
 
-## A project result finished after the CLI disconnected
+## An answer finished after the CLI disconnected
 
 If ChatGPT is still actively generating and you reconnect to the same browser tab, use:
 
@@ -67,11 +69,11 @@ If ChatGPT is still actively generating and you reconnect to the same browser ta
 If ChatGPT already finished while Bridge/CLI was disconnected, use:
 
 ```text
-/recover
-/recover --apply
+/recover list
+/recover 1
 ```
 
-Recovery reads the latest visible assistant result from the source tab, re-registers artifacts, and reconnects it to the project turn.
+`/recover list` shows recent recoverable answers in the selected tab. Use the number shown in that list to recover the answer and its available artifacts.
 
 ## Artifact download fails
 

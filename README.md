@@ -36,9 +36,9 @@ npm run ui:codex
 Open [127.0.0.1:8090](http://127.0.0.1:8090/) and select your ChatGPT tab in the header. If you have only one connected tab, **Auto** can use it.
 
 - To resume a chat you started in ChatGPT, choose **Connect chat**, pick a conversation, and confirm. Use **Refresh history** to update the imported transcript.
-- To start a fresh conversation, choose **New chat** and target a blank ChatGPT tab. On a tab with an existing chat, enable **New ChatGPT session** under **Advanced / diagnostics** for the first message and clear it before sending a follow-up.
-- To choose a model or reasoning effort for a turn, use **Model** and **Effort** under **Advanced / diagnostics → Turn routing**.
-- To send local files, drop them onto the composer or use **Attach**. Use **Shift+Enter** for a line break. The answer streams into the transcript, and generated files appear as download cards.
+- To start a fresh conversation, choose **New chat** and target a blank ChatGPT tab. Use **+ Tab** to open a dedicated tab.
+- To choose a model or reasoning effort, use the selectors next to the composer.
+- To send local files, drop them onto the composer or use **Attach**. Use **Library** to reuse cached files or attach references from ChatGPT Library. Use **Shift+Enter** for a line break. The answer streams into the transcript, and generated files appear as download cards.
 
 See [Connect an existing ChatGPT chat](docs/user/CODEX_CHAT_UI.md#connect-an-existing-chatgpt-chat) for details on imported history.
 
@@ -50,7 +50,7 @@ Open or connect a chat, check **Loop**, and set **Max turns**. The default is 50
 
 Bridge sends your original task once. After each successful turn it asks ChatGPT to continue in the same conversation. It uploads any attachments on the first turn. Loop stops when ChatGPT returns the completion marker, the turn limit is reached, a turn fails, or you click **Stop**. Check the final answer or files to verify the result.
 
-Closing or reloading WebUI leaves Loop running on the Bridge server. Restarting Bridge ends it. See the [Loop guide](docs/user/CODEX_CHAT_UI.md#continue-a-task-with-loop) for the full stop conditions and retry behavior.
+Closing or reloading WebUI leaves Loop running on the Bridge server. A fully paused Loop stays paused after a Bridge restart. For an interrupted Loop, reopen the original ChatGPT conversation in a connected tab. Once Bridge verifies the latest Loop reply, **Continue in this chat** can prepare the next turn for review. See the [Loop guide](docs/user/CODEX_CHAT_UI.md#continue-a-task-with-loop) for recovery steps.
 
 ## Chat from a terminal
 
@@ -86,7 +86,7 @@ For clients that use threads, turns, and streamed items, connect to the Codex-li
 ## Troubleshooting
 
 - **The WebUI has no ChatGPT tabs.** Check [Bridge setup](http://127.0.0.1:8080/setup), then verify the extension is enabled and reload your signed-in ChatGPT tab.
-- **The extension needs an update.** Run `npm run extension:install`, click **Reload** in `chrome://extensions`, then reload the ChatGPT tab.
+- **The extension needs an update.** Use **Update extension…** in WebUI, or follow the [manual update steps](docs/user/TROUBLESHOOTING.md#extension-update-required).
 - **The WebUI cannot reach Bridge.** Make sure the server is running first. If Bridge uses a different port, run `npm run ui:codex -- --bridge-port 8081`, replacing `8081` with the server port.
 
 Bridge and the WebUI bind to loopback by default. Keep the extension's `BRIDGE_TOKEN` and the API client's `API_TOKEN` private.

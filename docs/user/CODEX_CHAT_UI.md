@@ -37,7 +37,7 @@ A tab opened by Bridge uses your browser's signed-in ChatGPT session and needs t
 
 If the last ChatGPT tab disconnects, Bridge can open a tab again when you send a new message. For an existing chat, the chooser can open its ChatGPT conversation directly.
 
-Hover over a chat or tab to its **⋯** menu. **Rename** updates the WebUI title, **Copy ChatGPT link** copies the linked conversation URL, and **Delete chat** archives the local chat and removes it from the sidebar. You can still open a linked conversation in ChatGPT.
+Hover over a chat or tab to open its **⋯** menu. **Rename** updates the WebUI title, **Copy ChatGPT link** copies the linked conversation URL, and **Delete chat** archives the local chat and removes it from the sidebar. You can still open a linked conversation in ChatGPT.
 
 A ring beside a chat means a Loop or turn is active there. Pause bars identify a paused Loop. An exclamation mark identifies a failed or interrupted run, a blocker, or a turn limit.
 
@@ -56,6 +56,8 @@ While a local turn is running, enter a text correction and click **Steer**. Chat
 Bridge can usually read the current branch while ChatGPT is generating. If it has to fall back to the rendered page, an idle tab may navigate to the selected chat. Bridge leaves a generating tab in place. History imported from the rendered page can be incomplete because ChatGPT loads older messages on demand.
 
 **Refresh history** also works for chats started in Bridge once ChatGPT assigns a conversation ID. The first refresh requires a complete record for that conversation. It keeps local turns, reasoning and files, and links future messages in this sidebar chat to the same conversation.
+
+If the local transcript needs to be rebuilt, open the linked chat's **⋯** menu and choose **Rebuild from ChatGPT**. Bridge replaces the local transcript with the current ChatGPT branch, so local-only entries can disappear. Stop an active Loop in that chat before rebuilding.
 
 With WebUI visible and no local turn running, Bridge checks the selected ChatGPT tab for changes once per minute. It skips reading ChatGPT history when the visible final message matches the saved complete history. Imported history restores generated file cards and available uploads. Each accessible attachment can be downloaded from its message. WebUI also previews text, CSV, and supported images. The first preview or download of an imported file uses a connected ChatGPT tab signed in to an account with access to the conversation. The tab can stay on its current chat. Bridge retains its saved reasoning and artifacts and can recover missing generated images from the matching tab.
 
