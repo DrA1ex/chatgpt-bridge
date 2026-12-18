@@ -15,6 +15,7 @@
       findComposer,
       getCurrentSession,
       isVisible,
+      lockedInstantState,
       openNewSession,
       readIntelligenceState,
       schedulePageStatus,
@@ -156,16 +157,16 @@
     async function applyModelOptions(options, request, { emitEvents = true } = {}) {
       const model = String(options.model || '').trim();
       const effort = String(options.effort || '').trim();
-      const lockedTrigger = findComposer()?.closest?.('[data-composer-body]')?.querySelector?.(
-        '[data-composer-model-picker] [data-composer-navigation-target="reasoning"]');
-      const locked = lockedTrigger && Array.from(lockedTrigger.querySelectorAll('use')).some(use =>
-        /#codex-icon-model-lock(?:-|$)/.test(use.getAttribute('href') || ''))
-        && DOM_PARSER.canonicalEffortId?.(lockedTrigger.innerText?.trim() || lockedTrigger.textContent?.trim()) === 'instant';
+      const locked = lockedInstantState?.();
       if (locked && (effort.toLowerCase() !== 'instant' || model)) {
         throw Object.assign(new Error('INSTANT_ONLY: explicitly select Instant effort and leave model selection unset.'), {
           code: 'INSTANT_ONLY', provenNotExecuted: true,
           cancellationEvidence: { source: 'composer', reason: 'effort_locked' },
         });
+      }
+      if (locked) {
+        const { modelTrigger, effortLocked, ...intelligence } = locked;
+        return { model, effort, modelApplied: false, effortApplied: true, warnings: [], intelligence };
       }
       if (!model && !effort) return;
       stablePage = null;
