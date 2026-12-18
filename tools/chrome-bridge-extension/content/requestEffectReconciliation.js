@@ -50,6 +50,7 @@
       waitForNewSession,
       waitForSubmittedUserTurnAnchor,
       pagePresence,
+      lockedInstantState,
       readIntelligenceState,
       resumeBoundaryTimeoutMs = 2_500,
     } = deps;
@@ -155,7 +156,12 @@
         const desiredEffort = String(expected.effort || preconditions.effort || request.options?.effort || '');
         Object.assign(evidence, { desiredModel, desiredEffort });
         if (!desiredModel && !desiredEffort) {
-          outcome = 'succeeded'; reason = 'no_intelligence_change_requested';
+          if (lockedInstantState?.()) {
+            outcome = undispatched ? 'not_started' : 'uncertain';
+            reason = 'locked_instant_requires_explicit_effort';
+          } else {
+            outcome = 'succeeded'; reason = 'no_intelligence_change_requested';
+          }
         } else {
           try {
             const intelligence = await readIntelligenceState?.({ includeModels: Boolean(desiredModel) });

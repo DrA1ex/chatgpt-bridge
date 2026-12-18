@@ -78,6 +78,7 @@ function makeHarness({
     getCurrentSession: () => ({ id: sessionId }),
     waitForNewSession: async () => page.pageReady === true && !composerText,
     pagePresence: () => page,
+    lockedInstantState: () => intelligence.effortLocked ? intelligence : null,
     readIntelligenceState: async () => intelligence,
     findComposer: () => composer,
     findComposerRootStrict: () => composerRoot,
@@ -156,6 +157,12 @@ const cases = [
     options: { intelligence: { selectedModel: { value: 'gpt-5' }, selectedEffort: { value: 'high' } } },
     payload: { effectType: 'model.apply', evidence: { model: 'gpt-5', effort: 'high' } },
     outcome: 'succeeded', reason: 'selected_intelligence_matches_expected',
+  },
+  {
+    name: 'model apply reconciliation cannot bypass required explicit Instant',
+    options: { intelligence: { effortLocked: true, selectedEffort: { value: 'instant' } } },
+    payload: { effectType: 'model.apply', ...dispatchEvidence('dispatched', 'model.apply') },
+    outcome: 'uncertain', reason: 'locked_instant_requires_explicit_effort',
   },
   {
     name: 'model apply stays uncertain after its stage when selection differs',

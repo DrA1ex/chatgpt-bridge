@@ -1138,8 +1138,8 @@ test('direct tab traffic cannot overtake a paused outbox send after sequence res
   const envelope = h.createEnvelopeDraft(h.state, ExtensionMessageType.COMMAND_RESULT, { commandId: 'first', resultType: 'models.snapshot' });
   await h.backgroundState.transition(h.state.tabId, { type: 'outbox.enqueued', envelope });
   const transition = h.backgroundState.transition.bind(h.backgroundState);
-  const reserved = Promise.withResolvers();
-  const resume = Promise.withResolvers();
+  const reserved = deferredPromise();
+  const resume = deferredPromise();
   h.backgroundState.transition = async (id, event) => {
     if (event.type === 'outbox.resequenced') {
       reserved.resolve();
@@ -1191,3 +1191,10 @@ test('lost and transiently rejected ACKs retry durable messages without dispatch
   assert.equal((await h.backgroundState.read(h.state.tabId)).outbox.length, 3);
   assert.equal(h.posted.length, 0);
 });
+
+function deferredPromise() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}

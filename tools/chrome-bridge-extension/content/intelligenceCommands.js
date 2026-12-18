@@ -392,6 +392,25 @@ function effortSliderOptions(pickerContent) {
   return { surface, options };
 }
 
+function lockedInstantState() {
+  const composer = findComposer();
+  if (!composer) return null;
+  const composerRoot = findComposerRootStrict() || composer.closest?.('form') || composer.parentElement;
+  const selector = '[data-composer-navigation-target="reasoning"]';
+  const trigger = intelligencePickerCandidateRoots().some(root =>
+    Array.from(root.querySelectorAll?.(selector) || []).some(element =>
+      isVisible(element)
+      && isComposerIntelligenceTriggerCandidate(element, composer, composerRoot)
+      && element.closest?.('[data-composer-model-picker]')
+      && Array.from(element.querySelectorAll('use')).some(use =>
+        /#codex-icon-model-lock(?:-|$)/.test(use.getAttribute('href') || ''))
+      && knownEffortId(intelligenceOptionFromElement(element).rawText) === 'instant'));
+  if (!trigger) return null;
+  const selectedEffort = { id: 'instant', label: 'Instant', kind: 'effort', selected: true };
+  return { efforts: [selectedEffort], models: [], selectedEffort, selectedModel: null,
+    modelTrigger: null, effortLocked: true, capturedAt: Date.now() };
+}
+
 function observedEffort(picker = null) {
   if (picker) {
     const slider = effortSliderOptions(picker);
@@ -407,6 +426,8 @@ function observedEffort(picker = null) {
 }
 
 function readObservedIntelligence() {
+  const locked = lockedInstantState();
+  if (locked) return { selectedEffort: locked.selectedEffort, selectedModel: null, modelRevision, effortLocked: true };
   const picker = visibleIntelligencePickerContent();
   const modelRoot = picker && (mountedEmbeddedModelView(picker) || visibleModelSubmenu(picker, modelSubmenuOpener(picker)));
   const model = modelRoot && DOM_PARSER.resolveCurrentModel(collectRadioOptions(modelRoot, 'model', { visibleOnly: false })).current;
@@ -414,6 +435,7 @@ function readObservedIntelligence() {
     selectedEffort: observedEffort(picker),
     selectedModel: model ? { id: model.id, label: model.label } : null,
     modelRevision,
+    effortLocked: false,
   };
 }
 
@@ -655,6 +677,8 @@ async function closeIntelligenceMenus(beforeActive = null) {
 }
 
 async function readIntelligenceState({ includeModels = true, allowPartial = false } = {}) {
+  const locked = lockedInstantState();
+  if (locked) return locked;
   diagnostic('intelligence.state.read.started', { includeModels });
   const beforeActive = document.activeElement;
   let pickerContent = await openIntelligencePicker();
@@ -730,6 +754,12 @@ async function readIntelligenceState({ includeModels = true, allowPartial = fals
 async function trySelectIntelligenceOption(label, kind, request) {
   const desired = normalizeComparable(label);
   if (!desired) return { matched: false, clicked: false, alreadySelected: false };
+  const locked = lockedInstantState();
+  if (locked) {
+    const matched = kind === 'effort' && desired === 'instant';
+    return { matched, clicked: false, alreadySelected: matched,
+      ...(matched ? { option: locked.selectedEffort } : {}), intelligence: locked };
+  }
   diagnostic(`${kind}.selection.started`, { requestId: request?.requestId, kind, label });
   const beforeActive = document.activeElement;
   let pickerContent = await openIntelligencePicker();
@@ -849,6 +879,7 @@ async function handleEffortsList(payload) {
     return Object.freeze({
       INTELLIGENCE_UI_TIMING,
       readIntelligenceState,
+      lockedInstantState,
       readObservedIntelligence,
       observeNativeIntelligence,
       trySelectIntelligenceOption,

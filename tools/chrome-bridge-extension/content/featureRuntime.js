@@ -8,7 +8,7 @@
       enqueueArtifactAction, executionStore, extensionRequest, finalizationControlRoots, findChatMain, findComposer,
       findComposerRootStrict, findContinueButton, findSendButton, findStopButton, findTurnByKey, getActiveRequest,
       getExtensionPort, isUsableButton, isPrimaryChatSurfaceElement, isVisible, markRequestProgress, nextThinkingNodeToken, normalizeComparable,
-      normalizeText, publicRequestStatus, readFinalizationSignals, readObservedTurnContext, runObservedRequestEffect,
+      normalizeText, publicRequestStatus, readComposerAttachmentState, readFinalizationSignals, readObservedTurnContext, runObservedRequestEffect,
       safeLaunchBridgeServerUrl, schedulePageStatus, scheduleTabObservation, send, setRequestPhase,
       shouldDeferFinalizationForSteer, subscribeTabObservation, thinkingNodeTokens, thinkingStateByTurn, unique, visibleText,
     } = deps;
@@ -140,6 +140,7 @@
       getCurrentSession: sessionApi.getCurrentSession,
       isVisible,
       openNewSession: sessionApi.openNewSession,
+      lockedInstantState: intelligenceApi.lockedInstantState,
       readIntelligenceState: intelligenceApi.readIntelligenceState,
       schedulePageStatus,
       selectSessionById: sessionApi.selectSessionById,
@@ -152,6 +153,43 @@
         send({ type: 'intelligence.applied', commandId: payload.commandId, ...result });
       } catch (err) {
         send({ type: 'command.error', commandId: payload.commandId, message: err.message || String(err) });
+      }
+    }
+    async function handleStandaloneReconcile(payload) {
+      const commandId = String(payload.commandId || '');
+      const commandType = String(payload.commandType || '');
+      const preconditions = payload.preconditions && typeof payload.preconditions === 'object' ? payload.preconditions : {};
+      try {
+        if (commandType === 'intelligence.apply') {
+          const state = await intelligenceApi.readIntelligenceState({ includeModels: Boolean(String(preconditions.model || '')) });
+          const expectedModel = String(preconditions.model || '');
+          const expectedEffort = String(preconditions.effort || '');
+          const modelMatches = !expectedModel || DOM_PARSER.intelligenceOptionMatches(state.selectedModel || {}, expectedModel);
+          const effortMatches = state.effortLocked
+            ? expectedEffort.trim().toLowerCase() === 'instant'
+            : !expectedEffort || DOM_PARSER.intelligenceOptionMatches(state.selectedEffort || {}, expectedEffort);
+          send({
+            type: 'standalone.reconciliation', commandId, commandType,
+            outcome: modelMatches && effortMatches ? 'proved_succeeded' : 'unknown',
+            evidence: {
+              source: 'content.read_probe', modelMatches, effortMatches,
+              selectedModel: state.selectedModel || null, selectedEffort: state.selectedEffort || null,
+            },
+          });
+          return;
+        }
+        if (commandType === 'composer.attachments.clear') {
+          const state = readComposerAttachmentState();
+          send({
+            type: 'standalone.reconciliation', commandId, commandType,
+            outcome: state.known && state.count === 0 ? 'proved_succeeded' : 'unknown',
+            evidence: { source: 'content.read_probe', attachmentState: state },
+          });
+          return;
+        }
+        send({ type: 'standalone.reconciliation', commandId, commandType, outcome: 'unknown', evidence: { source: 'content.read_probe', reason: 'unsupported_probe' } });
+      } catch (error) {
+        send({ type: 'standalone.reconciliation', commandId, commandType, outcome: 'unknown', evidence: { source: 'content.read_probe', error: error?.message || String(error) } });
       }
     }
     const recoveryApi = RESPONSE_RECOVERY_FACTORY.createResponseRecovery({
@@ -245,6 +283,7 @@
       ...branchActions,
       ...transferApi,
       handleIntelligenceApply,
+      handleStandaloneReconcile,
       isGenerating,
     });
   }

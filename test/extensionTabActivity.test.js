@@ -66,7 +66,7 @@ function harness(t, deps = {}) {
   const activity = sandbox.ChatGptTabActivity.createTabActivity({
     ...deps,
     readActivity() {
-      const read = Promise.withResolvers();
+      const read = deferredPromise();
       reads.push(read);
       return read.promise;
     },
@@ -232,3 +232,10 @@ test('Loop keeps a stable preview and follows only the transcript until the user
   assert.equal(onMessage, null);
   assert.equal(shield(), undefined);
 });
+
+function deferredPromise() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}

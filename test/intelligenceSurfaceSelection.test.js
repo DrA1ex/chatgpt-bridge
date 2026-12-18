@@ -82,7 +82,7 @@ async function loadRuntime({
     findComposer: () => composer,
     findComposerRootStrict: () => composerRoot,
     isPrimaryChatSurfaceElement: context.ChatGptDomUtilities.isPrimaryChatSurfaceElement,
-    isUsableButton: () => true,
+    isUsableButton: candidate => isVisible(candidate) && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true',
     isVisible,
     normalizeComparable: (value) => String(value || '').toLowerCase().replace(/\s+/g, ''),
     normalizeText: (value) => String(value || '').trim(),
@@ -90,7 +90,7 @@ async function loadRuntime({
     unique: (values) => [...new Set(values)],
     visibleText: (candidate) => candidate.signal,
   });
-  return { commands, utilities: context.ChatGptDomUtilities };
+  return { commands, context, utilities: context.ChatGptDomUtilities };
 }
 
 test('captured empty-home Russian fixture keeps localized effort and voice-only idle composer evidence', async () => {
@@ -592,4 +592,63 @@ test('a four-position ARIA range exposes Extra High without test IDs', async () 
 
 test('one confirmed pointer selection updates the observed effort without a keyboard replay', async () => {
   await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 1, expectedEffort: 'medium', verifyPointer: true });
+});
+
+test('locked Instant ignores stale medium effort and never activates picker', async () => {
+  const composer = element();
+  const trigger = element({ signal: 'Instant' });
+  let locked = true;
+  let clicks = 0;
+  trigger.textContent = 'Instant';
+  trigger.disabled = true;
+  trigger.click = () => { clicks += 1; };
+  trigger.getAttribute = name => ({
+    'aria-haspopup': 'menu',
+    'data-composer-navigation-target': 'reasoning',
+    'data-selected-reasoning-effort': 'medium',
+  }[name] || '');
+  trigger.closest = selector => selector === '[data-composer-model-picker]' ? trigger : null;
+  trigger.querySelectorAll = selector => selector === 'use' && locked
+    ? [{ getAttribute: name => name === 'href' ? '/icons.svg#codex-icon-model-lock-light-16' : '' }] : [];
+  const decoy = element({ surface: 'sidebar', signal: 'Instant' });
+  decoy.getAttribute = trigger.getAttribute;
+  decoy.closest = selector => selector === '[data-composer-model-picker]' ? decoy : (
+    /data-sidebar-item|sidebar-header|history/.test(selector) ? decoy : null
+  );
+  decoy.querySelectorAll = () => [{ getAttribute: () => '/icons.svg#codex-icon-model-lock-light-16' }];
+  const composerRoot = {
+    nodeType: 1, parentElement: null,
+    contains: candidate => [composer, trigger].includes(candidate),
+    querySelectorAll: () => [decoy, trigger],
+  };
+  composer.parentElement = composerRoot;
+  const { commands, context } = await loadRuntime({ roots: [composerRoot], composer, composerRoot });
+  const state = await commands.readIntelligenceState();
+  assert.equal(state.effortLocked, true);
+  assert.equal(state.selectedEffort.id, 'instant');
+  assert.deepEqual(Array.from(state.efforts, option => option.id), ['instant']);
+  assert.equal(commands.readObservedIntelligence().selectedEffort.id, 'instant');
+  const instant = await commands.trySelectIntelligenceOption('instant', 'effort', {});
+  assert.equal(instant.alreadySelected, true);
+  assert.equal(instant.clicked, false);
+  assert.equal((await commands.trySelectIntelligenceOption('high', 'effort', {})).matched, false);
+  assert.equal(clicks, 0);
+  vm.runInContext(await fs.readFile('tools/chrome-bridge-extension/content/requestPreparation.js', 'utf8'), context);
+  const preparation = context.ChatGptRequestPreparation.createRequestPreparation({
+    lockedInstantState: commands.lockedInstantState,
+    trySelectIntelligenceOption: () => assert.fail('must not try to open or change a locked picker'),
+    readIntelligenceState: () => assert.fail('must not open the picker to verify Instant'),
+  });
+  const request = { requestId: 'locked-test' };
+  const applied = await preparation.applyModelOptions({ effort: 'Instant' }, request);
+  assert.equal(applied.effortApplied, true);
+  assert.equal(applied.intelligence.selectedEffort.id, 'instant');
+  for (const options of [{}, { effort: 'high' }, { model: 'gpt-test', effort: 'instant' }]) {
+    await assert.rejects(preparation.applyModelOptions(options, request), {
+      code: 'INSTANT_ONLY', provenNotExecuted: true,
+    });
+  }
+  locked = false;
+  assert.equal(commands.lockedInstantState(), null);
+  assert.equal(await preparation.applyModelOptions({}, request), undefined);
 });
