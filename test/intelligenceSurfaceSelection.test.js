@@ -593,3 +593,39 @@ test('a four-position ARIA range exposes Extra High without test IDs', async () 
 test('one confirmed pointer selection updates the observed effort without a keyboard replay', async () => {
   await assertReadsMountedInactiveModelView({ tagged: false, currentIndex: 1, expectedEffort: 'medium', verifyPointer: true });
 });
+
+test('locked Instant ignores stale medium effort and never activates picker', async () => {
+  const composer = element();
+  const trigger = element({ signal: 'Instant' });
+  let locked = true;
+  let clicks = 0;
+  trigger.textContent = 'Instant';
+  trigger.click = () => { clicks += 1; };
+  trigger.getAttribute = name => ({
+    'aria-haspopup': 'menu',
+    'data-composer-navigation-target': 'reasoning',
+    'data-selected-reasoning-effort': 'medium',
+  }[name] || '');
+  trigger.closest = selector => selector === '[data-composer-model-picker]' ? trigger : null;
+  trigger.querySelectorAll = selector => selector === 'use' && locked
+    ? [{ getAttribute: name => name === 'href' ? '/icons.svg#codex-icon-model-lock-light-16' : '' }] : [];
+  const composerRoot = {
+    nodeType: 1, parentElement: null,
+    contains: candidate => [composer, trigger].includes(candidate),
+    querySelectorAll: () => [trigger],
+  };
+  composer.parentElement = composerRoot;
+  const { commands } = await loadRuntime({ roots: [composerRoot], composer, composerRoot });
+  const state = await commands.readIntelligenceState();
+  assert.equal(state.effortLocked, true);
+  assert.equal(state.selectedEffort.id, 'instant');
+  assert.deepEqual(Array.from(state.efforts, option => option.id), ['instant']);
+  assert.equal(commands.readObservedIntelligence().selectedEffort.id, 'instant');
+  const instant = await commands.trySelectIntelligenceOption('instant', 'effort', {});
+  assert.equal(instant.alreadySelected, true);
+  assert.equal(instant.clicked, false);
+  assert.equal((await commands.trySelectIntelligenceOption('high', 'effort', {})).matched, false);
+  assert.equal(clicks, 0);
+  locked = false;
+  assert.equal(commands.lockedInstantState(), null);
+});
